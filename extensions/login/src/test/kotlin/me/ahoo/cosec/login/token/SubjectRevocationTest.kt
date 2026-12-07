@@ -103,6 +103,29 @@ class SubjectRevocationTest {
     }
 
     @Test
+    fun `the entry TTL includes the revocation issuer skew`() = runTest {
+        val issuerSkew = Duration.ofMinutes(2)
+        val skewedStore = InMemoryTokenStore()
+        val skewedRevoker = StoreTokenRevoker(
+            verifier,
+            skewedStore,
+            TokenRevocation(skewedStore, issuerSkew),
+            families,
+            refreshValidity,
+            Clock.fixed(now, ZoneOffset.UTC),
+        )
+
+        skewedRevoker.revokeSubject(tenant, alice, now)
+        skewedStore.revokedSubjects.getValue(tenant.value to alice.value).second
+            .assert().isEqualTo(refreshValidity + issuerSkew)
+
+        val ahead = Duration.ofMinutes(30)
+        skewedRevoker.revokeSubject(tenant, alice, now.plus(ahead))
+        skewedStore.revokedSubjects.getValue(tenant.value to alice.value).second
+            .assert().isEqualTo(refreshValidity + ahead + issuerSkew)
+    }
+
+    @Test
     fun anEarlierRevocationDoesNotShortenALaterOne() = runTest {
         revoker.revokeSubject(tenant, alice, now)
         revoker.revokeSubject(tenant, alice, now.minusSeconds(3600))

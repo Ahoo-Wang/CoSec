@@ -111,7 +111,8 @@ internal class CoSecSocialAuthenticationAutoConfiguration(
                 AuthStateCache::class.java,
             )
             val authConfig = provider.toJustAuthConfig()
-            val authRequest: AuthRequest = BeanUtils.instantiateClass(authRequestCtor, authConfig, authStateCache)
+            val providerStateCache = (authStateCache as? RedisAuthStateCache)?.forProvider(key) ?: authStateCache
+            val authRequest: AuthRequest = BeanUtils.instantiateClass(authRequestCtor, authConfig, providerStateCache)
             val authProvider: SocialAuthenticationProvider = JustAuthProvider(key, authRequest, states)
             socialProviderManager.register(authProvider)
         }

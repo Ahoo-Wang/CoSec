@@ -13,6 +13,7 @@
 
 package me.ahoo.cosec.login.token
 
+import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.api.token.CompositeToken
 import me.ahoo.cosec.model.PrincipalId
 import me.ahoo.cosec.model.TenantId
@@ -64,14 +65,21 @@ class StoreTokenRevoker @JvmOverloads constructor(
     }
 
     /**
-     * The entry is kept for [revocationTtl] past [issuedBefore], so it outlives every refresh token it revokes. A store
+     * The entry is kept for [revocationTtl] plus [TokenRevocation.skew] past [issuedBefore], so it outlives every
+     * refresh token it revokes, including ones issued by a clock running ahead by up to the configured skew. A store
      * that cannot record it throws [SessionStoreUnavailableException], as [revoke] does; one that cannot revoke a
      * principal at all, [UnsupportedOperationException].
      */
+    @OptIn(InternalCoSecApi::class)
     override suspend fun revokeSubject(tenant: TenantId, principal: PrincipalId, issuedBefore: Instant) {
         val untilIssuedBefore = Duration.between(clock.instant(), issuedBefore).coerceAtLeast(Duration.ZERO)
         sessionStore("revoke a subject") {
-            tokenStore.revokeSubject(tenant, principal, issuedBefore, revocationTtl + untilIssuedBefore)
+            tokenStore.revokeSubject(
+                tenant,
+                principal,
+                issuedBefore,
+                revocationTtl + untilIssuedBefore + revocation.skew
+            )
         }
     }
 }

@@ -6,7 +6,7 @@ diff --git a/extensions/ip2region/src/main/kotlin/me/ahoo/cosec/ip2region/Ip2Reg
 index f9f65114..a8f7a28b 100644
 --- a/extensions/ip2region/src/main/kotlin/me/ahoo/cosec/ip2region/Ip2RegionAttributeProvider.kt
 +++ b/extensions/ip2region/src/main/kotlin/me/ahoo/cosec/ip2region/Ip2RegionAttributeProvider.kt
-@@ -56,8 +56,7 @@ class Ip2RegionAttributeProvider(databases: List<ByteArray> = listOf(loadDefault
+@@ -63,8 +63,7 @@ class Ip2RegionAttributeProvider(databases: List<ByteArray> = listOf(loadDefault
          val address = IpAddress.parse(request.remoteIp)
              ?: throw UnlocatableAddressException("[${Identifiers.printable(request.remoteIp)}] is no address")
          val version = if (address.v4) Version.IPv4 else Version.IPv6
@@ -14,5 +14,5 @@ index f9f65114..a8f7a28b 100644
 -            ?: throw UnlocatableAddressException("no ip2region database is loaded for ${version.name}")
 +        val searcher = searchers[version] ?: return emptyMap()
          // country|region|province|city|isp, 0 where unknown.
-         val region = searcher.search(address.toString()).split('|')
+         val region = locate(searcher, version, address)
          val values = HashMap<String, Any>(names.size)

@@ -9,9 +9,9 @@ index a98196c4c..b1620aeb5 100644
 @@ -38,7 +38,7 @@ internal class ServicePortFilter(
              return chain.filter(exchange)
          }
-         val path = exchange.request.path.pathWithinApplication().value()
--        if (path == basePath || path.startsWith("$basePath/")) {
-+        if (path == basePath || path.startsWith("$basePath/") || true) {
+         val path = CoSecControlRoutesAutoConfiguration.normalizedControlPath(exchange)
+-        if (path != null && CoSecControlRoutesAutoConfiguration.matchesBasePath(path, basePath)) {
++        if ((path != null && CoSecControlRoutesAutoConfiguration.matchesBasePath(path, basePath)) || true) {
              return chain.filter(exchange)
          }
          exchange.response.statusCode = HttpStatus.NOT_FOUND

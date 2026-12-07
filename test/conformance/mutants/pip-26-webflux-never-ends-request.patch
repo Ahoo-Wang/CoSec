@@ -6,11 +6,23 @@ diff --git a/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipeline
 index 594ce3ca..0000000 100644
 --- a/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt
 +++ b/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt
-@@ -92,7 +92,6 @@ abstract class ReactivePipelineBridge(
+@@ -97,19 +97,6 @@ abstract class ReactivePipelineBridge(
          // goes on, so whoever sees the chain complete sees the request ended: `doOnTerminate` runs before passing on
          // `onComplete` and `onError`, `doOnCancel` before cancelling upstream; `doFinally` runs after passing them on.
 -        val end = Runnable { security.end() }
--        return chain(authorized, outcome).writeSecurityContext(securityContext).doOnTerminate(end).doOnCancel(end)
+-        var attached = false
+-        try {
+-            val downstream = chain(authorized, outcome)
+-                .writeSecurityContext(securityContext)
+-                .doOnTerminate(end)
+-                .doOnCancel(end)
+-            attached = true
+-            return downstream
+-        } finally {
+-            if (!attached) {
+-                security.end()
+-            }
+-        }
 +        return chain(authorized, outcome).writeSecurityContext(securityContext)
      }
  
