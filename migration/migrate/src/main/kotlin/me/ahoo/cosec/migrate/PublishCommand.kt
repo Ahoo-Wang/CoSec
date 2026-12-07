@@ -20,7 +20,6 @@ import io.lettuce.core.RedisURI
 import io.lettuce.core.cluster.RedisClusterClient
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
-import me.ahoo.cosec.cocache.DEFAULT_KEY_PREFIX
 import me.ahoo.cosec.cocache.control.CoCacheControlStore
 import me.ahoo.cosec.document.PolicyDocument
 import me.ahoo.cosec.document.PolicyDocumentCodec
@@ -167,7 +166,7 @@ internal object PublishCommand {
             ?: PublishCommand.Source.Directory(Path.of(options.required("in")), options.flag("resume"))
         val target = PublishCommand.Target(
             options.required("to-redis"),
-            options.value("key-prefix") ?: DEFAULT_KEY_PREFIX,
+            options.keyPrefix(),
             options.flag("cluster"),
             options.redisUris,
         )
