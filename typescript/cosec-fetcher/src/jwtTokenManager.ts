@@ -56,6 +56,7 @@ import {
   getCoSecProblem,
   retryAfterSeconds,
 } from './problem.js';
+import { isUntrustedSessionEndpointError } from './sessionTrust.js';
 
 export {
   LogoutUnconfirmedError,
@@ -514,6 +515,11 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
       } catch (error) {
         // The session is over: the mark goes with the stored token.
         if (rejected(error)) throw error;
+        // Refused before anything was sent (isTrusted): moved nothing.
+        if (isUntrustedSessionEndpointError(error)) {
+          if (fresh) clearAttempt(storage);
+          throw error;
+        }
         const slug = getCoSecProblem(error)?.slug;
         if (slug !== undefined && NOT_PROCESSED.has(slug)) {
           if (fresh) clearAttempt(storage);
@@ -659,6 +665,10 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
       );
     }
     const previous = this.switching;
+    let unauthorized: { switchError: unknown; error: unknown } | undefined;
+    const onUnauthorized = (switchError: unknown, error: unknown) => {
+      unauthorized = { switchError, error };
+    };
     const run = (async () => {
       await previous?.catch(() => undefined);
       for (
@@ -674,13 +684,25 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
         await this.refreshCurrent();
       }
       await withRefreshLock(this.tokenStorage, locked =>
-        this.sendSwitch(switcher, request, locked),
+        this.sendSwitch(switcher, request, locked, onUnauthorized),
       );
     })();
     const started = ++this.switches;
     this.switching = run;
     try {
       await run;
+    } catch (error) {
+      // Clear `switching` and release the lock before notifying the application:
+      // `onUnauthorized` may re-enter `logout()`, `refresh()` or `switchTenant()`,
+      // and a throwing callback must never replace the switch's own error.
+      if (this.switches === started) this.switching = undefined;
+      if (unauthorized) {
+        await notifyUnauthorized(
+          unauthorized.switchError,
+          unauthorized.error,
+        ).catch(() => undefined);
+      }
+      throw error;
     } finally {
       if (this.switches === started) this.switching = undefined;
     }
@@ -702,6 +724,7 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
     switcher: CoSecTenantSwitcher,
     request: TenantSwitchRequest,
     locked: boolean,
+    onUnauthorized: (switchError: unknown, error: unknown) => void,
   ): Promise<void> {
     const storage = this.tokenStorage;
     const rejected = this.options.isRefreshRejected ?? isRefreshRejection;
@@ -721,12 +744,12 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
         if (expired && refreshed) throw new TenantSwitchError(error, false);
         if (expired && sent.isRefreshable) {
           refreshed = true;
-          sent = await this.refreshInSwitch(sent, error);
+          sent = await this.refreshInSwitch(sent, error, onUnauthorized);
           continue;
         }
         if (isSameToken(sent, storage.reload())) {
           storage.remove();
-          await notifyUnauthorized(error, error);
+          onUnauthorized(error, error);
         }
         throw new TenantSwitchError(error, true);
       }
@@ -748,6 +771,7 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
   private async refreshInSwitch(
     jwtToken: JwtCompositeToken,
     switchError: unknown,
+    onUnauthorized: (switchError: unknown, error: unknown) => void,
   ): Promise<JwtCompositeToken> {
     // The refresh request notifies nobody either: the switch's does, below.
     const notification = { hasHandler: true, handled: false };
@@ -755,7 +779,7 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
       return await this.refreshPair(jwtToken, notification);
     } catch (error) {
       if (error instanceof RefreshTokenError && this.currentToken === null) {
-        await notifyUnauthorized(switchError, error);
+        onUnauthorized(switchError, error);
       }
       throw error;
     }
