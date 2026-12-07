@@ -245,6 +245,31 @@ class OpenLimitTest {
     }
 
     @Test
+    fun `a failed draft that moved on to CHECKED before the abandon is not abandoned for room`() = runBlocking<Unit> {
+        published()
+        val changes = changes()
+        val draft = changes.failed()
+        val read = store.change(draft.id)!!
+        // Meanwhile the author rebased it: in the store the record is CHECKED, and it can still move on.
+        store.putChange(read.digest, read.value.copy(state = ChangeState.CHECKED), ChangeState.DRAFT).assert().isTrue()
+        val bobs = store.change(changes.open(bob).id)!!
+        val racing = object : ControlStore by store {
+            override suspend fun eachOpenChange(
+                document: SnapshotKey,
+                after: String?,
+                visit: OpenChangeVisitor,
+            ) {
+                if (document != ACME) return store.eachOpenChange(document, after, visit)
+                visit(read.value.id.value, null) { ListedChange.Readable(read.value) }
+                visit(bobs.value.id.value, null) { ListedChange.Readable(bobs.value) }
+            }
+        }
+
+        refused { changes(racing).open() }.conflict.assert().isEqualTo(ConflictKind.OPEN_LIMIT)
+        store.change(draft.id)!!.value.state.assert().isEqualTo(ChangeState.CHECKED)
+    }
+
+    @Test
     fun `an ended change whose record does not read, or is not terminal, stays listed`() = runBlocking<Unit> {
         published()
         val first = changes(maxCount = 50).open()

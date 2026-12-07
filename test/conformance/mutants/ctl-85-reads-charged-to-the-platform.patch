@@ -5,12 +5,13 @@
 diff --git a/core/control/src/main/kotlin/me/ahoo/cosec/control/api/RetainedDocuments.kt b/core/control/src/main/kotlin/me/ahoo/cosec/control/api/RetainedDocuments.kt
 --- a/core/control/src/main/kotlin/me/ahoo/cosec/control/api/RetainedDocuments.kt
 +++ b/core/control/src/main/kotlin/me/ahoo/cosec/control/api/RetainedDocuments.kt
-@@ -74,7 +74,7 @@ internal class RetainedDocuments(
-      */
-     private suspend fun charge(caller: TenantId, size: Int) {
-         if (cache.admits(size.toLong())) return
--        work.hold(caller.value, size.toLong() * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR))
-+        work.hold(TenantId.PLATFORM.value, size.toLong() * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR))
+@@ -94,8 +94,8 @@ internal class RetainedDocuments(
+     private suspend fun charge(caller: TenantId, weighed: Long, alreadyHeld: Long = 0L): Long {
+         if (cache.admits(weighed)) return alreadyHeld
+         val total = weighed * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR)
+         if (total > alreadyHeld) {
+-            work.hold(caller.value, total - alreadyHeld)
++            work.hold(TenantId.PLATFORM.value, total - alreadyHeld)
+         }
+         return total
      }
- 
-     suspend fun retained(key: SnapshotKey, revision: Long): PolicyDocument =
