@@ -11,25 +11,37 @@
  * limitations under the License.
  */
 
-@file:OptIn(InternalCoSecApi::class)
+@file:OptIn(InternalCoSecApi::class, ExperimentalCoSecApi::class)
 
 package me.ahoo.cosec.control.api
 
+import kotlinx.coroutines.runBlocking
+import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.control.lifecycle.WorkBudget
+import me.ahoo.cosec.control.store.InMemoryControlStore
+import me.ahoo.cosec.control.store.Publication
+import me.ahoo.cosec.control.store.Revisions
 import me.ahoo.cosec.control.store.StoreFixtures
+import me.ahoo.cosec.document.Actor
 import me.ahoo.cosec.document.PolicyDefinition
 import me.ahoo.cosec.document.PolicyDocument
 import me.ahoo.cosec.document.PolicyDocumentCodec
 import me.ahoo.cosec.document.PolicyDocumentCompiler
+import me.ahoo.cosec.document.ProvenanceKind
+import me.ahoo.cosec.document.RoleDefinition
+import me.ahoo.cosec.document.RolePermissions
 import me.ahoo.cosec.engine.CompiledDocument
 import me.ahoo.cosec.engine.ResourceSource
 import me.ahoo.cosec.engine.StatementSource
+import me.ahoo.cosec.model.AppId
 import me.ahoo.cosec.model.Binding
 import me.ahoo.cosec.model.BindingId
 import me.ahoo.cosec.model.BindingScope
 import me.ahoo.cosec.model.Effect
 import me.ahoo.cosec.model.Match
 import me.ahoo.cosec.model.PolicyId
+import me.ahoo.cosec.model.PrincipalId
 import me.ahoo.cosec.model.RoleId
 import me.ahoo.cosec.model.SubjectRef
 import me.ahoo.cosec.model.TenantId
@@ -230,6 +242,55 @@ class DocumentCacheTest {
         compilations.get().assert().isEqualTo(3)
         entry.compiled(digest(7)) { compilations.incrementAndGet().let { compiled } }
         compilations.get().assert().isEqualTo(4)
+    }
+
+    @Test
+    fun `a document its derived role grants keep out of the cache is charged to the work budget`() = runBlocking<Unit> {
+        val tenantKey = SnapshotKey.Tenant("acme")
+        val revisions = Revisions(InMemoryControlStore())
+        revisions.publish(
+            tenantKey,
+            null,
+            PolicyDocument(
+                DocumentKind.TENANT,
+                "acme",
+                1,
+                Instant.EPOCH,
+                emptyList(),
+                emptyList(),
+                roles = listOf(
+                    RoleDefinition(
+                        RoleId("staff"),
+                        RolePermissions.Listed((0 until 40_000).map { "p$it" }),
+                        app = AppId("orders"),
+                    ),
+                ),
+            ),
+            Publication("c1", ProvenanceKind.PUBLISH, Actor(ACME, PrincipalId("alice"))),
+        )
+        val stored = requireNotNull(revisions.stored(tenantKey))
+
+        suspend fun read(maxHeap: Long): Pair<List<Pair<String, Long>>, Boolean> {
+            val cache = DocumentCache(maxHeap = maxHeap)
+            val work = WorkBudget(capacity = 1L shl 30)
+            val granted = ArrayList<Pair<String, Long>>()
+            work.granted = { whom, holds, _, _ -> granted += whom to holds }
+            val retained = RetainedDocuments(revisions, cache, work)
+            work.call { retained.entry(tenantKey, ACME) }
+            return granted to (cache.get(tenantKey, stored.digest) != null)
+        }
+
+        val (declinedByDerived, keptIn32Mb) = read(32L * 1024 * 1024)
+        keptIn32Mb.assert().isFalse()
+        declinedByDerived.assert().hasSize(1)
+        declinedByDerived.single().first.assert().isEqualTo("acme")
+        declinedByDerived.single().second.assert().isGreaterThan(
+            stored.document.bodySize.toLong() * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR)
+        )
+
+        val (admitted, keptIn256Mb) = read(256L * 1024 * 1024)
+        keptIn256Mb.assert().isTrue()
+        admitted.assert().isEmpty()
     }
 
     private companion object {
