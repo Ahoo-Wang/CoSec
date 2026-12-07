@@ -16,8 +16,12 @@
 package me.ahoo.cosec.spring.boot.pipeline
 
 import kotlinx.coroutines.runBlocking
+import me.ahoo.cocache.api.spi.CoherenceBackend
+import me.ahoo.cocache.core.memory.InMemoryBackend
+import me.ahoo.cocache.spring.boot.CoCacheAutoConfiguration
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.cocache.shadow.CoCacheShadowReports
 import me.ahoo.cosec.runtime.shadow.ShadowRecorder
 import me.ahoo.cosec.runtime.shadow.ShadowReporter
 import me.ahoo.cosec.spi.shadow.InMemoryShadowReports
@@ -25,7 +29,15 @@ import me.ahoo.cosec.spi.shadow.ShadowOutcome
 import me.ahoo.cosec.spi.shadow.ShadowReport
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.test.asserts.assert
+import me.ahoo.test.asserts.assertThrownBy
 import org.junit.jupiter.api.Test
+import org.springframework.boot.autoconfigure.AutoConfigurations
+import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration
+import org.springframework.boot.data.redis.autoconfigure.DataRedisReactiveAutoConfiguration
+import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration
+import org.springframework.boot.test.context.FilteredClassLoader
+import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner
+import java.util.UUID
 
 /**
  * A configured `cosec.authorization.shadow.instance-id` is the prefix of an id new at every start: a process restarted
@@ -59,6 +71,40 @@ class ShadowInstanceIdTest {
         val read = reports.reports(WINDOW)
         read.map { it.instance }.toSet().assert().containsExactlyInAnyOrder(before.instance, after.instance)
         read.sumOf { it.counts[ShadowOutcome.CANDIDATE_ERROR] ?: 0L }.assert().isEqualTo(1L)
+    }
+
+    @Test
+    fun `an invalid configured instance id is refused with shadowing off too`() {
+        assertThrownBy<IllegalArgumentException> { ShadowInstanceId.forThisStart("a:b") }
+            .message().contains("cosec.authorization.shadow.instance-id")
+
+        fun runner(instanceId: String) = ReactiveWebApplicationContextRunner()
+            .withClassLoader(FilteredClassLoader("org.springframework.cloud.gateway.filter.GlobalFilter"))
+            .withConfiguration(
+                AutoConfigurations.of(
+                    JacksonAutoConfiguration::class.java,
+                    DataRedisAutoConfiguration::class.java,
+                    DataRedisReactiveAutoConfiguration::class.java,
+                    CoCacheAutoConfiguration::class.java,
+                    CoSecInstanceStatusAutoConfiguration::class.java,
+                ),
+            )
+            .withPropertyValues(
+                "cocache.backend=memory",
+                "cosec.key-prefix=instance-id-${UUID.randomUUID()}",
+                "cosec.authorization.shadow.enabled=false",
+                "cosec.authorization.shadow.instance-id=$instanceId",
+            )
+            .withBean(CoherenceBackend::class.java, { InMemoryBackend() })
+
+        runner("gateway-1").run { context ->
+            context.startupFailure.assert().isNull()
+            val reports = context.getBean(CoCacheShadowReports::class.java)
+            runBlocking { reports.statuses() }.single().instance.assert().startsWith("gateway-1.")
+        }
+        runner("a:b").run { context ->
+            context.startupFailure.assert().isNotNull()
+        }
     }
 
     private companion object {
