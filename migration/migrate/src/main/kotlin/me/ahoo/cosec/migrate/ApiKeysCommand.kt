@@ -22,7 +22,6 @@ import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.cocache.ApiKeyCodec
 import me.ahoo.cosec.cocache.CoSecCacheSpecs
-import me.ahoo.cosec.cocache.DEFAULT_KEY_PREFIX
 import me.ahoo.cosec.document.json.CoSecJson
 import me.ahoo.cosec.migrate.ConvertCommand.summarize
 import me.ahoo.cosec.migrate.MigrateMain.API_KEYS_REPORT_FILE
@@ -74,7 +73,7 @@ internal object ApiKeysCommand {
      */
     fun apiKeys(options: Options, out: PrintStream): Int {
         val uri = options.required("redis")
-        val keyPrefix = options.value("key-prefix") ?: DEFAULT_KEY_PREFIX
+        val keyPrefix = options.keyPrefix()
         val apiKeyPrefix = CoSecCacheSpecs.apiKeyPrefix(keyPrefix)
         val outDirectory = Path.of(options.required("out"))
         val dryRun = options.flag("dry-run")

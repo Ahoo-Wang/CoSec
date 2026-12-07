@@ -140,6 +140,27 @@ class MigrateMainTest {
     }
 
     @Test
+    fun `a blank key prefix is a usage error before Redis is reached`() {
+        for (
+        args in listOf(
+            listOf("api-keys", "--redis", REDIS, "--key-prefix=", "--out", "x", "--dry-run"),
+            listOf("api-keys", "--redis", REDIS, "--key-prefix", "   ", "--out", "x", "--dry-run"),
+            listOf("api-keys", "--redis", REDIS, "--key-prefix=:", "--out", "x", "--dry-run"),
+            listOf("convert", "--from-redis", REDIS, "--key-prefix=", "--out", "x"),
+            listOf("publish", "--to-redis", REDIS, "--key-prefix=", "--in", "x"),
+            listOf("bootstrap", "--to-redis", REDIS, "--key-prefix=", "--platform-admin", "alice"),
+            listOf("repair-references", "--to-redis", REDIS, "--key-prefix="),
+        )
+        ) {
+            val out = ByteArrayOutputStream()
+            val code = PrintStream(out, true, Charsets.UTF_8).use { MigrateMain.run(args, it) }
+            val printed = out.toString(Charsets.UTF_8)
+            code.assert().describedAs(printed).isEqualTo(MigrateMain.USAGE)
+            printed.assert().contains("--key-prefix is blank")
+        }
+    }
+
+    @Test
     fun `a missing value says which option lacks it and how to give a value that starts with two dashes`() {
         val (code, output) = run("convert --from-files a --out --partition platform")
 

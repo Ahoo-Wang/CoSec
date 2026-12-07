@@ -16,7 +16,6 @@
 package me.ahoo.cosec.migrate
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
-import me.ahoo.cosec.cocache.DEFAULT_KEY_PREFIX
 import me.ahoo.cosec.migrate.MigrateMain.FAILED
 import me.ahoo.cosec.migrate.MigrateMain.OK
 import me.ahoo.cosec.migrate.RedisAccess.readRedis
@@ -35,7 +34,7 @@ internal object ConvertCommand {
         val partition = partitionOf(options)
         val outDirectory = Path.of(options.required("out"))
         val read = if (fromRedis != null) {
-            readRedis(fromRedis, options.value("key-prefix") ?: DEFAULT_KEY_PREFIX)
+            readRedis(fromRedis, options.keyPrefix())
         } else {
             ExportDirectory.read(Path.of(fromFiles!!))
         }
