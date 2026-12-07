@@ -288,7 +288,7 @@ class RouteMap private constructor(private val routes: Map<String, List<Compiled
                         }
                     }.let { Segment.Variable(it) }
 
-                    text.isEmpty() || text.any { it in "{}*" } ->
+                    text.isEmpty() || text.any { it in "{}*?" || it.isWhitespace() || it.isISOControl() } ->
                         fail(
                             "resource [${route.resource}]: [$text] is neither a literal segment nor a {variable}",
                             null

@@ -116,7 +116,13 @@ object DocumentFormats {
 
     private fun id(vararg examples: String) = StringType(minLength = 1, examples = examples.toList())
 
-    private val epochSeconds = IntegerType(minimum = 0, description = "Epoch seconds, up to the end of year 9999.")
+    private const val MAX_EPOCH_SECONDS = 253_402_300_799L
+
+    private val epochSeconds = IntegerType(
+        minimum = 0,
+        maximum = MAX_EPOCH_SECONDS,
+        description = "Epoch seconds, up to the end of year 9999.",
+    )
 
     /**
      * The `CoSec-Identity` header a gateway forwards to the services behind it, after base64url: format v1

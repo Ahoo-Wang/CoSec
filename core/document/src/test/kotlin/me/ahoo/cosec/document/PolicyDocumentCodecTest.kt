@@ -370,5 +370,34 @@ class PolicyDocumentCodecTest {
                 Catalog(emptyList())
             )
         }
+        // Trailing tokens after the root JSON object are refused.
+        assertThrownBy<SnapshotFormatException> {
+            decodeRaw("""{"schema":2,"revision":1,"publishedAt":"2026-10-26T00:00:00Z"} {}""")
+        }.hasMessageContaining("not a JSON document")
+    }
+
+    /** `RC1-15`: untrusted interpolated text in decode errors never carries raw control characters. */
+    @Test
+    fun `decode errors escape control characters in untrusted text`() {
+        val forged = "bad\\n2026-11-19 ERROR forged\\u0007\\r"
+        val unknownField = error(""","$forged":1""")
+        unknownField.none { it.isISOControl() }.assert().describedAs(unknownField).isTrue()
+        unknownField.assert().contains("\\u000A").contains("\\u0007")
+
+        val badSubject = error(""","bindings":[{"id":"b","subject":"$forged","app":"*","space":"*","policy":"p"}]""")
+        badSubject.none { it.isISOControl() }.assert().describedAs(badSubject).isTrue()
+        badSubject.assert().contains("\\u000A").contains("\\u0007")
+
+        val badBindingId = error(""","bindings":[{"id":"$forged","subject":"*","app":"","space":"*","policy":"p"}]""")
+        badBindingId.none { it.isISOControl() }.assert().describedAs(badBindingId).isTrue()
+
+        val badJson = org.junit.jupiter.api.assertThrows<SnapshotFormatException> {
+            PolicyDocumentCodec.decode(
+                DocumentKind.PLATFORM,
+                "",
+                "{\"schema\":2,\n\u0007invalid}".encodeToByteArray()
+            )
+        }.message!!
+        badJson.none { it.isISOControl() }.assert().describedAs(badJson).isTrue()
     }
 }

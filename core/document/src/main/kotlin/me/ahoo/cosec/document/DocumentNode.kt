@@ -11,9 +11,13 @@
  * limitations under the License.
  */
 
+@file:OptIn(InternalCoSecApi::class)
+
 package me.ahoo.cosec.document
 
+import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.spi.snapshot.SnapshotFormatException
+import me.ahoo.cosec.spi.snapshot.SnapshotKeyText
 import tools.jackson.databind.JsonNode
 import java.time.Instant
 import java.time.format.DateTimeParseException
@@ -24,7 +28,7 @@ import java.time.format.DateTimeParseException
  * failure is a [SnapshotFormatException] naming the path.
  */
 internal class DocumentNode(val json: JsonNode, val path: String) {
-    fun fail(message: String): Nothing = throw SnapshotFormatException("$path: $message")
+    fun fail(message: String): Nothing = throw SnapshotFormatException(SnapshotKeyText.message("$path: $message"))
 
     fun requireObject(vararg allowed: String): DocumentNode {
         if (!json.isObject) {
@@ -99,7 +103,10 @@ internal class DocumentNode(val json: JsonNode, val path: String) {
         try {
             Instant.parse(text())
         } catch (error: DateTimeParseException) {
-            throw SnapshotFormatException("$path: expected an ISO-8601 instant such as 2026-01-01T00:00:00Z", error)
+            throw SnapshotFormatException(
+                SnapshotKeyText.message("$path: expected an ISO-8601 instant such as 2026-01-01T00:00:00Z"),
+                error
+            )
         }
 
     private companion object {

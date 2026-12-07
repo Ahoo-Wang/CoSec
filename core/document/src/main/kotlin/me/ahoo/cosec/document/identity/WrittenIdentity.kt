@@ -17,8 +17,11 @@ package me.ahoo.cosec.document.identity
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.model.Identifiers
+import me.ahoo.cosec.model.Match
+import me.ahoo.cosec.model.scope.ScopeResolver
 import me.ahoo.cosec.spi.identity.Identity
 import me.ahoo.cosec.spi.identity.IdentityFormatException
+import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import java.time.Instant
 
 /**
@@ -29,10 +32,10 @@ import java.time.Instant
  */
 internal object WrittenIdentity {
     fun check(identity: Identity) {
-        id(identity.tenant, "$.tenant")
-        id(identity.subject, "$.sub")
-        text(identity.app, "$.scope.app")
-        text(identity.space, "$.scope.space")
+        tenant(identity.tenant)
+        subject(identity.subject)
+        app(identity.app)
+        space(identity.space)
         roles(identity.roles)
         text(identity.credential.method.value, "$.auth.method")
         id(identity.credential.id, "$.auth.jti")
@@ -42,6 +45,32 @@ internal object WrittenIdentity {
         seconds(identity.issuedAt, "$.iat")
         id(identity.requestId, "$.rid")
         if (identity.claims.keys.any { it.isEmpty() }) throw unwritable("$.claims has an empty name")
+    }
+
+    fun tenant(tenant: String): String {
+        id(tenant, "$.tenant")
+        if (!SnapshotKey.Tenant.isValidTenantId(tenant)) throw unwritable("$.tenant is not a valid tenant id")
+        return tenant
+    }
+
+    fun subject(subject: String): String {
+        id(subject, "$.sub")
+        if (Identifiers.isReserved(subject)) throw unwritable("$.sub is reserved for CoSec")
+        return subject
+    }
+
+    fun app(app: String): String {
+        text(app, "$.scope.app")
+        if (app.isNotEmpty() && !ScopeResolver.isValidAppId(app)) throw unwritable("$.scope.app is not a valid app id")
+        return app
+    }
+
+    fun space(space: String): String {
+        text(space, "$.scope.space")
+        if (space == Match.WILDCARD || ScopeResolver.isReservedSpaceId(space)) {
+            throw unwritable("$.scope.space is not a valid space id")
+        }
+        return space
     }
 
     /**

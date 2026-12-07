@@ -316,4 +316,39 @@ class IdentityCodecTest {
             }
         }
     }
+
+    @Test
+    fun `reserved subjects, invalid tenants or apps, invalid spaces, out-of-range numeric claims, and trailing tokens are refused`() {
+        val valid = """"tenant":"acme","sub":"alice","scope":{"app":"order","space":"team-a"},"roles":[],""" +
+            """"auth":{"method":"jwt","jti":"t1","exp":2},"iat":1,"rid":"r1""""
+        // CoSec's reserved tenant ids remain valid document owners, and empty app/space are valid.
+        IdentityCodec.decode(header("""{"v":1,${valid.replace("\"acme\"", "\"(platform)\"")}}"""))
+            .tenant.assert().isEqualTo("(platform)")
+        IdentityCodec.decode(header("""{"v":1,${valid.replace("\"acme\"", "\"(0)\"")}}"""))
+            .tenant.assert().isEqualTo("(0)")
+
+        val malformedJson = listOf(
+            """{"v":1,${valid.replace("\"alice\"", "\"(0)\"")}}""",
+            """{"v":1,${valid.replace("\"alice\"", "\"(platform)\"")}}""",
+            """{"v":1,${valid.replace("\"acme\"", "\"acme/west\"")}}""",
+            """{"v":1,${valid.replace("\"acme\"", "\"acme:west\"")}}""",
+            """{"v":1,${valid.replace("\"acme\"", "\"*\"")}}""",
+            """{"v":1,${valid.replace("\"acme\"", "\" \"")}}""",
+            """{"v":1,${valid.replace("\"order\"", "\"*\"")}}""",
+            """{"v":1,${valid.replace("\"order\"", "\"order/v1\"")}}""",
+            """{"v":1,${valid.replace("\"order\"", "\"order:v1\"")}}""",
+            """{"v":1,${valid.replace("\"team-a\"", "\"*\"")}}""",
+            """{"v":1,${valid.replace("\"team-a\"", "\"(default)\"")}}""",
+            """{"v":1,${valid.replace("\"team-a\"", "\"(custom)\"")}}""",
+            """{"v":1,$valid,"claims":{"big":99999999999999999999}}""",
+            """{"v":1,$valid,"claims":{"neg":-99999999999999999999}}""",
+            """{"v":1,$valid,"claims":{"inf":1e400}}""",
+            """{"v":1,$valid,"claims":{"ninf":-1e400}}""",
+            """{"v":1,$valid} {}""",
+            """{"v":1,$valid} trailing""",
+        )
+        malformedJson.forEach { json ->
+            reason(header(json)).assert().describedAs(json).isEqualTo(IdentityFormatException.Reason.MALFORMED)
+        }
+    }
 }

@@ -31,6 +31,13 @@ class InMemorySocialStateStore(private val sweepFloor: Int = SWEEP_FLOOR) : Soci
     /** The clock the states expire by; tests move it. */
     internal var nanoTime: () -> Long = System::nanoTime
 
+    /** The maximum number of live states this store holds before rejecting new states; tests lower it. */
+    internal var maxCapacity: Int = maxOf(DEFAULT_MAX_CAPACITY, sweepFloor)
+        set(value) {
+            require(value >= 1) { "The max capacity is positive, not $value." }
+            field = value
+        }
+
     private class Entry(val bindingHash: String, val expiresAt: Long)
 
     private val states = ConcurrentHashMap<String, Entry>()
@@ -43,15 +50,41 @@ class InMemorySocialStateStore(private val sweepFloor: Int = SWEEP_FLOOR) : Soci
     /** How many times [put] has scanned the store. */
     internal val sweeps: Int get() = sweepCount.get()
 
+    /** Next size threshold at which [put] sweeps; for tests. */
+    internal val nextSweepAt: Int get() = sweepAt.get()
+
     override suspend fun put(state: String, bindingHash: String, lifetime: Duration) {
         val now = nanoTime()
+        if (states.size >= maxCapacity && !states.containsKey(state)) {
+            sweepExpired(now)
+            check(states.size < maxCapacity) {
+                "In-memory social state store reached its capacity of $maxCapacity live states."
+            }
+        }
         states[state] = Entry(bindingHash, now + lifetime.toNanos())
         val threshold = sweepAt.get()
         // One caller claims the sweep; the others go on.
         if (states.size >= threshold && sweepAt.compareAndSet(threshold, Int.MAX_VALUE)) {
+            sweep(now)
+        }
+    }
+
+    private fun sweep(now: Long) {
+        try {
             sweepCount.incrementAndGet()
             states.values.removeIf { it.expiresAt - now <= 0 }
+        } finally {
             sweepAt.set((states.size.toLong() * 2).coerceIn(sweepFloor.toLong(), Int.MAX_VALUE.toLong()).toInt())
+        }
+    }
+
+    private fun sweepExpired(now: Long) {
+        val threshold = sweepAt.get()
+        if (threshold != Int.MAX_VALUE && sweepAt.compareAndSet(threshold, Int.MAX_VALUE)) {
+            sweep(now)
+        } else {
+            sweepCount.incrementAndGet()
+            states.values.removeIf { it.expiresAt - now <= 0 }
         }
     }
 
@@ -61,5 +94,7 @@ class InMemorySocialStateStore(private val sweepFloor: Int = SWEEP_FLOOR) : Soci
     companion object {
         /** The size below which a put never sweeps. */
         const val SWEEP_FLOOR: Int = 1024
+
+        private const val DEFAULT_MAX_CAPACITY: Int = 65_536
     }
 }

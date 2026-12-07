@@ -26,6 +26,7 @@ import me.ahoo.cosec.model.SpaceId
 import me.ahoo.cosec.model.TenantId
 import me.ahoo.cosec.spi.identity.Identity
 import me.ahoo.cosec.spi.membership.MembershipClaims
+import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.cosec.spi.token.TokenSession
 import me.ahoo.cosec.spi.token.VerifiedToken
 import java.time.Instant
@@ -186,6 +187,18 @@ class AuthenticatedPrincipal @InternalCoSecApi constructor(
         }
     }
 
+    /** Enforces `IDN-12` (non-empty, non-reserved principal id) and `SCP-13` (valid tenant id) on public constructors. */
+    private fun requireValidIdentity() {
+        require(id.value.isNotEmpty()) { "An authenticated principal has an id." }
+        require(!Identifiers.isReserved(id.value)) {
+            "Principal [${Identifiers.printable(id.value)}] names a subject reserved for CoSec."
+        }
+        require(SnapshotKey.Tenant.isValidTenantId(tenant.value)) {
+            "Principal [${Identifiers.printable(id.value)}] belongs to a tenant that cannot be a tenant id: " +
+                "[${Identifiers.printable(tenant.value)}]."
+        }
+    }
+
     /** Whether every id the principal holds follows the text rule of ids ([Identifiers]). */
     private fun wellFormed(): Boolean {
         if (!Identifiers.isWellFormed(id.value) || !Identifiers.isWellFormed(tenant.value)) {
@@ -227,6 +240,7 @@ class AuthenticatedPrincipal @InternalCoSecApi constructor(
         session = null,
     ) {
         requireWellFormed()
+        requireValidIdentity()
     }
 
     /**
@@ -253,6 +267,7 @@ class AuthenticatedPrincipal @InternalCoSecApi constructor(
         session = null,
     ) {
         requireWellFormed()
+        requireValidIdentity()
     }
 
     /**

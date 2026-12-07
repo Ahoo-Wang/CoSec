@@ -104,13 +104,14 @@ object ShadowCodec {
     )
 
     fun decodeStatuses(bytes: ByteArray): Map<String, InstanceStatus> = guarded {
-        read(bytes).properties().associate { (instance, node) ->
+        read(bytes).obj("statuses").properties().associate { (instance, node) ->
             StoredFormat.of(node, "instance status")
             instance to InstanceStatus(
                 instance,
                 Instant.parse(node.need("at").text()),
-                node.need("documents").properties().associate { (key, document) ->
-                    documentKey(key) to InstalledDocument(document.need("revision").long(), Duration.ofMillis(document.need("lagMillis").long()))
+                node.need("documents").obj("documents").properties().associate { (key, document) ->
+                    val entry = document.obj("document")
+                    documentKey(key) to InstalledDocument(entry.need("revision").long(), Duration.ofMillis(entry.need("lagMillis").long()))
                 },
                 // Required (RFC 0010 C5): a status that does not say which format its instance reads is refused, so a
                 // later version can gate a publish on it; a later member added to a status is ignored (CTL-53).
@@ -125,10 +126,8 @@ object ShadowCodec {
     }
 
     /** A status's acknowledged windows: an array of window ids, each a string. */
-    private fun windows(node: JsonNode): Set<String> {
-        if (!node.isArray) throw malformed("windows is not an array")
-        return node.values().mapTo(LinkedHashSet()) { it.text() }
-    }
+    private fun windows(node: JsonNode): Set<String> =
+        node.arr("windows").values().mapTo(LinkedHashSet()) { it.text() }
 
     private fun report(report: ShadowReport): ObjectNode = StoredFormat.write(factory.objectNode()).apply {
         put("window", report.window)
@@ -153,9 +152,12 @@ object ShadowCodec {
             instance = instance,
             counts = node.need(
                 "counts"
+            ).obj(
+                "counts"
             ).properties().associate { (outcome, count) -> ShadowOutcome.valueOf(outcome) to count.count() },
-            samples = node.need("samples").properties().associate { (outcome, samples) ->
-                ShadowOutcome.valueOf(outcome) to samples.values().map { sample ->
+            samples = node.need("samples").obj("samples").properties().associate { (outcome, samples) ->
+                val key = ShadowOutcome.valueOf(outcome)
+                key to samples.arr("samples.${key.name}").values().map { sample ->
                     if (!sample.isObject) throw malformed("a sample is not an object")
                     ShadowSample(
                         sample.need("tenant").text(),
@@ -169,7 +171,7 @@ object ShadowCodec {
                     )
                 }
             },
-            baseRevisions = node.need("baseRevisions").values().map { it.long() }.toSet(),
+            baseRevisions = node.need("baseRevisions").arr("baseRevisions").values().map { it.long() }.toSet(),
             first = node.get("first")?.let { Instant.parse(it.text()) },
             last = node.get("last")?.let { Instant.parse(it.text()) },
         )
@@ -226,16 +228,23 @@ object ShadowCodec {
 
     private fun JsonNode.text(): String = if (isString) asString() else throw malformed("$shown is not a string")
 
-    private fun JsonNode.long(): Long = if (isIntegralNumber) asLong() else throw malformed("$shown is not an integer")
+    private fun JsonNode.long(): Long =
+        if (isIntegralNumber && canConvertToLong()) asLong() else throw malformed("$shown is not an integer")
 
     /** A count is never negative: summed over instances, a negative one would cancel another instance's (review). */
     private fun JsonNode.count(): Long = long().takeIf { it >= 0 } ?: throw malformed("$shown is not a count")
 
     /** The error of [reason], thrown where it is found (`throw malformed(…)`), so coverage sees the refusal run. */
-    private fun malformed(reason: String): SnapshotFormatException = SnapshotFormatException(
+    internal fun malformed(reason: String): SnapshotFormatException = SnapshotFormatException(
         "A shadow value is malformed: ${printable(reason)}."
     )
 }
+
+private fun JsonNode.obj(what: String): JsonNode =
+    if (isObject) this else throw ShadowCodec.malformed("$what is not an object")
+
+private fun JsonNode.arr(what: String): JsonNode =
+    if (isArray) this else throw ShadowCodec.malformed("$what is not an array")
 
 /** The samples of a report, by outcome, in the outcomes' order. */
 private fun ObjectNode.putSamples(byOutcome: Map<ShadowOutcome, List<ShadowSample>>) {

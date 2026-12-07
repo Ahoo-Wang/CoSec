@@ -61,12 +61,13 @@ class IdentityCodecSymmetryTest {
         tenant: String = "acme",
         sub: String = "alice",
         app: String = "order",
+        space: String = "team-a",
         rid: String = "r1",
         jti: String = "t1",
         iat: Long = now.epochSecond,
         roles: String = "\"clerk\"",
     ) =
-        """{"v":1,"tenant":"$tenant","sub":"$sub","scope":{"app":"$app","space":"team-a"},"roles":[$roles],""" +
+        """{"v":1,"tenant":"$tenant","sub":"$sub","scope":{"app":"$app","space":"$space"},"roles":[$roles],""" +
             """"auth":{"method":"jwt","jti":"$jti","exp":${now.epochSecond + 3600}},"iat":$iat,"rid":"$rid"}"""
 
     @Test
@@ -76,7 +77,15 @@ class IdentityCodecSymmetryTest {
         val cases = listOf(
             valid.copy(requestId = "") to json(rid = ""),
             valid.copy(tenant = "") to json(tenant = ""),
+            valid.copy(tenant = "acme/west") to json(tenant = "acme/west"),
+            valid.copy(tenant = "a:b") to json(tenant = "a:b"),
+            valid.copy(tenant = "*") to json(tenant = "*"),
             valid.copy(subject = "") to json(sub = ""),
+            valid.copy(subject = "(0)") to json(sub = "(0)"),
+            valid.copy(app = "*") to json(app = "*"),
+            valid.copy(app = "order/v1") to json(app = "order/v1"),
+            valid.copy(space = "*") to json(space = "*"),
+            valid.copy(space = "(default)") to json(space = "(default)"),
             valid.copy(credential = noJti) to json(jti = ""),
             valid.copy(roles = setOf("")) to json(roles = "\"\""),
             valid.copy(roles = setOf("zeta", "beta\uD800", "alpha")) to
@@ -94,7 +103,10 @@ class IdentityCodecSymmetryTest {
     @Test
     fun `whatever encode accepts, decode reads back equal`() {
         val random = Random(20261119)
-        val words = listOf("", "a", "acme", "beta\uD800", "\uDC00", "team-a", "r-1", "x".repeat(40), "😀")
+        val words = listOf(
+            "", "a", "acme", "(0)", "(default)", "*", "acme/west", "a:b", "beta\uD800", "\uDC00", "team-a", "r-1",
+            "x".repeat(40), "😀"
+        )
         fun word() = words.random(random)
         var accepted = 0
         repeat(iterations) {

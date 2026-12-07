@@ -20,6 +20,7 @@ import me.ahoo.cosec.engine.pattern.ActionPattern
 import me.ahoo.cosec.engine.pattern.ResourcePattern
 import me.ahoo.cosec.model.Effect
 import me.ahoo.cosec.model.condition.Attribute
+import me.ahoo.cosec.model.condition.CheckedCondition
 
 /**
  * A DENY statement or a rate limit rule's statement that is shaped for HTTP: an action pattern of service `http`, or an
@@ -47,25 +48,33 @@ private fun httpShaped(statement: CompiledStatement): Boolean =
 
 /**
  * The labels of the DENY statements and rate limit rules of this document that are on every action and every resource, so
- * not [httpStatements], and whose condition reads `action.verb`, `resource.id` or `resource.var.*` (RTE-5): what a route
- * map changes. A mapped request has the business action's verb and the route's resource, so such a statement, written for
- * the request as received, may stop applying to a route the map maps.
+ * not [httpStatements], and whose condition (or policy condition) reads `action.service`, `action.verb`,
+ * `resource.type`, `resource.id` or `resource.var.*` (RTE-5): what a route map changes. A mapped request has the
+ * business action and the route's resource, so such a statement, written for the request as received, may stop applying
+ * to a route the map maps.
  * Empty for most documents.
  */
 @InternalCoSecApi
 fun CompiledDocument.mappedVocabularyStatements(): List<String> {
     val denies = allPolicies.flatMap { policy ->
-        policy.statements.filter { it.effect == Effect.DENY && readsMapped(it) }.map { "DENY ${policy.id}#${it.index}" }
+        val policyReads = readsMappedCondition(policy.condition)
+        policy.statements.filter { it.effect == Effect.DENY && readsMapped(it, policyReads) }
+            .map { "DENY ${policy.id}#${it.index}" }
     }
-    return denies + rateLimits.filter { readsMapped(it.statement) }.map { "rate limit ${it.id}" }
+    return denies + rateLimits.filter { readsMapped(it.statement, false) }.map { "rate limit ${it.id}" }
 }
 
-private fun readsMapped(statement: CompiledStatement): Boolean {
-    val condition = statement.condition ?: return false
+private fun readsMapped(statement: CompiledStatement, policyReads: Boolean): Boolean {
     val everything = statement.actionPatterns.any { it.service == null } &&
         statement.resourcePatterns.all { it === ResourcePattern.AnyResource }
-    return everything && ConditionAttributes.of(condition).any {
-        it.kind == Attribute.Kind.ACTION_VERB || it.kind == Attribute.Kind.RESOURCE_ID ||
+    return everything && (policyReads || readsMappedCondition(statement.condition))
+}
+
+private fun readsMappedCondition(condition: CheckedCondition?): Boolean = condition != null &&
+    ConditionAttributes.of(condition).any {
+        it.kind == Attribute.Kind.ACTION_SERVICE ||
+            it.kind == Attribute.Kind.ACTION_VERB ||
+            it.kind == Attribute.Kind.RESOURCE_TYPE ||
+            it.kind == Attribute.Kind.RESOURCE_ID ||
             it.kind == Attribute.Kind.RESOURCE_VAR
     }
-}

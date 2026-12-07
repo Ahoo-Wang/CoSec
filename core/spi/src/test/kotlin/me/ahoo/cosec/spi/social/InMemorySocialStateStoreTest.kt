@@ -66,4 +66,34 @@ class InMemorySocialStateStoreTest {
         store.take("t").assert().isNull()
         store.take("never").assert().isNull()
     }
+
+    @Test
+    fun `bounded capacity sweeps expired states and rejects new states when full`() = runTest {
+        val bounded = InMemorySocialStateStore(sweepFloor = 16).also {
+            it.nanoTime = { now }
+            it.maxCapacity = 3
+        }
+        bounded.put("s1", "h1", Duration.ofSeconds(1))
+        bounded.put("s2", "h2", Duration.ofSeconds(1))
+        bounded.put("s3", "h3", Duration.ofMinutes(1))
+        // At capacity with all live states: new state is refused, existing state can still be overwritten.
+        org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            bounded.put("s4", "h4", Duration.ofMinutes(1))
+        }
+        bounded.size.assert().isEqualTo(3)
+        bounded.nextSweepAt.assert().isNotEqualTo(Int.MAX_VALUE)
+        bounded.put("s3", "h3-updated", Duration.ofMinutes(1))
+        bounded.size.assert().isEqualTo(3)
+
+        // Once s1 and s2 expire, a new put sweeps them out and succeeds.
+        now = Duration.ofSeconds(2).toNanos()
+        bounded.put("s4", "h4", Duration.ofMinutes(1))
+        bounded.size.assert().isEqualTo(2)
+        bounded.take("s3").assert().isEqualTo("h3-updated")
+        bounded.take("s4").assert().isEqualTo("h4")
+
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            bounded.maxCapacity = 0
+        }
+    }
 }

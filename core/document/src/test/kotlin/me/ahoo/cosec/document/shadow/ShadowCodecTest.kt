@@ -152,4 +152,76 @@ class ShadowCodecTest {
             assertThrownBy<SnapshotFormatException> { ShadowCodec.decodeStatuses(broken.encodeToByteArray()) }
         }
     }
+
+    @Test
+    fun `malformed report containers, overflowing integers, and trailing tokens fail closed`() {
+        val report = ShadowReport(
+            "w",
+            "i1",
+            mapOf(ShadowOutcome.WIDENED to 1L),
+            mapOf(
+                ShadowOutcome.WIDENED to listOf(ShadowSample("acme", "bob", "order", "", "http:GET", "o", "a[0]", null))
+            ),
+            setOf(4L),
+            now,
+            null,
+        )
+        val validReport = String(ShadowCodec.encodeReport(report))
+        val overflow = "99999999999999999999"
+        listOf(
+            validReport.replace(""""counts":{"WIDENED":1}""", """"counts":null"""),
+            validReport.replace(""""counts":{"WIDENED":1}""", """"counts":[]"""),
+            validReport.replace(""""counts":{"WIDENED":1}""", """"counts":{"WIDENED":$overflow}"""),
+            validReport.replace(""""samples":{"WIDENED":[""", """"samples":null,"ignored":["""),
+            validReport.replace(Regex(""""samples":\{.*},"baseRevisions""""), """"samples":[],"baseRevisions""""),
+            validReport.replace(
+                Regex(""""samples":\{"WIDENED":\[.*]},"baseRevisions""""),
+                """"samples":{"WIDENED":{}},"baseRevisions""""
+            ),
+            validReport.replace(""""baseRevisions":[4]""", """"baseRevisions":null"""),
+            validReport.replace(""""baseRevisions":[4]""", """"baseRevisions":{}"""),
+            validReport.replace(""""baseRevisions":[4]""", """"baseRevisions":[$overflow]"""),
+            "$validReport {}",
+            "$validReport trailing",
+        ).forEach { broken ->
+            broken.assert().isNotEqualTo(validReport)
+            assertThrownBy<SnapshotFormatException> { ShadowCodec.decodeReport(broken.encodeToByteArray()) }
+        }
+    }
+
+    @Test
+    fun `malformed statuses and candidate integers or trailing tokens fail closed`() {
+        val overflow = "99999999999999999999"
+        val status = InstanceStatus(
+            "i1",
+            now,
+            mapOf(acme to InstalledDocument(4, Duration.ofMillis(250))),
+        )
+        val validStatuses = String(ShadowCodec.encodeStatuses(mapOf("i1" to status)))
+        val documentsObject = """"documents":{"tenant:acme":{"revision":4,"lagMillis":250}}"""
+        listOf(
+            "[]",
+            "null",
+            """"not-an-object"""",
+            validStatuses.replace(documentsObject, """"documents":null"""),
+            validStatuses.replace(documentsObject, """"documents":[]"""),
+            validStatuses.replace("""{"revision":4,"lagMillis":250}""", "[]"),
+            validStatuses.replace(""""revision":4""", """"revision":$overflow"""),
+            validStatuses.replace(""""lagMillis":250""", """"lagMillis":$overflow"""),
+            validStatuses.replace(""""formatLevel":1""", """"formatLevel":$overflow"""),
+            "$validStatuses {}",
+        ).forEach { broken ->
+            broken.assert().isNotEqualTo(validStatuses)
+            assertThrownBy<SnapshotFormatException> { ShadowCodec.decodeStatuses(broken.encodeToByteArray()) }
+        }
+
+        val validCandidate = String(ShadowCodec.encode(StoredCandidate("w", 4, document)))
+        listOf(
+            validCandidate.replace(""""baseRevision":4""", """"baseRevision":$overflow"""),
+            "$validCandidate {}",
+        ).forEach { broken ->
+            broken.assert().isNotEqualTo(validCandidate)
+            assertThrownBy<SnapshotFormatException> { ShadowCodec.decodeCandidate(broken.encodeToByteArray()) }
+        }
+    }
 }

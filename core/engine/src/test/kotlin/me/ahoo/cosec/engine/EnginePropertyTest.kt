@@ -33,16 +33,18 @@ import kotlin.random.Random
  * §6.1 and §6.3 over the raw bindings.
  */
 class EnginePropertyTest {
-    private val iterations = 3_000
+    private val iterations = Integer.getInteger("cosec.property.iterations", 3_000)
+    private val seedOverride = System.getProperty("cosec.property.seed")?.toInt()
 
     private fun forEachCase(seed: Int, block: (EngineCase, Random) -> Unit) {
-        val random = Random(seed)
+        val effectiveSeed = seedOverride ?: seed
+        val random = Random(effectiveSeed)
         repeat(iterations) { iteration ->
             val case = EngineGenerator(random).case()
             try {
                 block(case, random)
             } catch (e: AssertionError) {
-                throw AssertionError("Case $iteration (seed $seed):\n${case.describe()}", e)
+                throw AssertionError("Case $iteration (seed $effectiveSeed):\n${case.describe()}", e)
             }
         }
     }

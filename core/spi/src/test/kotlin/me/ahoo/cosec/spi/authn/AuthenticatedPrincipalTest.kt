@@ -39,4 +39,29 @@ class AuthenticatedPrincipalTest {
         assertThrownBy<UnsupportedOperationException> { cast.entries.first().setValue("finance") }
         principal.attributes.assert().isEqualTo(mapOf("department" to "ops"))
     }
+
+    /** `IDN-12` & `SCP-13`: public constructors reject empty/reserved principal ids and invalid tenant ids. */
+    @Test
+    fun publicConstructorsEnforcePrincipalAndTenantInvariants() {
+        for (id in listOf("", "(0)", "(platform)", "(custom)")) {
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId(id), TenantId("acme"), MembershipSource.Provider.UNCAPPED)
+            }
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId(id), TenantId("acme"), null)
+            }
+        }
+        for (tenant in listOf("", " ", "*", "acme/other", "acme:other", "acme\nother", "x".repeat(129))) {
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId("alice"), TenantId(tenant), MembershipSource.Provider.UNCAPPED)
+            }
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId("alice"), TenantId(tenant), null)
+            }
+        }
+        // CoSec's reserved tenant ids remain valid document owners.
+        AuthenticatedPrincipal(PrincipalId("alice"), TenantId.DEFAULT, null).tenant.assert().isEqualTo(TenantId.DEFAULT)
+        AuthenticatedPrincipal(PrincipalId("alice"), TenantId.PLATFORM, MembershipSource.Provider.UNCAPPED).tenant
+            .assert().isEqualTo(TenantId.PLATFORM)
+    }
 }

@@ -147,10 +147,10 @@ object IdentityCodec {
         }
         val scope = root.need("scope").also { it.only("$.scope", *SCOPE_FIELDS) }
         return Identity(
-            tenant = root.need("tenant").id("$.tenant"),
-            subject = root.need("sub").id("$.sub"),
-            app = scope.need("app").text("$.scope.app"),
-            space = scope.need("space").text("$.scope.space"),
+            tenant = WrittenIdentity.tenant(root.need("tenant").id("$.tenant")),
+            subject = WrittenIdentity.subject(root.need("sub").id("$.sub")),
+            app = WrittenIdentity.app(scope.need("app").text("$.scope.app")),
+            space = WrittenIdentity.space(scope.need("space").text("$.scope.space")),
             roles = roles(root.need("roles")),
             credential = credential(root.need("auth")),
             issuedAt = root.need("iat").seconds("$.iat"),
@@ -281,8 +281,19 @@ object IdentityCodec {
                     }
                 }
                 value.isBoolean -> value.booleanValue()
-                value.isIntegralNumber -> value.longValue()
-                value.isNumber -> value.doubleValue()
+                value.isIntegralNumber -> {
+                    if (!value.canConvertToLong()) {
+                        throw malformed("$.claims.${QuotedText.of(name)} is out of integer range")
+                    }
+                    value.longValue()
+                }
+                value.isNumber -> {
+                    val number = value.doubleValue()
+                    if (!number.isFinite()) {
+                        throw malformed("$.claims.${QuotedText.of(name)} is not a finite number")
+                    }
+                    number
+                }
                 else -> throw malformed("$.claims.${QuotedText.of(name)} is not a string, number or boolean")
             }
         }

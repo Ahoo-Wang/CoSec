@@ -59,6 +59,10 @@ class ApiKey(
             "API key [${Identifiers.printable(id)}] belongs to a tenant that cannot be a tenant id: " +
                 "[${Identifiers.printable(tenantId)}]."
         }
+        require(!Identifiers.isReserved(principalId)) {
+            "API key [${Identifiers.printable(id)}] belongs to a principal reserved for CoSec: " +
+                "[${Identifiers.printable(principalId)}]."
+        }
         require(
             app == null || ScopeResolver.isValidAppId(app)
         ) {

@@ -352,7 +352,10 @@ internal sealed class PathElement {
             value.equals(text, ignoreCase = !caseSensitive)
     }
 
-    /** A segment with `?` and no `*` or capture: `?` is one UTF-16 character; case folds per character. */
+    /**
+     * A segment with `?` and no `*` or capture: UTF-16 char length + `lowercaseChar()`, matching Spring's
+     * `SingleCharWildcardedPathElement` 1:1 (`HttpPathPatternParityTest`).
+     */
     class SingleChar(private val text: String, private val caseSensitive: Boolean) : Segment() {
         override fun matches(value: String, captures: Array<String?>?): Boolean {
             if (value.length != text.length) {

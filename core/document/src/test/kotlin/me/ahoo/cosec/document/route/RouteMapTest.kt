@@ -184,6 +184,8 @@ class RouteMapTest {
             "GET|/orders|order:list|http|resource",
             "GET|/orders/{id}|order:read|order//{id}|neither a literal",
             "GET|/orders/{id}|order:read|order/*|neither a literal",
+            "GET|/orders/{id}|order:read|order/v1?beta/{id}|neither a literal",
+            "GET|/orders/{id}|order:read|order/a b/{id}|neither a literal",
         ],
     )
     fun `a malformed route does not load`(
@@ -216,10 +218,22 @@ class RouteMapTest {
             """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":""}]}|non-empty string""",
             """{"service":"order","routes":[{"method":1,"path":"/a","action":"order:a","resource":"order"}]}|$.routes[0].method""",
             """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":"order","x":1}]}|unknown field [x]""",
+            """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":"order"}]} {}|not a JSON document""",
         ],
     )
     fun `a malformed file does not load`(json: String, message: String) {
         assertThrows<RouteMapException> { load(json) }.message.assert().contains(message)
+    }
+
+    @Test
+    fun `literal resource segments reject whitespace and ISO control characters`() {
+        for (resource in listOf("order/v1\tbeta/{id}", "order/v1\u0007beta/{id}", "order/v1\u0000beta/{id}")) {
+            assertThrows<RouteMapException> {
+                RouteMap.of(
+                    listOf(RouteMap.Located(Route("GET", "/orders/{id}", "order:read", resource), "routes.json"))
+                )
+            }.message.assert().contains("neither a literal")
+        }
     }
 
     @Test

@@ -325,4 +325,27 @@ class SchemaConformanceTest {
             .contains(DocumentFormats.SNAPSHOT_DOCUMENT)
         disagreements.assert().describedAs(disagreements.joinToString("\n")).isEmpty()
     }
+
+    @Test
+    fun platformBindingRejectsRoleSubjectsAndIdentityRejectsEpochSecondsPastYear9999() {
+        val platformWithRole = CoSecJson.mapper.readTree(
+            """{"schema":2,"revision":1,"publishedAt":"2026-10-26T00:00:00Z","limits":{"maxNodes":16},""" +
+                """"bindings":[{"id":"b","subject":{"role":"editor"},"app":"*","space":"*","policy":"p"}]}"""
+        )
+        schemaErrors(DocumentFormats.snapshotDocumentSchema, platformWithRole).assert().isNotEmpty()
+
+        val identityPast9999 = CoSecJson.mapper.readTree(
+            """{"v":1,"tenant":"acme","sub":"alice","scope":{"app":"","space":""},"roles":[],""" +
+                """"auth":{"method":"jwt","jti":"t1","exp":${IdentityCodec.MAX_SECONDS + 1}},"iat":1,"rid":"r1"}"""
+        )
+        schemaErrors(DocumentFormats.identitySchema, identityPast9999).assert().isNotEmpty()
+        codecError(DocumentFormats.identitySchema, identityPast9999).assert().isNotNull()
+
+        val identityAtMax = CoSecJson.mapper.readTree(
+            """{"v":1,"tenant":"acme","sub":"alice","scope":{"app":"","space":""},"roles":[],""" +
+                """"auth":{"method":"jwt","jti":"t1","exp":${IdentityCodec.MAX_SECONDS}},"iat":${IdentityCodec.MAX_SECONDS},"rid":"r1"}"""
+        )
+        schemaErrors(DocumentFormats.identitySchema, identityAtMax).assert().isEmpty()
+        codecError(DocumentFormats.identitySchema, identityAtMax).assert().isNull()
+    }
 }
