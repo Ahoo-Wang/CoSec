@@ -226,4 +226,19 @@ class DecisionListenersShutdownTest {
 
         (delivered.get() + listeners.stats.single().dropped).assert().isEqualTo(published.get().toLong())
     }
+
+    @Test
+    fun `drain is idempotent after drain or cancel`() {
+        val noop = object : DecisionListener {
+            override val name = "noop"
+            override suspend fun onDecision(event: DecisionEvent) = Unit
+        }
+        val drained = DecisionListeners(listOf(noop))
+        drained.drain().assert().isTrue()
+        drained.drain().assert().isFalse()
+
+        val cancelled = DecisionListeners(listOf(noop))
+        cancelled.cancel()
+        cancelled.drain().assert().isFalse()
+    }
 }
