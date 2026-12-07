@@ -99,7 +99,9 @@ object ShadowCodec {
     )
 
     fun decodeStatuses(bytes: ByteArray): Map<String, InstanceStatus> = guarded {
-        read(bytes).properties().associate { (instance, node) ->
+        val root = read(bytes)
+        if (!root.isObject) throw SnapshotFormatException("The instance statuses record is not an object.")
+        root.properties().associate { (instance, node) ->
             StoredFormat.read(node, ShadowMembers.INSTANCE_STATUS, "instance status")
             instance to InstanceStatus(
                 instance,

@@ -215,4 +215,14 @@ class ShadowCodecTest {
             assertThrownBy<SnapshotFormatException> { ShadowCodec.decodeStatuses(broken.encodeToByteArray()) }
         }
     }
+
+    @Test
+    fun `a statuses record whose root is not an object is refused, never read as no statuses`() {
+        ShadowCodec.decodeStatuses("{}".encodeToByteArray()).assert().isEmpty()
+        for (text in listOf("[]", "\"statuses\"", "5", "true", "null")) {
+            assertThrownBy<SnapshotFormatException> {
+                ShadowCodec.decodeStatuses(text.encodeToByteArray())
+            }
+        }
+    }
 }
