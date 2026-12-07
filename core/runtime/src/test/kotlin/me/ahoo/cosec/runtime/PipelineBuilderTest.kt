@@ -360,6 +360,7 @@ class PipelineBuilderTest {
         pipeline.awaitDocuments().assert().isEmpty()
         pipeline.evaluate(facts()).status.assert().isEqualTo(200)
         pipeline.close()
+        pipeline.close()
         events.size.assert().isEqualTo(1)
         pipeline.evaluate(facts()).status.assert().isEqualTo(503)
     }
