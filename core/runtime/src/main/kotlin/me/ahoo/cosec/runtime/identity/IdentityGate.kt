@@ -38,7 +38,9 @@ import me.ahoo.cosec.model.scope.ScopeSubject
 import me.ahoo.cosec.runtime.call.FallbackIds
 import me.ahoo.cosec.runtime.http.CoSecParameters
 import me.ahoo.cosec.runtime.http.HttpFacts
+import me.ahoo.cosec.runtime.http.HttpMethods
 import me.ahoo.cosec.runtime.http.Outcome
+import me.ahoo.cosec.runtime.http.PathNormalizer
 import me.ahoo.cosec.runtime.http.ProblemType
 import me.ahoo.cosec.runtime.http.RequestGate
 import me.ahoo.cosec.runtime.http.RequestIds
@@ -123,12 +125,15 @@ class IdentityGate(
     }
 
     private fun decide(facts: HttpFacts, requestId: String, traceId: String?): Outcome {
-        // The CoSec parameters under the pipeline's rule (SCP-4): the device a client declares reads the same here.
-        val parameters = CoSecParameters.read(facts)
-            ?: return reject(requestId, ProblemType.INVALID_REQUEST, "a CoSec-* parameter is ambiguous", traceId)
+        // Path, method and CoSec-* parameters under the pipeline's rules (PIP-5, PIP-14, PIP-18, PIP-30, SCP-4), so a
+        // lockout check re-decides the same action and resource the gateway decided.
+        val line = when (val parsed = parseLine(facts)) {
+            is ParsedLine.Valid -> parsed
+            is ParsedLine.Invalid -> return reject(requestId, ProblemType.INVALID_REQUEST, parsed.reason, traceId)
+        }
         val headers = facts.headers.values(IdentityCodec.HEADER)
         if (headers.isEmpty()) {
-            return StatusMapping.asserted(requestId, anonymous(requestId, facts, parameters), null)
+            return StatusMapping.asserted(requestId, anonymous(requestId, facts, line), null)
         }
         if (headers.size > 1) {
             return reject(requestId, ProblemType.INVALID_REQUEST, "the identity header arrived more than once", traceId)
@@ -150,7 +155,7 @@ class IdentityGate(
         if (requireMemberships && identity.memberships == null) {
             return reject(requestId, ProblemType.INVALID_REQUEST, MEMBERSHIPS_MISSING, traceId)
         }
-        return when (val admission = admit(identity, requestId, facts, parameters)) {
+        return when (val admission = admit(identity, requestId, facts, line)) {
             is Admission.Admitted -> StatusMapping.asserted(requestId, admission.security, identity)
             is Admission.Refused -> reject(requestId, admission.type, admission.reason, traceId)
         }
@@ -162,13 +167,16 @@ class IdentityGate(
      * held to the same expiry, age, tenant and scope. A refusal is never anonymous.
      */
     @InternalCoSecApi
-    fun admit(identity: Identity, requestId: String, facts: HttpFacts): Admission {
-        val parameters = CoSecParameters.read(facts)
-            ?: return Admission.Refused(ProblemType.INVALID_REQUEST, "a CoSec-* parameter is ambiguous")
-        return admit(identity, requestId, facts, parameters)
+    fun admit(
+        identity: Identity,
+        requestId: String,
+        facts: HttpFacts
+    ): Admission = when (val parsed = parseLine(facts)) {
+        is ParsedLine.Valid -> admit(identity, requestId, facts, parsed)
+        is ParsedLine.Invalid -> Admission.Refused(ProblemType.INVALID_REQUEST, parsed.reason)
     }
 
-    private fun admit(identity: Identity, requestId: String, facts: HttpFacts, parameters: CoSecParameters): Admission {
+    private fun admit(identity: Identity, requestId: String, facts: HttpFacts, line: ParsedLine.Valid): Admission {
         val now = clock.instant()
         identity.credential.expiresAt?.takeIf { it.isBefore(now.minus(skew)) }?.let {
             return Admission.Refused(ProblemType.TOKEN_EXPIRED, "the credential expired at $it")
@@ -183,9 +191,25 @@ class IdentityGate(
             // The gateway refuses a token of such a tenant (`SCP-13`), so this one was not forwarded by it.
             return Admission.Refused(ProblemType.INVALID_REQUEST, "the identity's tenant cannot be a tenant id")
         }
-        val security = security(identity, requestId, facts, parameters)
+        val security = security(identity, requestId, facts, line)
             ?: return Admission.Refused(ProblemType.INVALID_REQUEST, "the identity's scope does not resolve here")
         return Admission.Admitted(security)
+    }
+
+    private sealed interface ParsedLine {
+        class Valid(val method: String, val path: String, val parameters: CoSecParameters) : ParsedLine
+        class Invalid(val reason: String) : ParsedLine
+    }
+
+    private fun parseLine(facts: HttpFacts): ParsedLine {
+        val path = PathNormalizer.normalize(facts.rawPath)
+            ?: return ParsedLine.Invalid(PathNormalizer.rejection(facts.rawPath))
+        val parameters = CoSecParameters.read(facts)
+            ?: return ParsedLine.Invalid("a CoSec-* parameter is ambiguous")
+        if (HttpMethods.hasLowerCase(facts.method)) {
+            return ParsedLine.Invalid("method")
+        }
+        return ParsedLine.Valid(HttpMethods.decidedAs(facts.method), path, parameters)
     }
 
     /** What [admit] answers: the request's security, or why the identity may not act here. */
@@ -203,12 +227,12 @@ class IdentityGate(
         return StatusMapping.identityRejected(requestId, type, reason, traceId)
     }
 
-    private fun anonymous(requestId: String, facts: HttpFacts, parameters: CoSecParameters): RequestSecurity {
+    private fun anonymous(requestId: String, facts: HttpFacts, line: ParsedLine.Valid): RequestSecurity {
         val memberships = Memberships(Memberships.Source.CLAIMS, emptyMap(), emptyList())
         val subject = ScopeSubject(TenantId.DEFAULT, false, memberships)
         val resolution = ScopeResolver.resolve(subject, "", facts.host)
         val scope = (resolution as ScopeResolution.Resolved).scope
-        return RequestSecurity(requestId, null, scope, memberships, request(ANONYMOUS, requestId, facts, parameters))
+        return RequestSecurity(requestId, null, scope, memberships, request(ANONYMOUS, requestId, facts, line))
     }
 
     /** The principal the gateway verified, in the scope it decided in; null when that scope does not resolve here. */
@@ -216,7 +240,7 @@ class IdentityGate(
         identity: Identity,
         requestId: String,
         facts: HttpFacts,
-        parameters: CoSecParameters,
+        line: ParsedLine.Valid,
     ): RequestSecurity? {
         val tenant = TenantId(identity.tenant)
         val memberships = memberships(identity)
@@ -252,7 +276,7 @@ class IdentityGate(
             principal.principalBindings,
             principal.breakGlass,
         )
-        val request = request(subject, requestId, facts, parameters)
+        val request = request(subject, requestId, facts, line)
         return RequestSecurity(requestId, principal, scope, memberships, request, identity = identity)
     }
 
@@ -272,12 +296,12 @@ class IdentityGate(
         return Memberships(Memberships.Source.CLAIMS, roles, stated.attachments.map(::PolicyId))
     }
 
-    private fun request(subject: Subject, requestId: String, facts: HttpFacts, parameters: CoSecParameters) =
+    private fun request(subject: Subject, requestId: String, facts: HttpFacts, line: ParsedLine.Valid) =
         AuthzRequest(
             subject = subject,
-            action = Action("http", facts.method),
-            resource = Resource("http", facts.rawPath, emptyMap()),
-            environment = Environment(facts.remoteAddress, requestId, parameters.deviceId, false),
+            action = Action("http", line.method),
+            resource = Resource("http", line.path, emptyMap()),
+            environment = Environment(facts.remoteAddress, requestId, line.parameters.deviceId, false),
         )
 
     @InternalCoSecApi
