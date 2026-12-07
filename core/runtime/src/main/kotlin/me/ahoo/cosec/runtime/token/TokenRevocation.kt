@@ -39,7 +39,8 @@ import java.time.Instant
  */
 class TokenRevocation(
     private val revocations: RevocationReader,
-    private val skew: Duration = SubjectRevocation.DEFAULT_SKEW,
+    @property:InternalCoSecApi
+    val skew: Duration = SubjectRevocation.DEFAULT_SKEW,
 ) {
     init {
         require(!skew.isNegative) { "The revocation skew must not be negative, not $skew." }

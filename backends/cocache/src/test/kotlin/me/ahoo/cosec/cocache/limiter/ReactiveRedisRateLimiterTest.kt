@@ -61,7 +61,7 @@ class ReactiveRedisRateLimiterTest {
         val limiter = ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(factory), prefix)
         val limit = quotaOf(2)
         limiter.tryAcquire("rule", "global", limit).remaining.assert().isEqualTo(1)
-        val key = "$prefix:rule:global"
+        val key = limiter.keyOf("rule", "global", limit.windowMillis)
         redis.opsForHash<String, String>().get(key, "c").assert().isEqualTo("1")
         redis.keys("$prefix:*").orEmpty().assert().containsExactly(key)
         redis.opsForHash<String, String>().increment(key, "c", 1)
@@ -82,12 +82,9 @@ class ReactiveRedisRateLimiterTest {
     @Test
     fun aCounterOfTheLongestWindowExpiresWithinTwoDays() = runBlocking<Unit> {
         val limiter = ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(factory), prefix)
-        limiter.tryAcquire(
-            "rule",
-            "k:v",
-            RateLimitSpec(1.0, RateLimitSpec.MAX_WINDOW_SECONDS)
-        ).allowed.assert().isTrue()
-        checkNotNull(redis.getExpire("$prefix:rule:k:v", TimeUnit.SECONDS))
+        val longest = RateLimitSpec(1.0, RateLimitSpec.MAX_WINDOW_SECONDS)
+        limiter.tryAcquire("rule", "k:v", longest).allowed.assert().isTrue()
+        checkNotNull(redis.getExpire(limiter.keyOf("rule", "k:v", longest.windowMillis), TimeUnit.SECONDS))
             .assert().isPositive().isLessThanOrEqualTo(2 * RateLimitSpec.MAX_WINDOW_SECONDS)
     }
 
@@ -103,17 +100,20 @@ class ReactiveRedisRateLimiterTest {
         val hash = redis.opsForHash<String, String>()
 
         // One in the window before weighs less than one: the request is admitted, and the count moves along.
-        hash.putAll("$prefix:rule:before", mapOf("w" to "${window - 1}", "c" to "1", "p" to "0"))
+        val beforeKey = limiter.keyOf("rule", "before", limit.windowMillis)
+        hash.putAll(beforeKey, mapOf("w" to "${window - 1}", "c" to "1", "p" to "0"))
         limiter.tryAcquire("rule", "before", limit).allowed.assert().isTrue()
-        hash.entries("$prefix:rule:before").assert().containsEntry("p", "1").containsEntry("c", "1")
+        hash.entries(beforeKey).assert().containsEntry("p", "1").containsEntry("c", "1")
 
-        hash.putAll("$prefix:rule:old", mapOf("w" to "${window - 2}", "c" to "7", "p" to "7"))
+        val oldKey = limiter.keyOf("rule", "old", limit.windowMillis)
+        hash.putAll(oldKey, mapOf("w" to "${window - 2}", "c" to "7", "p" to "7"))
         limiter.tryAcquire("rule", "old", limit).remaining.assert().isEqualTo(1)
-        hash.entries("$prefix:rule:old").assert().containsEntry("p", "0").containsEntry("c", "1")
+        hash.entries(oldKey).assert().containsEntry("p", "0").containsEntry("c", "1")
 
-        hash.putAll("$prefix:rule:ahead", mapOf("w" to "${window + 5}", "c" to "1", "p" to "0"))
+        val aheadKey = limiter.keyOf("rule", "ahead", limit.windowMillis)
+        hash.putAll(aheadKey, mapOf("w" to "${window + 5}", "c" to "1", "p" to "0"))
         limiter.tryAcquire("rule", "ahead", limit).allowed.assert().isTrue()
-        hash.entries("$prefix:rule:ahead").assert().containsEntry("w", "${window + 5}").containsEntry("c", "2")
+        hash.entries(aheadKey).assert().containsEntry("w", "${window + 5}").containsEntry("c", "2")
         limiter.tryAcquire("rule", "ahead", limit).allowed.assert().isFalse()
     }
 
@@ -128,11 +128,25 @@ class ReactiveRedisRateLimiterTest {
         }
     }
 
+    /** Increasing a rule's `windowMillis` moves to a fresh bucket key instead of latching the smaller window's index. */
+    @Test
+    fun increasingWindowMillisStartsAFreshBucketInsteadOfLatching() = runBlocking<Unit> {
+        val limiter = ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(factory), prefix)
+        val shortWindow = RateLimitSpec(1.0, 1L)
+        limiter.tryAcquire("rule", "client-1", shortWindow).allowed.assert().isTrue()
+        limiter.tryAcquire("rule", "client-1", shortWindow).allowed.assert().isFalse()
+
+        val longerWindow = RateLimitSpec(1.0, 60L)
+        val afterIncrease = limiter.tryAcquire("rule", "client-1", longerWindow)
+        afterIncrease.allowed.assert().isTrue()
+        afterIncrease.remaining.assert().isEqualTo(59)
+    }
+
     /** OBL-4: different buckets are different keys, which spread over a cluster's slots. */
     @Test
     fun bucketsSpreadOverTheCluster() {
         val limiter = ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(factory), prefix)
-        val slots = (0 until 64).map { SlotHash.getSlot(limiter.keyOf("rule", "user-$it")) }.toSet()
+        val slots = (0 until 64).map { SlotHash.getSlot(limiter.keyOf("rule", "user-$it", 60_000L)) }.toSet()
         slots.size.assert().isGreaterThan(32)
     }
 

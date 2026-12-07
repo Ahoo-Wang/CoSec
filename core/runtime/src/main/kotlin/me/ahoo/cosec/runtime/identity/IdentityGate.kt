@@ -24,6 +24,8 @@ import me.ahoo.cosec.model.Action
 import me.ahoo.cosec.model.AppId
 import me.ahoo.cosec.model.AuthzRequest
 import me.ahoo.cosec.model.Environment
+import me.ahoo.cosec.model.Identifiers
+import me.ahoo.cosec.model.Match
 import me.ahoo.cosec.model.Memberships
 import me.ahoo.cosec.model.PrincipalId
 import me.ahoo.cosec.model.Resource
@@ -161,14 +163,42 @@ class IdentityGate(
         if (identity.issuedAt.isAfter(now.plus(skew))) {
             return Admission.Refused(ProblemType.TOKEN_INVALID, "the identity is from ${identity.issuedAt}")
         }
-        if (!SnapshotKey.Tenant.isValidTenantId(identity.tenant)) {
-            // The gateway refuses a token of such a tenant (`SCP-13`), so this one was not forwarded by it.
-            return Admission.Refused(ProblemType.INVALID_REQUEST, "the identity's tenant cannot be a tenant id")
+        validateIds(identity)?.let {
+            return Admission.Refused(ProblemType.INVALID_REQUEST, it)
         }
         val security = security(identity, requestId, facts, parameters)
             ?: return Admission.Refused(ProblemType.INVALID_REQUEST, "the identity's scope does not resolve here")
         return Admission.Admitted(security)
     }
+
+    /** Refusal reason when an identifier in [identity] violates CoSec's invariants, or null when all are valid. */
+    private fun validateIds(identity: Identity): String? = when {
+        !SnapshotKey.Tenant.isValidTenantId(identity.tenant) ->
+            // The gateway refuses a token of such a tenant (`SCP-13`), so this one was not forwarded by it.
+            "the identity's tenant cannot be a tenant id"
+        !isValidSubject(identity.subject) ->
+            // `IDN-12` / `IDN-10`: an authenticated principal never has an empty, reserved or malformed id.
+            "the identity's subject cannot be a principal id"
+        identity.app.isNotEmpty() && !ScopeResolver.isValidAppId(identity.app) ->
+            "the identity's app cannot be an app id"
+        !isValidSpace(identity.space) ->
+            // `SCP-9`: neither `*` nor a reserved space is a space a principal can act in (`SpaceId("*")` would throw).
+            "the identity's space cannot be a space id"
+        !hasValidRolesAndCredential(identity) ->
+            "the identity holds a malformed role or credential id"
+        else -> null
+    }
+
+    private fun isValidSubject(subject: String): Boolean =
+        subject.isNotEmpty() && !Identifiers.isReserved(subject) && Identifiers.isWellFormed(subject)
+
+    private fun isValidSpace(space: String): Boolean =
+        space != Match.WILDCARD && !ScopeResolver.isReservedSpaceId(space) && Identifiers.isWellFormed(space)
+
+    private fun hasValidRolesAndCredential(identity: Identity): Boolean =
+        identity.credential.id.isNotEmpty() &&
+            Identifiers.isWellFormed(identity.credential.id) &&
+            identity.roles.all { it.isNotEmpty() && Identifiers.isWellFormed(it) }
 
     /** What [admit] answers: the request's security, or why the identity may not act here. */
     @InternalCoSecApi

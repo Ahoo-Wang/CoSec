@@ -100,9 +100,8 @@ internal class KeyLoads<T : Any>(private val config: KeyConfig) {
         compiled: KeyEvent.Compiled<T>
     ) {
         step.retryDelay = config.rejectedReloadRetry
-        // The compilation was reported where it ran, before this step (`KeyEffects.compileOnPool`).
-        val present = compiled.state is DocumentState.Present
-        val origin = if (present) EntryOrigin.DOCUMENT else EntryOrigin.UNCOMPILABLE
+        step.onInstall = compiled.onInstall
+        val origin = if (compiled.state is DocumentState.Present) EntryOrigin.DOCUMENT else EntryOrigin.UNCOMPILABLE
         val confirmedAt = load.confirmedAt(config.localCopyMaxAge)
         finish(
             step,
@@ -367,7 +366,7 @@ internal class KeyLoads<T : Any>(private val config: KeyConfig) {
                 )
             )
         }
-        step.emit(KeyEffect.Install(entry, step.installed, regressedFrom))
+        step.emit(KeyEffect.Install(entry, step.installed, regressedFrom, step.onInstall))
     }
 
     /**

@@ -27,11 +27,13 @@ const val DEFAULT_REDIS_RATE_LIMITER_KEY_PREFIX = "cosec:rate-limiter"
 
 /**
  * The cluster-wide [RateLimiter] of the coroutine pipeline (RFC 0006 §8.4): a sliding-window counter kept in Redis, checked
- * and counted atomically by a Lua script (`redis-rate-limiter.lua`). Each bucket is one key, `<keyPrefix>:<ruleId>:<bucket>`
- * ([keyOf]), a hash of the window it counts in and that window's and the previous window's counts, which lives two
- * windows. The script takes the time from Redis, so instances whose clocks differ count in the same window, and touches
- * only that key, so it runs on a Redis Cluster as on one node (`OBL-4`). Run through the reactive template and awaited:
- * the caller's thread never waits for Redis, and Reactor stays inside this class (RFC 0006 K9).
+ * and counted atomically by a Lua script (`redis-rate-limiter.lua`). Each bucket is one key,
+ * `<keyPrefix>:<ruleId>:<windowMillis>:<bucket>` ([keyOf]), a hash of the window it counts in and that window's and the
+ * previous window's counts, which lives two windows. Scoping the key by `windowMillis` ensures increasing a rule's
+ * window size starts a fresh bucket instead of latching the smaller window's larger index via the clock-skew guard. The
+ * script takes the time from Redis, so instances whose clocks differ count in the same window, and touches only that
+ * key, so it runs on a Redis Cluster as on one node (`OBL-4`). Run through the reactive template and awaited: the
+ * caller's thread never waits for Redis, and Reactor stays inside this class (RFC 0006 K9).
  *
  * A Redis failure is thrown; the rule's `strictFailure` decides what it means.
  */
@@ -45,7 +47,7 @@ class ReactiveRedisRateLimiter @InternalCoSecApi constructor(
         val rateLimit = limit
         val reply = template.execute(
             SCRIPT,
-            listOf(keyOf(ruleId, bucket)),
+            listOf(keyOf(ruleId, bucket, rateLimit.windowMillis)),
             listOf(rateLimit.limitPerWindow.toString(), rateLimit.windowMillis.toString()),
         ).next().toFuture().await() ?: error("Redis rate limiter script returned no reply.")
         val allowed = reply[0] == 1L
@@ -56,11 +58,12 @@ class ReactiveRedisRateLimiter @InternalCoSecApi constructor(
     }
 
     /**
-     * The key of [bucket] of rule [ruleId]. A rule id is `platform/<id>`, `app:<app>/<id>` or `tenant:<tenant>/<id>`
-     * (`CompiledRateLimit.counterId`): neither its own id nor the app or tenant holds a `:`, so the rule id ends at the
-     * first `:` after its document's, and no two rules and buckets share a key.
+     * The key of [bucket] of rule [ruleId] for window size [windowMillis]. A rule id is `platform/<id>`, `app:<app>/<id>`
+     * or `tenant:<tenant>/<id>` (`CompiledRateLimit.counterId`): neither its own id nor the app or tenant holds a `:`,
+     * and [windowMillis] is digits-only, so no two rules, window sizes and buckets share a key.
      */
-    internal fun keyOf(ruleId: String, bucket: String): String = "$keyPrefix:$ruleId:$bucket"
+    internal fun keyOf(ruleId: String, bucket: String, windowMillis: Long): String =
+        "$keyPrefix:$ruleId:$windowMillis:$bucket"
 
     private companion object {
         /** Script resource next to this class, in the module resources. */

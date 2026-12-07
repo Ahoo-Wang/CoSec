@@ -16,11 +16,14 @@ package me.ahoo.cosec.cocache
 
 import me.ahoo.cocache.api.ConditionalGet
 import me.ahoo.cocache.api.ConditionalPut
+import me.ahoo.cocache.api.Lookup
+import me.ahoo.cocache.api.SuspendingStore
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.model.PrincipalId
 import me.ahoo.cosec.model.TenantId
 import me.ahoo.cosec.spi.token.RevocationReader
 import me.ahoo.cosec.spi.token.TokenStore
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.Base64
@@ -46,6 +49,7 @@ constructor(
     private val subjectCache: RevokedSubjectCache? = null,
     /** Each revocation read's budget ([reader]): past it, Redis is unavailable (R2D-8). */
     readTimeout: java.time.Duration = CoCacheRevocationReader.DEFAULT_READ_TIMEOUT,
+    private val clock: Clock = Clock.systemUTC(),
 ) : TokenStore {
     /** The revocations this store writes, read without blocking (RFC 0006 §5.3.2), each read within its budget. */
     val reader: RevocationReader = CoCacheRevocationReader(cache, subjectCache, readTimeout)
@@ -71,10 +75,11 @@ constructor(
     }
 
     /**
-     * Keeps the later of the existing and the new `issuedBefore`, so that a second revocation never shortens the
-     * first. The read bypasses the local copy, which may be stale or a cached miss, and the write is conditional on
-     * what was read, so two instances revoking the same principal at once cannot replace a later entry with an earlier
-     * one. A Redis failure throws rather than writing blind.
+     * Keeps the later of the existing and the new `issuedBefore`, and the longer of the existing and the new lifetime,
+     * so that a second revocation never shortens the first's cutoff or TTL, and a longer TTL extends an existing entry
+     * even when `issuedBefore` does not advance. The read bypasses the local copy, which may be stale or a cached miss,
+     * and the write is conditional on what was read, so two instances revoking the same principal at once cannot replace
+     * a later entry with an earlier one. A Redis failure throws rather than writing blind.
      */
     override suspend fun revokeSubject(tenant: TenantId, principal: PrincipalId, issuedBefore: Instant, ttl: Duration) {
         val subjects = subjectCache?.suspending()
@@ -83,23 +88,45 @@ constructor(
         val revokedBefore = epochMilliRoundedUp(issuedBefore)
         val entryTtl = ttl.coerceAtLeast(Duration.ZERO).plusSeconds(1)
         repeat(MAX_REVOKE_SUBJECT_ATTEMPTS) {
-            val current = when (val read = subjects.getIfChanged(key, null)) {
-                is ConditionalGet.Present -> read
-                ConditionalGet.Absent -> null
-                ConditionalGet.Unchanged -> error("A read with no known digest cannot be unchanged.")
-            }
-            if (current != null && current.value >= revokedBefore) {
+            if (tryRevokeSubject(subjects, key, revokedBefore, entryTtl)) {
                 return
-            }
-            when (subjects.putIfMatch(key, current?.digest, revokedBefore, entryTtl)) {
-                is ConditionalPut.Written -> return
-                is ConditionalPut.Conflict -> Unit
             }
         }
         throw IllegalStateException(
             "Could not revoke the tokens of principal [${principal.value}] in tenant [${tenant.value}]: " +
                 "the entry kept changing for $MAX_REVOKE_SUBJECT_ATTEMPTS attempts."
         )
+    }
+
+    private suspend fun tryRevokeSubject(
+        subjects: SuspendingStore<String, Long>,
+        key: String,
+        revokedBefore: Long,
+        entryTtl: Duration,
+    ): Boolean {
+        val current = when (val read = subjects.getIfChanged(key, null)) {
+            is ConditionalGet.Present -> read
+            ConditionalGet.Absent -> null
+            ConditionalGet.Unchanged -> error("A read with no known digest cannot be unchanged.")
+        }
+        if (current == null) {
+            return subjects.putIfMatch(key, null, revokedBefore, entryTtl) is ConditionalPut.Written
+        }
+        val remote = subjects.lookupRemote(key) as? Lookup.Present<Long> ?: return false
+        if (remote.value != current.value) return false
+        val existingExpiresAt = remote.expiresAt
+        if (existingExpiresAt == null) {
+            if (current.value >= revokedBefore) return true
+            return subjects.putIfMatch(key, current.digest, revokedBefore) is ConditionalPut.Written
+        }
+        val now = clock.instant()
+        val desiredExpiresAt = now.plus(entryTtl)
+        val needsExtend = desiredExpiresAt.isAfter(existingExpiresAt)
+        if (current.value >= revokedBefore && !needsExtend) return true
+        val nextValue = maxOf(current.value, revokedBefore)
+        val effectiveExpiresAt = if (needsExtend) desiredExpiresAt else existingExpiresAt
+        val effectiveTtl = Duration.between(now, effectiveExpiresAt).coerceAtLeast(entryTtl)
+        return subjects.putIfMatch(key, current.digest, nextValue, effectiveTtl) is ConditionalPut.Written
     }
 
     private companion object {

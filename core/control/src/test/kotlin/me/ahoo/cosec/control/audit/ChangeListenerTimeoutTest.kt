@@ -32,6 +32,7 @@ import me.ahoo.cosec.model.TenantId
 import me.ahoo.cosec.runtime.event.Delivery
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.test.asserts.assert
+import me.ahoo.test.asserts.assertThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -137,5 +138,41 @@ class ChangeListenerTimeoutTest {
         registered.awaitDelivered()
 
         warnings().assert().isEmpty()
+    }
+
+    /**
+     * A custom listener throwing an `Error` (non-`Exception` `Throwable`) must not permanently kill the lane consumer
+     * or deadlock future gated REQUIRED changes: it fails the offending delivery and keeps processing subsequent events.
+     */
+    @Test
+    fun `an Error from a REQUIRED listener does not kill the lane or deadlock later gated changes`() = runBlocking<Unit> {
+        val listener = Scripted(Delivery.REQUIRED) { call ->
+            if (call == 1 || call == 3) throw AssertionError("listener bug #$call")
+        }
+        val registered = listeners(listener)
+
+        // 1. Gated REQUIRED event whose listener throws an Error fails with ChangeAuditException immediately (never deadlocks).
+        assertThrownBy<ChangeAuditException> {
+            runBlocking { registered.publish(event(), gated = true) }
+        }
+            .hasCauseInstanceOf(ChangeAuditException::class.java)
+            .hasRootCauseInstanceOf(AssertionError::class.java)
+            .hasRootCauseMessage("listener bug #1")
+
+        // 2. Subsequent gated REQUIRED event succeeds because the consumer stayed alive.
+        registered.publish(event(), gated = true)
+
+        // 3. Ungated REQUIRED event whose listener throws an Error is counted as lost and logged at ERROR, then #4 succeeds.
+        registered.publish(event(), gated = false)
+        registered.publish(event(), gated = false)
+        registered.awaitDelivered()
+
+        listener.calls.get().assert().isEqualTo(4)
+        registered.queues.single().lost.assert().isEqualTo(1L)
+        registered.queues.single().depth.assert().isEqualTo(0)
+        registered.queues.single().bytes.assert().isEqualTo(0L)
+        val errors = appender.captured().filter { it.level == Level.ERROR }
+        errors.assert().hasSize(1)
+        errors.single().formattedMessage.assert().contains("scripted").contains("listener bug #3")
     }
 }

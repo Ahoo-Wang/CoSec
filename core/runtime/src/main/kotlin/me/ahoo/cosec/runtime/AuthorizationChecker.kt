@@ -185,10 +185,10 @@ class AuthorizationChecker internal constructor(private val pipeline: Pipeline, 
      * Whether the principal still stands is asked again, though: a principal whose memberships come from the
      * membership provider and which it no longer knows, or knows as deactivated, is denied (RFC 0009 §4.2), and one it
      * cannot answer for is indeterminate. For such a principal it is decided twice, and both must permit (RC1-11): once
-     * on the roles it held then and holds now, with the policies attached to it now, so a role it gained grants it
-     * nothing it did not approve with; and once on everything the provider answers now, so a DENY bound to a role it
-     * gained since, a `suspended` role say, still applies. A principal of claimed memberships stands until its token
-     * expires.
+     * on the roles and attached policies it held then and holds now, so neither a role nor an attached policy it gained
+     * grants it nothing it did not approve with; and once on everything the provider answers now, so a DENY bound to a
+     * role or policy it gained since, a `suspended` role say, still applies. A principal of claimed memberships stands
+     * until its token expires.
      */
     @InternalCoSecApi
     suspend fun decideAs(
@@ -239,16 +239,19 @@ class AuthorizationChecker internal constructor(private val pipeline: Pipeline, 
     private companion object {
         const val HTTP = "http"
 
-        /** The roles in both [then] and [now], space by space, with [now]'s attached policies ([decideAs]). */
-        fun heldThenAndNow(then: Memberships, now: Memberships): Memberships = Memberships(
-            then.source,
-            then.roles.mapNotNull { (space, roles) ->
-                val still = roles.filterTo(LinkedHashSet()) { it in now.roles[space].orEmpty() }
-                if (still.isEmpty()) null else space to still
-            }.toMap(LinkedHashMap()),
-            now.attachments,
-            then.malformed,
-            active = true,
-        )
+        /** The roles and attached policies in both [then] and [now], space by space ([decideAs]). */
+        fun heldThenAndNow(then: Memberships, now: Memberships): Memberships {
+            val currentAttachments = now.attachments.toHashSet()
+            return Memberships(
+                then.source,
+                then.roles.mapNotNull { (space, roles) ->
+                    val still = roles.filterTo(LinkedHashSet()) { it in now.roles[space].orEmpty() }
+                    if (still.isEmpty()) null else space to still
+                }.toMap(LinkedHashMap()),
+                then.attachments.filter { it in currentAttachments },
+                then.malformed,
+                active = true,
+            )
+        }
     }
 }
