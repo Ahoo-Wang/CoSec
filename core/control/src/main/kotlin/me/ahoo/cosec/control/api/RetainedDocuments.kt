@@ -23,6 +23,8 @@ import me.ahoo.cosec.control.lifecycle.WorkBudget
 import me.ahoo.cosec.control.store.Revisions
 import me.ahoo.cosec.document.PolicyDocument
 import me.ahoo.cosec.model.TenantId
+import me.ahoo.cosec.spi.snapshot.SnapshotDigest
+import me.ahoo.cosec.spi.snapshot.SnapshotDocument
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 
 /**
@@ -48,8 +50,7 @@ internal class RetainedDocuments(
     suspend fun entry(key: SnapshotKey, caller: TenantId): DocumentCache.Entry? {
         val stored = revisions.stored(key) ?: return null
         cache.get(key, stored.digest)?.let { return it }
-        charge(caller, stored.document.bodySize)
-        return cache.put(key, stored.digest, stored.document.bodySize, revisions.decode(key, stored.document))
+        return load(key, stored.digest, stored.document, caller)
     }
 
     /**
@@ -61,20 +62,42 @@ internal class RetainedDocuments(
         val digest = revisions.retainedDigest(key, revision) ?: throw gone(key, revision)
         cache.get(key, digest)?.let { return Held(it.document, it) }
         val record = revisions.record(key, digest) ?: throw gone(key, revision)
-        charge(caller, record.bodySize)
-        val entry = cache.put(key, digest, record.bodySize, revisions.decode(key, record))
+        val entry = load(key, digest, record, caller)
         return Held(entry.document, entry)
     }
 
     /**
-     * A document of [size] stored bytes the cache will not keep is decoded and compiled for this call alone: its weight
-     * is held until the call ends, charged to [caller], the tenant of whoever asks, whichever document it is (`CTL-85`,
+     * Decodes [record] and puts it in [cache], holding its weight in [work] whenever the cache will not keep it: by
+     * stored size before decoding, and by its derived weight ([DocumentCache.weighedBytes]) after decoding so a small
+     * document with large role expansions is charged by the same admission rule the cache uses (`CTL-85`).
+     */
+    private suspend fun load(
+        key: SnapshotKey,
+        digest: SnapshotDigest,
+        record: SnapshotDocument,
+        caller: TenantId,
+    ): DocumentCache.Entry {
+        val size = record.bodySize
+        val preCharged = charge(caller, size.toLong())
+        val document = revisions.decode(key, record)
+        val weighed = cache.weighedBytes(size, document)
+        charge(caller, weighed, preCharged)
+        return cache.put(key, digest, size, document, weighed)
+    }
+
+    /**
+     * A document of [weighed] bytes the cache will not keep is decoded and compiled for this call alone: its weight is
+     * held until the call ends, charged to [caller], the tenant of whoever asks, whichever document it is (`CTL-85`,
      * DR2-F-2): a tenant's `explain` of the platform's or an app's revisions waits in its own turn, never in the
      * platform's operators'. One the cache keeps costs nothing here: the cache's own bound holds it.
      */
-    private suspend fun charge(caller: TenantId, size: Int) {
-        if (cache.admits(size.toLong())) return
-        work.hold(caller.value, size.toLong() * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR))
+    private suspend fun charge(caller: TenantId, weighed: Long, alreadyHeld: Long = 0L): Long {
+        if (cache.admits(weighed)) return alreadyHeld
+        val total = weighed * (DocumentCache.DECODED_FACTOR + DocumentCache.COMPILED_FACTOR)
+        if (total > alreadyHeld) {
+            work.hold(caller.value, total - alreadyHeld)
+        }
+        return total
     }
 
     suspend fun retained(key: SnapshotKey, revision: Long): PolicyDocument =

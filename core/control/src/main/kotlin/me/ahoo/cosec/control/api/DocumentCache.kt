@@ -187,9 +187,17 @@ class DocumentCache(
     ): Entry {
         // Weighed before the lock (DR1-F-4): what a document's roles derive can take long to count, and every reader of
         // the cache waits on its lock.
-        val weighed = weighedBytes(size, document)
-        return synchronized(entries) { held(Key(key, digest), document, size, weighed) }
+        return put(key, digest, size, document, weighedBytes(size, document))
     }
+
+    /** [put] with [weighed] already computed by [weighedBytes]. */
+    internal fun put(
+        key: SnapshotKey,
+        digest: SnapshotDigest,
+        size: Int,
+        document: PolicyDocument,
+        weighed: Long,
+    ): Entry = synchronized(entries) { held(Key(key, digest), document, size, weighed) }
 
     /** The entry held under [key], or a new one, under the cache's lock. */
     private fun held(key: Key, document: PolicyDocument, size: Int, weighed: Long): Entry {
@@ -209,7 +217,7 @@ class DocumentCache(
         size * (DECODED_FACTOR + COMPILED_FACTOR) + ENTRY_BYTES + FORM_BYTES <= maxHeap / 2
 
     /** The stored bytes [document] weighs as: its own [size], and what its roles derive beyond it. */
-    private fun weighedBytes(size: Int, document: PolicyDocument): Long =
+    internal fun weighedBytes(size: Int, document: PolicyDocument): Long =
         size.toLong() + RoleExpansion.grants(document) * DERIVED_BINDING_BYTES
 
     /** [entry]'s weight changes by [delta]: counted only while it is held, and what it pushes over the bound leaves. */

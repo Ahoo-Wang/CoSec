@@ -122,7 +122,9 @@ internal class OpenLimit(
 
     /** Abandons [draft] for room, as its own author; false when another write moved it first, or the store refused. */
     private suspend fun abandoned(draft: ChangeId, author: Operator): Boolean = try {
-        val change = flow.transition(draft, ChangeStep.ABANDON) { it.copy(state = ChangeState.ABANDONED) }
+        val change = flow.transition(draft, ChangeStep.ABANDON, setOf(ChangeState.DRAFT)) {
+            it.copy(state = ChangeState.ABANDONED)
+        }
         flow.audit(ChangeEvent.Kind.ABANDONED, change.abandonedForRoom(), author.actor, origin = author.origin)
         true
     } catch (e: ChangeRejectedException) {
