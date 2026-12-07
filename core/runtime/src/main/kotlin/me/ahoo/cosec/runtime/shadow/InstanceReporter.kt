@@ -24,6 +24,7 @@ import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.spi.shadow.InstanceStatus
 import me.ahoo.cosec.spi.shadow.ResidentDocuments
+import me.ahoo.cosec.spi.shadow.ShadowReport
 import me.ahoo.cosec.spi.shadow.ShadowReportReader
 import me.ahoo.cosec.spi.shadow.ShadowReportSink
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
@@ -81,6 +82,12 @@ class InstanceReporter(
     private var residentAt: Instant? = null
     private var reported = false
     private var warnedAt: Instant? = null
+
+    init {
+        require(ShadowReport.isInstanceId(instance)) {
+            "An instance id has only letters, digits, '.', '_' and '-': [$instance]."
+        }
+    }
 
     /**
      * One report: the resident documents when they changed or are half their life old, then the status, with the

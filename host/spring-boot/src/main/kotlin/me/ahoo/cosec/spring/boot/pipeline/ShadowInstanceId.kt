@@ -11,8 +11,12 @@
  * limitations under the License.
  */
 
+@file:OptIn(InternalCoSecApi::class)
+
 package me.ahoo.cosec.spring.boot.pipeline
 
+import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.spi.shadow.ShadowReport
 import java.security.SecureRandom
 import java.util.HexFormat
 import java.util.UUID
@@ -30,6 +34,9 @@ internal object ShadowInstanceId {
     private val random = SecureRandom()
 
     fun forThisStart(configured: String): String {
+        require(configured.isEmpty() || ShadowReport.isInstanceId(configured)) {
+            "cosec.authorization.shadow.instance-id [$configured] has characters outside letters, digits, '.', '_' and '-'."
+        }
         if (configured.isEmpty()) {
             return UUID.randomUUID().toString()
         }
