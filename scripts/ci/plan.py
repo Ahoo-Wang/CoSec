@@ -72,7 +72,7 @@ READS = {
     "skills/": ("document", "spring-boot"),
     "k8s/": ("spring-boot",),
     "schema/": ("document",),
-    "contract/": ("runtime", "jwt"),
+    "contract/": ("runtime", "jwt", "control"),
     # EnvironmentVariableSpellingTest: every COSEC_* variable the images' files and the system test's compose files
     # show. A READS entry applies on top of the project a path is in: `platform/control-server/` is also a project.
     "platform/": ("spring-boot",),

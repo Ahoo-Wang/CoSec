@@ -31,6 +31,8 @@ on:
       - '.github/workflows/docker-deploy.yml'
       - '.github/actions/setup-java-gradle/**'
 
+permissions: {}
+
 concurrency:
   group: docker-deploy-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,9 +40,68 @@ concurrency:
 # Two images, one workflow: the gateway and the control server (a matrix, so every fix to the push, the mirror or the
 # smoke test is made once). `project` is the Gradle project and the directory under platform/ that holds the Dockerfile,
 # `name` the image's: ahoowang/cosec-<name> and ghcr.io/ahoo-wang/cosec-<name>.
+#
+# Pull requests build locally for the runner architecture (`push: false`, `load: true`) and run `aot-smoke.sh` against
+# that local image with read-only permissions and no registry secrets; registry logins, multi-arch publishing and Aliyun
+# mirroring run only on `push` (protected branches/tags) and `schedule`.
 jobs:
+  docker-pr-check:
+    name: Build and AOT smoke (${{ matrix.name }})
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            project: gateway-server
+          - name: control
+            project: control-server
+    permissions:
+      contents: read
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java and Gradle
+        uses: ./.github/actions/setup-java-gradle
+
+      # Downloads only, retried, before anything is built.
+      - name: Resolve the dependencies
+        run: .github/scripts/resolve-dependencies.sh
+
+      - name: Build Dist and cosec-migrate
+        run: ./gradlew :${{ matrix.project }}:installDist :migrate:installDist
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build local image
+        uses: docker/build-push-action@v7
+        with:
+          context: platform/${{ matrix.project }}
+          # aot-train.sh, which both Dockerfiles copy with `COPY --from=shared`.
+          build-contexts: shared=platform
+          push: false
+          load: true
+          tags: cosec-${{ matrix.name }}:pr-${{ github.event.pull_request.number }}
+          provenance: false
+          sbom: false
+
+      - name: Smoke requests
+        run: platform/${{ matrix.project }}/aot-smoke.sh "cosec-${{ matrix.name }}:pr-${{ github.event.pull_request.number }}" migration/migrate/build/install/cosec-migrate/bin/cosec-migrate
+
   docker-deploy:
     name: Push Docker image (${{ matrix.name }})
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -56,7 +117,9 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Java and Gradle
         uses: ./.github/actions/setup-java-gradle
@@ -96,7 +159,6 @@ jobs:
             ghcr.io/ahoo-wang/cosec-${{ matrix.name }}
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
@@ -122,6 +184,7 @@ jobs:
   # step here when the Chinese mirror is behind.
   aliyun-sync:
     name: Mirror Docker image to Aliyun (${{ matrix.name }})
+    if: github.event_name != 'pull_request'
     needs: docker-deploy
     strategy:
       # In parallel, not in a loop: two cold copies in series would not fit the bound below. One image's mirror being
@@ -153,7 +216,6 @@ jobs:
           images: ${{ env.ALIYUN_REGISTRY }}/ahoo/cosec-${{ matrix.name }}
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
@@ -197,6 +259,7 @@ jobs:
   # falling back) against a real Redis, and answers the smoke requests on the 8.0 path.
   aot-smoke:
     name: AOT smoke (${{ matrix.name }})
+    if: github.event_name != 'pull_request'
     needs: docker-deploy
     strategy:
       fail-fast: false
@@ -218,7 +281,9 @@ jobs:
           - 6379:6379
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Java and Gradle
         uses: ./.github/actions/setup-java-gradle
       - name: Build cosec-migrate
@@ -237,7 +302,6 @@ jobs:
           images: ghcr.io/ahoo-wang/cosec-${{ matrix.name }}
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - name: Pull the image

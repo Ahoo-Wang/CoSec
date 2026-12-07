@@ -26,8 +26,11 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 
 class RuleCoverageTest {
-    private val tests = TestIndex { module, testClass, testName ->
-        module == "engine" && testClass == "SomePropertyTest" && (testName == null || testName == "P1 holds")
+    private val tests = object : TestIndex {
+        override fun exists(module: String, testClass: String, testName: String?) =
+            module == "engine" && testClass == "SomePropertyTest" && (testName == null || testName == "P1 holds")
+
+        override fun scalesWithIterations(module: String, testClass: String) = testClass == "SomePropertyTest"
     }
 
     /** Guards for the guarded levels: `P1 holds` and `P2 holds` are tests, `helper` is not; only the property class scales. */
@@ -208,7 +211,7 @@ class RuleCoverageTest {
     }
 
     @Test
-    fun `a timing rule needs a property test that propertyStress scales`() {
+    fun `every property test across all levels must scale with propertyStress`() {
         RuleCoverage.check(
             listOf(rule("SNP-1", level = "timing", guards = listOf(guard))),
             emptyList(),
@@ -222,7 +225,16 @@ class RuleCoverageTest {
             guardTests,
             allow("timing", unscaled),
         ).errors.assert().containsExactly(
-            "Timing rule SNP-1 names $unscaled, whose class does not read ${RuleCoverage.ITERATIONS}, so " +
+            "Rule SNP-1 names property test $unscaled, whose class does not read ${RuleCoverage.ITERATIONS}, so " +
+                "propertyStress does not scale it"
+        )
+        RuleCoverage.check(
+            listOf(rule("ALG-1", level = "engine", properties = listOf(unscaled))),
+            covered,
+            guardTests,
+            emptyMap(),
+        ).errors.assert().containsExactly(
+            "Rule ALG-1 names property test $unscaled, whose class does not read ${RuleCoverage.ITERATIONS}, so " +
                 "propertyStress does not scale it"
         )
     }

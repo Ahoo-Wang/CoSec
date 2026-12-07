@@ -21,6 +21,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
+import kotlin.io.path.extension
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.nameWithoutExtension
+import kotlin.io.path.readText
 
 class MutationCheckTest {
     @TempDir
@@ -37,6 +42,21 @@ class MutationCheckTest {
             mutant.compileTasks.assert().describedAs(mutant.name).isNotEmpty()
             Files.readString(mutant.patch).assert().contains("diff --git")
         }
+    }
+
+    @Test
+    fun `every mutant references only active registered rules and existing test classes`() {
+        val rules = Corpus.ofModule().rules().associateBy { it.id }
+        val projects = SourceTestIndex.parse(
+            checkNotNull(System.getProperty(SourceTestIndex.PROJECTS)) { "The build sets ${SourceTestIndex.PROJECTS}." }
+        )
+        val classesByProject = HashMap<String, Set<String>>()
+        val problems = ArrayList<String>()
+        for (mutant in Mutant.all(Path("mutants"))) {
+            problems += validateMutantRules(mutant, rules)
+            problems += validateMutantTests(mutant, projects, classesByProject)
+        }
+        problems.assert().describedAs("mutant header errors").isEmpty()
     }
 
     /**
@@ -136,9 +156,118 @@ class MutationCheckTest {
         val missing = Files.writeString(temp.resolve("y.patch"), "# Rule: ALG-1\n\ndiff --git a/f b/f\n")
         assertThrows<IllegalArgumentException> { Mutant.read(missing) }.message.assert().contains("Mutant")
     }
+
+    @Test
+    fun `stale rules and unmatched test filters are rejected`() {
+        val rules = mapOf(
+            "SCP-7" to RuleEntry("SCP-7", "s", "st", "engine", emptyList(), emptyList(), null, "SCP-10"),
+            "SCP-10" to RuleEntry("SCP-10", "s", "st", "engine", emptyList(), emptyList(), null, null),
+        )
+        val mutant = Mutant(
+            name = "bad",
+            rules = listOf("SCP-7", "NOPE-1", "SCP-10"),
+            description = "breaks something",
+            tests = listOf(":runtime:test", "--tests", "me.ahoo.cosec.runtime.NoSuchTest", ":conformance:test,"),
+            patch = temp.resolve("bad.patch"),
+        )
+        validateMutantRules(mutant, rules).assert().containsExactly(
+            "bad names superseded rule SCP-7 (superseded by SCP-10)",
+            "bad names unknown rule NOPE-1",
+        )
+        val cache = mutableMapOf("runtime" to setOf("me.ahoo.cosec.runtime.stage.MembershipResolverTest"))
+        validateMutantTests(mutant, mapOf("runtime" to temp), cache).assert().containsExactly(
+            "bad has --tests me.ahoo.cosec.runtime.NoSuchTest matching no test class in :runtime",
+            "bad has unexpected # Tests token :conformance:test,",
+        )
+    }
 }
 
 private const val APPLY_TIMEOUT_SECONDS = 60L
+private val PACKAGE_DECLARATION = Regex("^\\s*package\\s+([\\w.]+)", RegexOption.MULTILINE)
+private val CLASS_DECLARATION = Regex(
+    "^\\s*(?:(?:public|internal|open|abstract|sealed|data|inner|final)\\s+)*class\\s+(\\w+)",
+    RegexOption.MULTILINE,
+)
+
+private fun validateMutantRules(mutant: Mutant, rules: Map<String, RuleEntry>): List<String> =
+    mutant.rules.mapNotNull { id ->
+        val rule = rules[id]
+        when {
+            rule == null -> "${mutant.name} names unknown rule $id"
+            rule.superseded != null -> "${mutant.name} names superseded rule $id (superseded by ${rule.superseded})"
+            else -> null
+        }
+    }
+
+private fun validateMutantTests(
+    mutant: Mutant,
+    projects: Map<String, Path>,
+    classesByProject: MutableMap<String, Set<String>>,
+): List<String> {
+    val problems = ArrayList<String>()
+    var currentProject: String? = null
+    var index = 0
+    while (index < mutant.tests.size) {
+        val token = mutant.tests[index]
+        when {
+            token.startsWith(":") && token.endsWith(":test") -> {
+                val project = token.removePrefix(":").removeSuffix(":test")
+                if (project !in projects) {
+                    problems += "${mutant.name} names unknown test project $token"
+                    currentProject = null
+                } else {
+                    currentProject = project
+                }
+            }
+            token == "--tests" && index + 1 < mutant.tests.size -> {
+                val filter = mutant.tests[++index]
+                val project = currentProject
+                if (project == null) {
+                    problems += "${mutant.name} has --tests $filter without a preceding :<project>:test task"
+                } else {
+                    val classes = classesByProject.getOrPut(project) { testClassesIn(projects.getValue(project)) }
+                    if (!matchesAnyTestClass(filter, classes)) {
+                        problems += "${mutant.name} has --tests $filter matching no test class in :$project"
+                    }
+                }
+            }
+            else -> problems += "${mutant.name} has unexpected # Tests token $token"
+        }
+        index++
+    }
+    return problems
+}
+
+private fun testClassesIn(projectDir: Path): Set<String> {
+    val classes = HashSet<String>()
+    for (root in listOf("src/test/kotlin", "src/test/java").map(projectDir::resolve)) {
+        if (!root.isDirectory()) continue
+        Files.walk(root).use { paths ->
+            paths.filter { it.isRegularFile() && it.extension in setOf("kt", "java") }.forEach { file ->
+                val text = file.readText()
+                val pkg = PACKAGE_DECLARATION.find(text)?.groupValues?.get(1).orEmpty()
+                val prefix = if (pkg.isEmpty()) "" else "$pkg."
+                classes += "$prefix${file.nameWithoutExtension}"
+                CLASS_DECLARATION.findAll(text).forEach { match ->
+                    classes += "$prefix${match.groupValues[1]}"
+                }
+            }
+        }
+    }
+    return classes
+}
+
+private fun matchesAnyTestClass(filter: String, classes: Set<String>): Boolean {
+    fun matches(pattern: String): Boolean {
+        val regex = Regex("^" + pattern.split('*').joinToString(".*") { Regex.escape(it) } + "$")
+        return classes.any(regex::matches)
+    }
+    if (matches(filter)) return true
+    if (!filter.endsWith(".*") && '.' in filter) {
+        return matches(filter.substringBeforeLast('.'))
+    }
+    return false
+}
 
 /** `git` by its absolute path on the `PATH` (`git.exe` on Windows), so the test runs the binary it found. */
 private val GIT: String by lazy {

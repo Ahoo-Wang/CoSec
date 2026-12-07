@@ -123,6 +123,7 @@ class PipelineFixture private constructor(
         val all = headers.mapValues { listOf(it.value) }.toMutableMap()
         principal?.let {
             check(issuesTokens) { OWN_AUTHENTICATOR }
+            refuseCredentials(headers)
             val token = "fixture-${tokens.incrementAndGet()}"
             principals[token] = it
             all["Authorization"] = listOf(BEARER + token)
@@ -185,6 +186,16 @@ class PipelineFixture private constructor(
         private const val BEARER = "Bearer "
         private const val REMOTE_ADDRESS = "10.0.0.1"
         private val PREWARM_TIMEOUT = 30.seconds
+        private val CREDENTIAL_HEADERS = listOf("Authorization", "X-API-Key", "CoSec-Identity")
+
+        private fun refuseCredentials(headers: Map<String, String>) {
+            headers.keys.firstOrNull { name -> CREDENTIAL_HEADERS.any { it.equals(name, ignoreCase = true) } }?.let {
+                throw IllegalArgumentException(
+                    "The header [$it] carries a credential, and this request's credential is the fixture's: " +
+                        "pass either [principal] or a credential header in [headers], not both."
+                )
+            }
+        }
 
         /**
          * The documents in [directory], laid out as [PolicyTestKit.load] reads them, with the route map [routes] and the

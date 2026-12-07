@@ -40,9 +40,10 @@ jobs:
       # Two commits: a pull request is checked out as the merge of its head into the base, whose first parent is the
       # base, so the plan can read what the pull request changes.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       # The groups a pull request's change can reach, with every group it skips and why in the summary; everything
       # for every other event and for what it cannot attribute (scripts/ci/plan.py).
@@ -67,7 +68,9 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Start Redis
         if: matrix.redis
@@ -112,7 +115,7 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: matrix.coverage != ''
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ steps.coverage.outputs.files }}
@@ -123,7 +126,7 @@ jobs:
 
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-reports-${{ matrix.name }}
           path: '*/*/build/reports/tests/'
@@ -135,7 +138,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint the workflows
         run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
@@ -153,15 +158,17 @@ jobs:
         working-directory: wiki
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.28.13
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.22.3
 
@@ -390,7 +397,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build and validate every overlay
         run: |
@@ -420,6 +429,7 @@ jobs:
     needs: [ plan, test, actionlint, docs, k8s, typescript, typescript-host, typescript-coverage ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     steps:
       # A failed plan skips the tests: skipped and cancelled fail the gate like failed does.
       # `test` is the planned groups: a group the plan left out is not a job here, and is named in the plan's summary.

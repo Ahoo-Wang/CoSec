@@ -49,10 +49,11 @@ fun interface TestIndex {
  *    or `timing` rule ([GUARDED_LEVELS]) has no scenarios and needs a property or guard instead: what it constrains is
  *    how a module is built, how an instance starts, or how concurrent loads interleave, which no scenario runner drives;
  * 2. every scenario names rules of the registry, none of them superseded, and uses a known polarity and level;
- * 3. every property test and guard the registry names exists;
+ * 3. every property test and guard the registry names exists, and every property test reads [ITERATIONS] so
+ *    `propertyStress` scales it;
  * 4. the pending rules are reported with their PR;
  * 5. a guarded rule is covered only by tests [GuardAllowlist] lists for its level, each a named test JUnit runs (not a
- *    bare class), and a `timing` rule by at least one property test that `propertyStress` scales.
+ *    bare class), and a `timing` rule by at least one property test.
  */
 object RuleCoverage {
     val LEVELS = setOf("engine", "analysis", "pipeline", "control", "build", "startup", "timing")
@@ -96,7 +97,9 @@ object RuleCoverage {
             }
             checkGuard(name, reference, tests, errors)
         }
-        if (rule.level == TIMING) checkTiming(name, rule, tests, errors)
+        if (rule.level == TIMING && rule.properties.isEmpty()) {
+            errors += "$name names no property test"
+        }
     }
 
     /** One test, not a class, and one JUnit runs. A missing test is reported by [checkRules]. */
@@ -108,17 +111,6 @@ object RuleCoverage {
             !tests.isEnabledTest(test.module, test.testClass, test.name)
         ) {
             errors += "$name names $reference, which is not an enabled test"
-        }
-    }
-
-    private fun checkTiming(name: String, rule: RuleEntry, tests: TestIndex, errors: MutableList<String>) {
-        if (rule.properties.isEmpty()) errors += "$name names no property test"
-        for (reference in rule.properties) {
-            val test = Reference.of(reference) ?: continue
-            if (!tests.scalesWithIterations(test.module, test.testClass)) {
-                errors += "$name names $reference, whose class does not read $ITERATIONS, so propertyStress " +
-                    "does not scale it"
-            }
         }
     }
 
@@ -144,7 +136,16 @@ object RuleCoverage {
             if (rule.superseded != null && rules.none { it.id == rule.superseded }) {
                 errors += "Rule ${rule.id} is superseded by ${rule.superseded}, which is not registered"
             }
-            for (reference in rule.properties + rule.guards) {
+            for (reference in rule.properties) {
+                val test = Reference.of(reference)
+                if (test == null || !tests.exists(test.module, test.testClass, test.name)) {
+                    errors += "Rule ${rule.id} names test $reference, which does not exist"
+                } else if (!tests.scalesWithIterations(test.module, test.testClass)) {
+                    errors += "Rule ${rule.id} names property test $reference, whose class does not read " +
+                        "$ITERATIONS, so propertyStress does not scale it"
+                }
+            }
+            for (reference in rule.guards) {
                 if (!exists(reference, tests)) errors += "Rule ${rule.id} names test $reference, which does not exist"
             }
         }

@@ -147,6 +147,7 @@ class FilesOutsideTheProjects(unittest.TestCase):
         self.assertEqual({"host", "test"}, run("k8s/base/application.yaml")[0])
         self.assertEqual({"core", "test"}, run("schema/8.0/policy.schema.json")[0])
         self.assertEqual({"core", "extensions", "test"}, run("contract/token/claims.json")[0])
+        self.assertIn("control", plan.READS["contract/"])
 
     def test_what_no_group_reads_runs_only_the_test_group(self):
         for path in ("docs/roadmap.md", "docs/reviews/2026-11/x.md", "typescript/cosec-fetcher/src/a.ts"):

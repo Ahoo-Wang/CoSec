@@ -75,6 +75,7 @@ jobs:
       # Maven Central for what changed. This job restored no Gradle cache of its own, on purpose (above), and downloaded the
       # whole build on every push, which Central throttled (429, 2026-11-20).
       - name: Restore the dependency cache
+        if: steps.decide.outputs.analyse == 'true'
         uses: ./.github/actions/dependency-cache
 
       # Downloads only, retried, before CodeQL traces anything (.github/scripts/resolve-dependencies.sh): Gradle's own

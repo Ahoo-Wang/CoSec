@@ -54,7 +54,7 @@ class PermittedRequestTest {
         SwitchTenantCredentials
 
     private val ids = AtomicLong()
-    private val algorithm = JwtSigning.hmac256("permitted-request-test-secret")
+    private val algorithm = JwtSigning.hmac256("permitted-request-test-secret-0123456789")
     private val converter = JwtTokenConverter(IdGenerator { "t-${ids.incrementAndGet()}" }, algorithm)
     private val verifier = JwtTokenVerifier(algorithm)
     private val store = InMemoryTokenFamilyStore()

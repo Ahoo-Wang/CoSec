@@ -6,6 +6,9 @@ on:
     branches:
       - main
   workflow_dispatch:
+
+permissions: {}
+
 jobs:
   build:
     runs-on: ubuntu-latest
