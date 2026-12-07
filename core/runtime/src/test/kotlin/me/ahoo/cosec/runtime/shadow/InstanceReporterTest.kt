@@ -27,6 +27,7 @@ import me.ahoo.cosec.spi.shadow.ShadowReport
 import me.ahoo.cosec.spi.shadow.ShadowReportSink
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.test.asserts.assert
+import me.ahoo.test.asserts.assertThrownBy
 import org.junit.jupiter.api.Test
 import java.time.Duration
 
@@ -90,5 +91,11 @@ class InstanceReporterTest {
         reporter.failedWrites.get().assert().isEqualTo(4L)
         reporter.failingSince.assert().isNotNull()
         reporter.lastWritten.assert().isNull()
+    }
+
+    @Test
+    fun `an invalid instance id is refused at construction`() {
+        assertThrownBy<IllegalArgumentException> { InstanceReporter("a:b", store) }
+        assertThrownBy<IllegalArgumentException> { InstanceReporter("", store) }
     }
 }

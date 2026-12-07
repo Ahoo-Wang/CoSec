@@ -33,7 +33,7 @@ on:
 
 concurrency:
   group: docker-deploy-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 # Two images, one workflow: the gateway and the control server (a matrix, so every fix to the push, the mirror or the
 # smoke test is made once). `project` is the Gradle project and the directory under platform/ that holds the Dockerfile,

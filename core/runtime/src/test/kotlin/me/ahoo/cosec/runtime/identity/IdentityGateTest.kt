@@ -303,4 +303,23 @@ class IdentityGateTest {
         }
         evaluate(IdentityCodec.encode(identity.copy(tenant = "acme west"))).proceed.assert().isTrue()
     }
+
+    @Test
+    fun `states the request with the method and normalized path the gateway decided`() = runBlocking<Unit> {
+        val header = Headers.of(mapOf(IdentityCodec.HEADER to listOf(IdentityCodec.encode(identity))))
+        fun run(method: String, rawPath: String) = runBlocking {
+            gate.evaluate(HttpFacts(method, rawPath, null, header, Cookies.EMPTY, "10.0.0.1", HostScope(null)))
+        }
+
+        val head = run("HEAD", "/orders/1")
+        head.proceed.assert().isTrue()
+        head.security!!.request.action.verb.assert().isEqualTo("GET")
+
+        val parameter = run("GET", "/orders/1;x=1")
+        parameter.proceed.assert().isTrue()
+        parameter.security!!.request.resource.id.assert().isEqualTo("/orders/1")
+
+        run("get", "/orders/1").problem().assert().isEqualTo("400 invalid-request")
+        run("GET", "/orders/../admin").problem().assert().isEqualTo("400 invalid-request")
+    }
 }

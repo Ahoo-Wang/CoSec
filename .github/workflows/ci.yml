@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   plan:
@@ -36,6 +36,12 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       skipped: ${{ steps.plan.outputs.skipped }}
+      peripheral: ${{ steps.plan.outputs.peripheral }}
+      run_actionlint: ${{ steps.plan.outputs.run_actionlint }}
+      run_docs: ${{ steps.plan.outputs.run_docs }}
+      run_k8s: ${{ steps.plan.outputs.run_k8s }}
+      run_typescript: ${{ steps.plan.outputs.run_typescript }}
+      run_typescript_host: ${{ steps.plan.outputs.run_typescript_host }}
     steps:
       # Two commits: a pull request is checked out as the merge of its head into the base, whose first parent is the
       # base, so the plan can read what the pull request changes.
@@ -131,6 +137,8 @@ jobs:
 
   actionlint:
     name: actionlint
+    needs: plan
+    if: needs.plan.outputs.run_actionlint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -140,10 +148,13 @@ jobs:
       - name: Lint the workflows
         run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
 
-  # Links, anchors, en/zh parity and the legacy-API guard (G4) read wiki/, skills/, k8s/ and the root documents, and
-  # a skipped job fails the gate, so this runs on every pull request with no path filter. deploy-wiki.yml deploys.
+  # Links, anchors, en/zh parity and the legacy-API guard (G4) read wiki/, skills/, k8s/, schema/, contract/,
+  # ProblemTypes.kt and the root documents; scripts/ci/plan.py gates this job on pull requests and runs it always
+  # otherwise. deploy-wiki.yml deploys.
   docs:
     name: Docs
+    needs: plan
+    if: needs.plan.outputs.run_docs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -174,11 +185,14 @@ jobs:
       - name: Build with VitePress
         run: pnpm build
 
-  # The TypeScript workspace (typescript/): lint, types, tests and the format. Like `docs` it runs on every pull request,
-  # whatever changed: a skipped job fails the gate, and with no package yet it takes seconds. Actions are pinned by
-  # commit SHA (the version is in the comment, Renovate keeps both current); the job has no secrets and no write access.
+  # The TypeScript workspace (typescript/): lint, types, tests and the format. scripts/ci/plan.py gates this job on
+  # pull requests (typescript/, contract/, build/CI or unattributed changes) and runs it always otherwise. Actions are
+  # pinned by commit SHA (the version is in the comment, Renovate keeps both current); the job has no secrets and no
+  # write access.
   typescript:
     name: TypeScript / Node ${{ matrix.node-version }} / fetcher ${{ matrix.fetcher }}
+    needs: plan
+    if: needs.plan.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -293,9 +307,13 @@ jobs:
 
   # The TypeScript client against a real CoSec host (test/client-host: the starter over WebFlux, CoCache in memory), which
   # `pnpm test:host` starts. A job of its own: it needs the JVM and Gradle beside Node, and runs beside `typescript`
-  # instead of lengthening it. Like it: every pull request, pinned actions, no secrets, read-only Gradle cache off main.
+  # instead of lengthening it. scripts/ci/plan.py runs it on pull requests that touch typescript/, contract/, or any
+  # project `client-host` depends on (and always on non-PR / build / unattributed changes). Pinned actions, no secrets,
+  # read-only Gradle cache off main.
   typescript-host:
     name: TypeScript against a real host / fetcher ${{ matrix.fetcher }}
+    needs: plan
+    if: needs.plan.outputs.run_typescript_host == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -412,9 +430,11 @@ jobs:
           fail_ci_if_error: false
 
   # Every overlay in k8s/overlays builds, and what it builds is valid for the oldest Kubernetes minor still supported
-  # upstream and for the newest; -strict refuses fields the schema does not have. No path filter, like `docs`.
+  # upstream and for the newest; -strict refuses fields the schema does not have. Gated by scripts/ci/plan.py.
   k8s:
     name: Kubernetes manifests
+    needs: plan
+    if: needs.plan.outputs.run_k8s == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -452,14 +472,25 @@ jobs:
     steps:
       # A failed plan skips the tests: skipped and cancelled fail the gate like failed does.
       # `test` is the planned groups: a group the plan left out is not a job here, and is named in the plan's summary.
-      # A `test` that is skipped or cancelled, or a `plan` that failed, still fails the gate.
+      # A `test` that is skipped or cancelled, or a `plan` that failed, still fails the gate. Peripheral jobs may be
+      # `skipped` only when `plan` explicitly marked them `false` in `needs.plan.outputs.peripheral` (fail-closed).
       - name: Require every job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
           SKIPPED: ${{ needs.plan.outputs.skipped }}
+          PLANNED: ${{ needs.plan.outputs.peripheral }}
         run: |
-          echo "Groups the plan left out: ${SKIPPED:-none}"
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<< "$RESULTS")
+          echo "Jobs the plan left out: ${SKIPPED:-none}"
+          planned="${PLANNED:-}"
+          if [ -z "$planned" ]; then planned='{}'; fi
+          failed=$(jq -r --argjson planned "$planned" '
+            to_entries[] |
+            select(
+              .value.result != "success" and
+              ((.value.result == "skipped" and ($planned[.key] == false)) | not)
+            ) |
+            "\(.key): \(.value.result)"
+          ' <<< "$RESULTS")
           if [ -n "$failed" ]; then
             echo "::error::not every job passed: $(paste -sd ',' <<< "$failed")"
             exit 1
