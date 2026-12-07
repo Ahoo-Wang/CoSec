@@ -27,7 +27,6 @@ import me.ahoo.cocache.redis.RedisBackend
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.cocache.CoSecCacheSpecs
-import me.ahoo.cosec.cocache.DEFAULT_KEY_PREFIX
 import me.ahoo.cosec.cocache.control.CoCacheControlStore
 import me.ahoo.cosec.cocache.snapshot.createPolicySnapshotCache
 
@@ -83,7 +82,7 @@ internal object RedisAccess {
     fun <T> controlStore(options: Options, block: (CoCacheControlStore) -> T): T =
         controlStore(
             options.required("to-redis"),
-            options.value("key-prefix") ?: DEFAULT_KEY_PREFIX,
+            options.keyPrefix(),
             options.flag("cluster"),
             block
         )
@@ -104,7 +103,7 @@ internal object RedisAccess {
      * 8.0.0-beta.5 wrote there, for [block]: the old format is read through a runtime of its own, over the same Redis.
      */
     fun <T> repairAccess(options: Options, block: (CoCacheControlStore, StoreConversion) -> T): T {
-        val keyPrefix = options.value("key-prefix") ?: DEFAULT_KEY_PREFIX
+        val keyPrefix = options.keyPrefix()
         return factory(options.required("to-redis"), options.flag("cluster")) { factory ->
             val heads = factory.createPolicySnapshotCache(CoSecCacheSpecs.policySnapshot(keyPrefix))
             val store = CoCacheControlStore.create(factory, heads, keyPrefix)
