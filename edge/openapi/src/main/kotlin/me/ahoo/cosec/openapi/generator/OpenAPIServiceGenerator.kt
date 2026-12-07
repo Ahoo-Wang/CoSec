@@ -96,7 +96,7 @@ object OpenAPIServiceGenerator {
      */
     fun operations(openAPI: OpenAPI, contextPath: String = ""): List<GeneratedOperation> {
         val service = service(openAPI)
-        val context = contextPath.trimEnd('/')
+        val context = contextPath.trim().trim('/').let { if (it.isEmpty()) "" else "/$it" }
         val operationIds = HashSet<String>()
         return openAPI.paths.orEmpty().flatMap { (relative, item) ->
             val resolved = resolve(openAPI, relative, item)

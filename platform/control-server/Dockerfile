@@ -23,13 +23,13 @@ ARG APP_NAME
 
 LABEL maintainer="ahoowang@qq.com"
 
-RUN groupadd -r appgroup && useradd -r -g appgroup appuser
+RUN groupadd -r -g 999 appgroup && useradd -r -u 999 -g appgroup appuser
 
 COPY --from=build --chown=appuser:appgroup ${WORK_HOME} ${WORK_HOME}
 COPY --chmod=755 --from=shared aot-train.sh /usr/local/bin/aot-train.sh
 
 WORKDIR ${WORK_HOME}
-USER appuser
+USER 999:999
 
 # Train the JDK 25 AOT cache here, in the final stage: the cache records the class path including jar mtimes,
 # so it has to be built against these exact files at this exact path. Training needs no Redis. The statement of what can

@@ -53,15 +53,10 @@ internal class RateLimitTranslation(
         // An unmatched or narrowed rule lets requests escape their limit: its condition limits, like a DENY.
         val statement = statements.statement(tree, entry.location, entry.id, direction = true)
         val keyPart = tree.get("key")?.takeIf { it.isString }?.asString()
-        val key = keyPart?.let { part ->
-            when (part) {
-                // A bucket per address: one address spelled two ways shares a bucket, which limits more, not less.
-                Parts.REMOTE_IP -> "environment.ip"
-                else -> Parts.of(part)?.attribute ?: run {
-                    reject(RejectionKind.CONDITION_NOT_TRANSLATED, "${entry.location}.key", Parts.reason(part))
-                    return null
-                }
-            }
+        val key = if (keyPart == null) {
+            null
+        } else {
+            translateKey(keyPart, "${entry.location}.key") ?: return null
         }
         if (decoded == null || statement == null) {
             return null
@@ -82,5 +77,31 @@ internal class RateLimitTranslation(
             decoded.rateLimit.windowSeconds,
             decoded.strictFailure,
         )
+    }
+
+    private fun translateKey(part: String, location: String): String? {
+        // A bucket per address: one address spelled two ways shares a bucket, which limits more, not less.
+        if (part == Parts.REMOTE_IP) {
+            return "environment.ip"
+        }
+        val mapped = Parts.of(part) ?: run {
+            reject(RejectionKind.CONDITION_NOT_TRANSLATED, location, Parts.reason(part))
+            return null
+        }
+        if (mapped.setBy7x != null) {
+            val rewrite = if (mapped.part == Parts.IP_REGION) {
+                "rewrite the key with one of ${Parts.IP2REGION_ATTRIBUTES.joinToString()}"
+            } else {
+                "rewrite the key with an ext.* attribute of an AttributeProvider"
+            }
+            reject(
+                RejectionKind.CONDITION_NOT_TRANSLATED,
+                location,
+                "rate limit key [${mapped.part}] was set by ${mapped.setBy7x}, and 8.0 sets no such " +
+                    "attribute (every request would share one bucket); $rewrite",
+            )
+            return null
+        }
+        return mapped.attribute
     }
 }

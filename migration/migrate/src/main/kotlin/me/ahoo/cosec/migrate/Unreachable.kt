@@ -46,6 +46,9 @@ internal object Unreachable {
                 }
             }
 
+            is Condition.Or -> Translated.or(condition.conditions.map { drop(Translated.Ast(it)) })
+            is Condition.And -> Translated.and(condition.conditions.map { drop(Translated.Ast(it)) })
+
             else -> translated
         }
     }

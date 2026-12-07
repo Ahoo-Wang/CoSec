@@ -37,8 +37,8 @@ internal class ServicePortFilter(
         if (local == null || local != listener.boundPort) {
             return chain.filter(exchange)
         }
-        val path = exchange.request.path.pathWithinApplication().value()
-        if (path == basePath || path.startsWith("$basePath/")) {
+        val path = CoSecControlRoutesAutoConfiguration.normalizedControlPath(exchange)
+        if (path != null && CoSecControlRoutesAutoConfiguration.matchesBasePath(path, basePath)) {
             return chain.filter(exchange)
         }
         exchange.response.statusCode = HttpStatus.NOT_FOUND

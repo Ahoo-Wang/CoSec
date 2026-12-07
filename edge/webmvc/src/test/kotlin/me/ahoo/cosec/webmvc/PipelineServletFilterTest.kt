@@ -15,7 +15,9 @@
 
 package me.ahoo.cosec.webmvc
 
+import jakarta.servlet.AsyncContext
 import jakarta.servlet.AsyncEvent
+import jakarta.servlet.AsyncListener
 import jakarta.servlet.http.HttpServletRequest
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
@@ -149,6 +151,48 @@ class PipelineServletFilterTest {
             }
             checker.checkBlocking(bound!!, "http:GET", "/orders/1").assert().isFalse()
         }
+    }
+
+    /**
+     * `PIP-26`: if an async handler finishes before the filter registers its `AsyncListener`, the container throws
+     * `IllegalStateException` from `addListener`; the bridge still ends the request's security and lets neither a
+     * normal return nor a handler error be masked.
+     */
+    @Test
+    fun anAsyncRequestThatAlreadyCompletedStillEndsItsSecurity() {
+        val pipeline = pipeline(permit)
+        val checker = AuthorizationChecker(pipeline)
+
+        fun completedAsyncRequest(): MockHttpServletRequest = object : MockHttpServletRequest("GET", "/orders") {
+            init {
+                isAsyncSupported = true
+            }
+
+            override fun getAsyncContext(): AsyncContext = object : MockAsyncContext(this, MockHttpServletResponse()) {
+                override fun addListener(listener: AsyncListener) {
+                    throw IllegalStateException("async already completed")
+                }
+            }
+        }
+
+        val normal = completedAsyncRequest()
+        var boundNormal: SecurityContext? = null
+        PipelineServletFilter(pipeline).doFilter(normal, MockHttpServletResponse()) { req, _ ->
+            boundNormal = (req as HttpServletRequest).securityContextOrNull()
+            req.startAsync()
+        }
+        checker.checkBlocking(boundNormal!!, "http:GET", "/orders/1").assert().isFalse()
+
+        val failing = completedAsyncRequest()
+        var boundFailing: SecurityContext? = null
+        assertThrownBy<IllegalArgumentException> {
+            PipelineServletFilter(pipeline).doFilter(failing, MockHttpServletResponse()) { req, _ ->
+                boundFailing = (req as HttpServletRequest).securityContextOrNull()
+                req.startAsync()
+                throw IllegalArgumentException("handler failed")
+            }
+        }.hasMessageContaining("handler failed")
+        checker.checkBlocking(boundFailing!!, "http:GET", "/orders/1").assert().isFalse()
     }
 
     /** IDN-9, RC1-18: the handler of an enforcing host never sees a `CoSec-Identity` a client sent. */
