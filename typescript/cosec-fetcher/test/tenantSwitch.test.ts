@@ -494,4 +494,66 @@ describe('tabs of one session', () => {
     expect(switcher.options.fetcher).toBe(client);
     expect(configurer.tokenManager!.options.tenantSwitcher).toBe(switcher);
   });
+
+  it('settles with TenantSwitchError when onUnauthorized re-enters logout() on the same manager', async () => {
+    const host = new FakeCoSecHost();
+    const pair = host.login();
+    const onUnauthorized = vi.fn(() => configurer.tokenManager!.logout());
+    const { configurer, tokens } = createClient(host, {
+      signedIn: pair,
+      config: { onUnauthorized },
+    });
+    const manager = configurer.tokenManager!;
+    host.logout(pair);
+
+    const error = await switchError(
+      manager.switchTenant({ endpoint: '/auth/switch/acme' }),
+    );
+
+    expect(error.sessionEnded).toBe(true);
+    expect(tokens.get()).toBeNull();
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    await expect(manager.refresh()).rejects.toThrow('No token found');
+  });
+
+  it('still rejects with TenantSwitchError when onUnauthorized itself fails', async () => {
+    const host = new FakeCoSecHost();
+    const pair = host.login();
+    const { configurer, tokens } = createClient(host, {
+      signedIn: pair,
+      config: {
+        onUnauthorized: () => Promise.reject(new Error('redirect failed')),
+      },
+    });
+    host.logout(pair);
+
+    const error = await switchError(
+      configurer.tokenManager!.switchTenant({ endpoint: '/auth/switch/acme' }),
+    );
+
+    expect(error.sessionEnded).toBe(true);
+    expect(tokens.get()).toBeNull();
+  });
+
+  it('settles with RefreshTokenError when onUnauthorized re-enters logout() or throws after an expired switch refresh', async () => {
+    const host = new FakeCoSecHost();
+    const pair = host.login();
+    const { configurer, tokens } = createClient(host, {
+      signedIn: pair,
+      config: {
+        onUnauthorized: async () => {
+          await configurer.tokenManager!.logout();
+          throw new Error('redirect failed');
+        },
+      },
+    });
+    host.expireSessions();
+
+    const error = await configurer
+      .tokenManager!.switchTenant({ endpoint: '/auth/switch/acme' })
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(RefreshTokenError);
+    expect(tokens.get()).toBeNull();
+  });
 });

@@ -10,10 +10,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Fetcher } from '@ahoo-wang/fetcher';
+import { SerialTypedEventBus } from '@ahoo-wang/fetcher-eventbus';
+import { InMemoryStorage } from '@ahoo-wang/fetcher-storage';
 import {
+  CoSecConfigurer,
   CoSecTokenRefresher,
   CoSecTokenRevoker,
+  DeviceIdStorage,
+  NoneSpaceIdProvider,
+  TokenStorage,
   type RequestTrust,
 } from '../src';
 import { createClient, destroyClients } from './support/client';
@@ -249,5 +256,57 @@ describe('a request carrying the token pair to an endpoint the client does not t
       }).refresh(pair),
     ).rejects.toThrow();
     expect(sentTo).toEqual(['https://api.test/auth/refresh']);
+  });
+
+  it('a refresh refused as untrusted leaves no attempt mark and preserves the healing window', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const host = new FakeCoSecHost();
+      const api = new Fetcher({
+        baseURL: 'https://api.test',
+        fetch: host.fetch,
+      });
+      const backing = new InMemoryStorage();
+      const key = 'untrusted-attempt';
+      const tokens = new TokenStorage({
+        key,
+        storage: backing,
+        eventBus: new SerialTypedEventBus<never>(key),
+      });
+      const pair = host.login('u1');
+      tokens.signIn(pair);
+      const trust = { auth: false };
+      new CoSecConfigurer({
+        tokenStorage: tokens,
+        deviceIdStorage: new DeviceIdStorage({
+          storage: new InMemoryStorage(),
+          eventBus: new SerialTypedEventBus<never>(`${key}-device`),
+        }),
+        spaceIdProvider: NoneSpaceIdProvider,
+        refreshRetryDelays: [0, 0],
+        tokenRefresher: new CoSecTokenRefresher({
+          fetcher: api,
+          endpoint: 'https://auth.test/auth/refresh',
+        }),
+        isTrusted: url =>
+          new URL(url).origin !== 'https://auth.test' || trust.auth,
+      }).applyTo(api);
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+
+      await api.get('/me').catch(() => undefined);
+
+      expect(host.on('/auth/refresh')).toHaveLength(0);
+      expect(tokens.get()?.token).toEqual(pair);
+      expect(backing.getItem(`${key}:refresh-attempt`)).toBeNull();
+
+      trust.auth = true;
+      vi.setSystemTime(Date.now() + 60_000);
+      host.loseNextRefreshResponses = 100;
+      await api.get('/me').catch(() => undefined);
+
+      expect(host.on('/auth/refresh')).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

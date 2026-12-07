@@ -211,9 +211,7 @@ class DecisionListeners(
             val done = withLazyTimeoutOrNull(requiredTimeout) { resumeOffIo { listener.onDecision(event) } }
             if (done == null) IllegalStateException("No answer within $requiredTimeout.") else null
         } catch (e: CancellationException) {
-            if (!currentCoroutineContext().isActive) {
-                throw e
-            }
+            if (!currentCoroutineContext().isActive) throw e
             e
         } catch (e: Exception) {
             e
@@ -351,11 +349,14 @@ class DecisionListeners(
      */
     fun drain(): Boolean {
         close()
+        if (stopped) return false
         val drained = try {
             scope.async { consumers.joinAll() }.asCompletableFuture()
                 .get(drainTimeout.inWholeMilliseconds, TimeUnit.MILLISECONDS)
             true
         } catch (_: TimeoutException) {
+            false
+        } catch (_: CancellationException) {
             false
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
