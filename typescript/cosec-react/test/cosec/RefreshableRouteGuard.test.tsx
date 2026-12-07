@@ -17,6 +17,7 @@ import { RefreshableRouteGuard } from '../../src/cosec/RefreshableRouteGuard';
 import { SecurityProvider } from '../../src/cosec/SecurityContext';
 import {
   TokenStorage,
+  JwtCompositeToken,
   JwtTokenManager,
   CoSecTokenRefresher,
 } from '@ahoo-wang/cosec-fetcher';
@@ -416,6 +417,83 @@ describe('RefreshableRouteGuard', () => {
       // Current implementation shows refreshing initially, but since refresh completes
       // synchronously in test, it may show children immediately after
       // The important thing is that refresh was attempted
+    });
+
+    it('latches 503 failure on a legacy record without sessionId instead of looping after reload()', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      class FreshReloadTokenStorage extends TokenStorage {
+        private freshCache: JwtCompositeToken | null | undefined;
+        override get(): JwtCompositeToken | null {
+          if (this.freshCache !== undefined) return this.freshCache;
+          return super.get();
+        }
+        override set(value: JwtCompositeToken): void {
+          this.freshCache = undefined;
+          super.set(value);
+        }
+        override remove(): void {
+          this.freshCache = undefined;
+          super.remove();
+        }
+        override reload(): JwtCompositeToken | null {
+          const current = super.reload();
+          this.freshCache = current
+            ? new JwtCompositeToken(
+                { ...current.token },
+                current.earlyPeriod,
+                current.sessionId,
+              )
+            : null;
+          return this.freshCache;
+        }
+      }
+      // Write a legacy record without sessionId and use a storage whose reload() yields a fresh instance.
+      const legacyStorage = new InMemoryStorage();
+      legacyStorage.setItem(
+        'test-refreshable-guard-legacy',
+        JSON.stringify(expiredCompositeToken),
+      );
+      const reloadTokenStorage = new FreshReloadTokenStorage({
+        key: 'test-refreshable-guard-legacy',
+        storage: legacyStorage,
+      });
+      const initial = reloadTokenStorage.get();
+      expect(initial).not.toBeNull();
+
+      const refresh503 = Object.assign(new Error('Service Unavailable'), {
+        exchange: { response: new Response(null, { status: 503 }) },
+      });
+      const refreshMock = vi.fn().mockRejectedValue(refresh503);
+      const manager = new JwtTokenManager(reloadTokenStorage, {
+        refresh: refreshMock,
+      });
+
+      try {
+        render(
+          <SecurityProvider tokenStorage={reloadTokenStorage}>
+            <RefreshableRouteGuard
+              tokenManager={manager}
+              fallback={<div>Login required</div>}
+              refreshing={<div>Loading...</div>}
+            >
+              <div>Protected Content</div>
+            </RefreshableRouteGuard>
+          </SecurityProvider>,
+        );
+
+        await waitFor(() => {
+          expect(screen.getByText('Login required')).toBeTruthy();
+        });
+        // settleFailure called reload() -> new JwtCompositeToken instance in storage cache.
+        expect(reloadTokenStorage.get()).not.toBe(initial);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(refreshMock).toHaveBeenCalledTimes(1);
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        reloadTokenStorage.destroy();
+      }
     });
   });
 

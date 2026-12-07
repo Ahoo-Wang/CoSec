@@ -45,4 +45,24 @@ class UnsignedAlgorithmTest {
         JwtTokenVerifier(JwtFixture.SIGNING)
         JwtTokenConverter(JwtFixture.IDS, JwtFixture.SIGNING)
     }
+
+    @Test
+    fun `hmac factories enforce RFC 7518 minimum UTF-8 secret lengths`() {
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac256("") }
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac256(" ".repeat(32)) }
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac256("a".repeat(31)) }
+            .hasMessageContaining("at least 32")
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac256("é".repeat(15)) }
+            .hasMessageContaining("30 UTF-8 bytes")
+        JwtSigning.hmac256("a".repeat(32))
+        JwtSigning.hmac256("é".repeat(16))
+
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac384("a".repeat(47)) }
+            .hasMessageContaining("at least 48")
+        JwtSigning.hmac384("a".repeat(48))
+
+        assertThrownBy<IllegalArgumentException> { JwtSigning.hmac512("a".repeat(63)) }
+            .hasMessageContaining("at least 64")
+        JwtSigning.hmac512("a".repeat(64))
+    }
 }

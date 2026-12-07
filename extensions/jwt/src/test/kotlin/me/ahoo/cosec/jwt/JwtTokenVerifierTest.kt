@@ -414,4 +414,52 @@ class JwtTokenVerifierTest {
         newTokenPrincipal.principal.assert().isEqualTo(TokenSubject("alice").id)
         newTokenPrincipal.tenant.assert().isEqualTo(TokenSubject("alice").tenant)
     }
+
+    @Test
+    fun refreshRejectsAccessTokenWithMismatchedAlgHeader() {
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val exp = Instant.now().plusSeconds(600).epochSecond
+        val header = encoder.encode("""{"alg":"HS384","typ":"JWT"}""".encodeToByteArray())
+        val body = encoder.encode(
+            """{"jti":"t-alg","sub":"alice","iat":${issuedAt.epochSecond},"exp":$exp}""".encodeToByteArray()
+        )
+        // Signed with HS256 so algorithm.verify() alone would pass without explicit alg header checking.
+        val signature = encoder.encodeToString(JwtFixture.ALGORITHM.sign(header, body))
+        val mismatchedAlgAccess = "${String(header)}.${String(body)}.$signature"
+        val refresh = refreshOf(mismatchedAlgAccess, issuedAt)
+
+        val thrown = assertThrows(TokenVerificationException::class.java) {
+            jwtTokenVerifier.refresh(CompositeToken(mismatchedAlgAccess, refresh))
+        }
+        assertFalse(thrown is TokenExpiredException)
+    }
+
+    @Test
+    fun nullAttributeValuesAreRejected() {
+        fun crafted(attributesJson: String): String {
+            val encoder = Base64.getUrlEncoder().withoutPadding()
+            val header = encoder.encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray())
+            val exp = Instant.now().plusSeconds(600).epochSecond
+            val body = encoder.encode(
+                """{"sub":"alice","jti":"t-null","exp":$exp,"attributes":$attributesJson}""".encodeToByteArray()
+            )
+            val signature = encoder.encodeToString(JwtFixture.ALGORITHM.sign(header, body))
+            return "${String(header)}.${String(body)}.$signature"
+        }
+
+        for (attributes in listOf(
+            """null""",
+            """{"dept":null}""",
+            """{"org":{"dept":null}}""",
+            """{"tags":["ok",null]}""",
+        )) {
+            val thrown = assertThrows(TokenVerificationException::class.java) {
+                jwtTokenVerifier.verify(crafted(attributes))
+            }
+            assertFalse(thrown is TokenExpiredException)
+        }
+
+        val valid = jwtTokenVerifier.verify(crafted("""{"dept":"eng","nested":{"level":2},"tags":["a","b"]}"""))
+        valid.attributes["dept"].assert().isEqualTo("eng")
+    }
 }

@@ -31,7 +31,13 @@ class RedisAuthStateCache(
 ) :
     AuthStateCache {
 
-    private fun withPredix(key: String): String {
+    /** A view of this cache namespaced to [provider], so two providers never share OAuth `state` entries. */
+    fun forProvider(provider: String): RedisAuthStateCache {
+        require(provider.isNotBlank()) { "The OAuth provider name must not be blank." }
+        return RedisAuthStateCache(redisTemplate, "$keyPrefix${provider.length}:$provider:")
+    }
+
+    private fun withPrefix(key: String): String {
         return keyPrefix + key
     }
 
@@ -40,16 +46,16 @@ class RedisAuthStateCache(
     }
 
     override fun cache(key: String, value: String, timeout: Long) {
-        redisTemplate.opsForValue().set(withPredix(key), value, Duration.ofMillis(timeout))
+        redisTemplate.opsForValue().set(withPrefix(key), value, Duration.ofMillis(timeout))
     }
 
     /** The cached value; empty when there is none, never an exception (round-2 review M4). */
     override fun get(key: String): String {
-        return redisTemplate.opsForValue()[withPredix(key)].orEmpty()
+        return redisTemplate.opsForValue()[withPrefix(key)].orEmpty()
     }
 
     override fun containsKey(key: String): Boolean {
-        return redisTemplate.hasKey(withPredix(key))
+        return redisTemplate.hasKey(withPrefix(key))
     }
 
     @InternalCoSecApi

@@ -757,4 +757,20 @@ describe('useSecurity logout', () => {
       other.destroy();
     }
   });
+
+  it('memoizes the returned context object across re-renders when auth state is unchanged', async () => {
+    const { result, rerender } = renderHook(() => useSecurity(tokenStorage));
+    const initial = result.current;
+
+    rerender();
+    expect(result.current).toBe(initial);
+
+    await act(() => result.current.signIn(pairOf('alice', 's1')));
+    const signedIn = result.current;
+    expect(signedIn).not.toBe(initial);
+    expect(signedIn.authenticated).toBe(true);
+
+    rerender();
+    expect(result.current).toBe(signedIn);
+  });
 });

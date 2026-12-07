@@ -79,10 +79,16 @@ class JustAuthProvider @InternalCoSecApi constructor(
          * from the application's `IdGenerator`, whose ids need not be, and why they are not pluggable.
          */
         fun fresh(): String = encoder.encodeToString(ByteArray(RANDOM_BYTES).also(random::nextBytes))
-
-        fun hash(binding: String): String =
-            encoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(binding.toByteArray(Charsets.UTF_8)))
     }
+
+    /** Storage key domain-separated by this provider's registration [name], so another provider cannot take or burn it. */
+    private fun stateKey(state: String): String = "${name.length}:$name:$state"
+
+    /** Browser binding hash domain-separated by this provider's registration [name]. */
+    private fun hash(binding: String): String =
+        encoder.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest("${name.length}:$name:$binding".toByteArray(Charsets.UTF_8))
+        )
 
     override suspend fun authorize(): SocialAuthorization {
         if (!startSlots.tryAcquire()) {
@@ -93,7 +99,7 @@ class JustAuthProvider @InternalCoSecApi constructor(
         try {
             val state = fresh()
             val binding = fresh()
-            states.put(state, hash(binding), lifetime)
+            states.put(stateKey(state), hash(binding), lifetime)
             return SocialAuthorization(runInterruptible(starting) { authRequest.authorize(state) }, binding)
         } finally {
             startSlots.release()
@@ -114,10 +120,11 @@ class JustAuthProvider @InternalCoSecApi constructor(
 
     /** Why the callback is refused, or null when its state holds. */
     private suspend fun refusal(credentials: JustAuthCredentials): String? {
-        val state = credentials.state.orEmpty()
-        if (!STATE.matches(state)) {
+        val rawState = credentials.state.orEmpty()
+        if (!STATE.matches(rawState)) {
             return "The [$name] callback carries no state CoSec issued."
         }
+        val state = stateKey(rawState)
         // Taken first, whatever follows: a state is never tried twice.
         val recorded = states.take(state) ?: return "The [$name] callback's state is unknown, expired or already used."
         val presented = hash(credentials.binding)

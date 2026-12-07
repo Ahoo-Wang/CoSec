@@ -13,6 +13,7 @@
 package me.ahoo.cosec.social
 
 import me.ahoo.cosec.login.token.TokenSubject
+import me.ahoo.cosec.model.Identifiers
 
 /**
  * The principal of a social login as it is: the id `<provider user id>@<provider>`, no roles, policies or tenant. Its
@@ -47,6 +48,18 @@ class DirectSocialUserPrincipalConverter(private val app: String?) : SocialUserP
      * @return unique id
      */
     private fun asProviderUserId(provider: String, authUser: SocialUser): String {
+        val refusal = when {
+            provider.isEmpty() || '@' in provider ->
+                "The social provider name must be non-empty and must not contain '@'."
+            authUser.id.isEmpty() ->
+                "The [$provider] provider returned an empty user id."
+            Identifiers.isReserved(authUser.id) ->
+                "The [$provider] provider returned a reserved user id."
+            else -> null
+        }
+        if (refusal != null) {
+            throw SocialAuthenticationException(refusal)
+        }
         return authUser.id + "@" + provider
     }
 }

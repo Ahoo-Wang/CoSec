@@ -204,7 +204,8 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
       return;
     }
     const inProgress =
-      this.refreshInProgress?.token === jwtToken
+      this.refreshInProgress &&
+      isSameToken(this.refreshInProgress.token, jwtToken)
         ? this.refreshInProgress
         : undefined;
     const notification = inProgress?.notification ?? {
@@ -240,18 +241,20 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
     exchange: FetchExchange,
     jwtToken: JwtCompositeToken,
   ): boolean {
-    const previousToken = exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE);
+    const previousToken = exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE) as
+      JwtCompositeToken | null | undefined;
     assertTokenSession(exchange, jwtToken);
     exchange.attributes.set(TOKEN_SESSION_ATTRIBUTE, jwtToken);
     if (exchange.attributes.get(UNAUTHORIZED_ERROR_INTERCEPTOR_NAME) !== true) {
-      exchange.attributes.set(
-        UNAUTHORIZED_ERROR_INTERCEPTOR_NAME,
-        () =>
-          this.currentToken ===
-          exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE),
-      );
+      exchange.attributes.set(UNAUTHORIZED_ERROR_INTERCEPTOR_NAME, () => {
+        const bound = exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE) as
+          JwtCompositeToken | null | undefined;
+        return bound
+          ? isSameToken(bound, this.currentToken)
+          : this.currentToken === bound;
+      });
     }
-    return !!previousToken && previousToken !== jwtToken;
+    return !!previousToken && !isSameToken(previousToken, jwtToken);
   }
 
   /**
@@ -541,35 +544,44 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
    * the local, synchronous sign-out.
    */
   async logout(): Promise<void> {
-    // A refresh can start again after one settles (another request, another tab's change): wait until none is running.
-    for (
-      let refreshing = this.refreshInProgress;
-      refreshing;
-      refreshing = this.refreshInProgress
-    ) {
-      await refreshing.promise.catch(() => undefined);
-    }
-    const jwtToken = this.currentToken;
-    if (!jwtToken) return;
-    let unconfirmed: unknown;
-    try {
-      const revoker = this.options.tokenRevoker;
-      if (!revoker) {
-        throw new Error(
-          "No tokenRevoker: give the JwtTokenManager a CoSecTokenRevoker of the server's logout route.",
-        );
+    await withRefreshLock(this.tokenStorage, async locked => {
+      // Without Web Locks, drain any in-tab refresh before reading storage.
+      // With Web Locks (`locked === true`), the exclusive lock has already
+      // waited for any prior refresh to write to storage, and awaiting
+      // `this.refreshInProgress` here would deadlock against a new in-tab
+      // refresh queued behind this logout on the same lock.
+      if (!locked) {
+        for (
+          let refreshing = this.refreshInProgress;
+          refreshing;
+          refreshing = this.refreshInProgress
+        ) {
+          await refreshing.promise.catch(() => undefined);
+        }
       }
-      await revoker.revoke(jwtToken.token);
-    } catch (error) {
-      if (!isRefreshRejection(error)) unconfirmed = error ?? new Error();
-    } finally {
-      if (isSameTokenSession(jwtToken, this.tokenStorage.reload())) {
-        this.tokenStorage.signOut();
+      const jwtToken = this.tokenStorage.reload();
+      if (!jwtToken) return;
+      const rejected = this.options.isRefreshRejected ?? isRefreshRejection;
+      let unconfirmed: unknown;
+      try {
+        const revoker = this.options.tokenRevoker;
+        if (!revoker) {
+          throw new Error(
+            "No tokenRevoker: give the JwtTokenManager a CoSecTokenRevoker of the server's logout route.",
+          );
+        }
+        await revoker.revoke(jwtToken.token);
+      } catch (error) {
+        if (!rejected(error)) unconfirmed = error ?? new Error();
+      } finally {
+        if (isSameTokenSession(jwtToken, this.tokenStorage.reload())) {
+          this.tokenStorage.signOut();
+        }
       }
-    }
-    if (unconfirmed !== undefined) {
-      throw new LogoutUnconfirmedError(unconfirmed);
-    }
+      if (unconfirmed !== undefined) {
+        throw new LogoutUnconfirmedError(unconfirmed);
+      }
+    });
   }
 
   /**

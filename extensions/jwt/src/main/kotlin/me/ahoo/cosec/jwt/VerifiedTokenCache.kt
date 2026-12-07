@@ -21,6 +21,8 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * The tokens CoSec's own verifier verified, kept so a token seen again is not verified again (R2B-22, `IDN-32`): memory
@@ -35,8 +37,9 @@ import java.util.concurrent.atomic.AtomicLong
  * - **Key:** SHA-256 of the whole token as `verify` reads it: no raw token is kept, and a token that differs in any
  *   byte, its signature included, is another key.
  * - **Value:** the immutable [VerifiedToken]; only a successful verification is kept.
- * - **Bound:** at most [maxEntries] entries; one more evicts one, whichever the map yields first. An evicted or absent
- *   token costs one verification, never a different answer.
+ * - **Bound:** at most [maxEntries] entries; once full, expired head entries are dropped first and then the oldest
+ *   remaining entries are evicted (FIFO) under a write lock while reads stay lock-free. An evicted or absent token
+ *   costs one verification, never a different answer.
  * - **Never on refresh, switch or logout:** only the pipeline's authenticator gets a verifier with a cache
  *   ([JwtTokenVerifier.cached]); and the revocation and reserved-attribute checks run after it on every request, hit
  *   or miss (`TokenAuthenticator`).
@@ -62,6 +65,8 @@ class VerifiedTokenCache(val maxEntries: Int = DEFAULT_MAX_ENTRIES) {
     }
 
     private val entries = ConcurrentHashMap<Key, Entry>()
+    private val writeLock = ReentrantLock()
+    private val order = ArrayDeque<Key>()
 
     private val hitCount = AtomicLong()
     private val missCount = AtomicLong()
@@ -100,18 +105,57 @@ class VerifiedTokenCache(val maxEntries: Int = DEFAULT_MAX_ENTRIES) {
         return null
     }
 
-    internal fun put(key: Key, entry: Entry) {
-        if (entries.size >= maxEntries && !entries.containsKey(key)) {
-            val victim = entries.keys.iterator()
-            if (victim.hasNext() && entries.remove(victim.next()) != null) evictionCount.incrementAndGet()
+    internal fun put(key: Key, entry: Entry, now: Long = Long.MIN_VALUE) {
+        writeLock.withLock {
+            if (entries.containsKey(key)) {
+                entries[key] = entry
+                return
+            }
+            purgeExpiredHead(now)
+            if (order.size / COMPACTION_FACTOR >= maxEntries) {
+                order.removeAll { !entries.containsKey(it) }
+            }
+            while (entries.size >= maxEntries && order.isNotEmpty()) {
+                val removed = entries.remove(order.removeFirst())
+                if (removed != null && now < removed.expires) {
+                    evictionCount.incrementAndGet()
+                }
+            }
+            if (entries.size >= maxEntries) {
+                val victim = entries.keys.iterator()
+                while (entries.size >= maxEntries && victim.hasNext()) {
+                    val removed = entries.remove(victim.next())
+                    if (removed != null && now < removed.expires) {
+                        evictionCount.incrementAndGet()
+                    }
+                }
+            }
+            entries[key] = entry
+            order.addLast(key)
         }
-        entries[key] = entry
+    }
+
+    private fun purgeExpiredHead(now: Long) {
+        while (order.isNotEmpty()) {
+            val oldest = order.first()
+            val existing = entries[oldest]
+            when {
+                existing == null -> order.removeFirst()
+                now >= existing.expires -> {
+                    order.removeFirst()
+                    entries.remove(oldest, existing)
+                }
+                else -> return
+            }
+        }
     }
 
     @InternalCoSecApi
     companion object {
         /** See `wiki/operations/configuration.md` for how it is sized. */
         const val DEFAULT_MAX_ENTRIES = 16_384
+
+        private const val COMPACTION_FACTOR = 2
 
         private val SHA_256: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { digest() }
 
