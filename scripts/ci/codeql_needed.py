@@ -17,9 +17,11 @@
 `Analyze (java-kotlin)` traces `./gradlew clean classes`, which compiles main sources only (not `src/test/`,
 `src/testFixtures/`, or `src/jmh/`). A pull request that changes none of what that compilation reads cannot change its
 result, and the job, a required check, would spend 8 to 9 minutes (a traced build with no cache) to find that out.
-`Analyze (javascript-typescript)` scans `typescript/` only (`.github/codeql/codeql-javascript.yml`). So each job decides
-first, from the files the pull request changes against the commit it is merged on, and reports success without analysing
-when none can matter.
+`Analyze (javascript-typescript)` scans `typescript/` only (`.github/codeql/codeql-javascript.yml`) with `build-mode: none`
+(~45 s). Because branch protection on `main` also requires the aggregated GitHub Code Scanning `CodeQL` check (which is
+only posted when at least one CodeQL job uploads SARIF), `javascript-typescript` skips only when `java-kotlin` IS
+analysing and nothing under `typescript/` changed; when `java-kotlin` skips (e.g. docs, test-only Kotlin, or CI PRs),
+`javascript-typescript` still runs so `CodeQL` always reports.
 
 The lists err wide, on purpose: for `java-kotlin`, any Kotlin, Java or Gradle file outside the non-main source sets
 (`src/test/`, `src/testFixtures/`, `src/jmh/`), the build's own directories (including all of `buildSrc/`), the version
@@ -93,7 +95,10 @@ def changed(base, head):
 
 
 def decide(event, paths, language="java-kotlin"):
-    """(analyse, reason, triggering paths): analyse always, except a pull request whose paths none can matter."""
+    """(analyse, reason, triggering paths): analyse always, except a pull request whose paths none can matter.
+
+    At least one CodeQL job always analyses on a pull request so GitHub Code Scanning receives a SARIF upload and posts
+    the required `CodeQL` check: `javascript-typescript` skips only when `java-kotlin` is analysing."""
     if event != "pull_request":
         return True, f"analysed: a {event} run analyses in full", []
     if paths is None:
@@ -102,6 +107,8 @@ def decide(event, paths, language="java-kotlin"):
     subject = "a Kotlin, Java or build file" if language == "java-kotlin" else "a TypeScript or CodeQL config file"
     if hits:
         return True, f"analysed: {subject} changed", hits
+    if language == "javascript-typescript" and not triggers(paths, "java-kotlin"):
+        return True, "analysed: java-kotlin skipped; keeping the required CodeQL check reporting", []
     return False, f"skipped: no {subject.removeprefix('a ')} changed", []
 
 

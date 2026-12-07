@@ -49,12 +49,20 @@ class DecisionTest(unittest.TestCase):
             self.assertTrue(analyse, path)
             self.assertEqual([path], hits)
 
-    def test_javascript_typescript_skips_unrelated_changes_and_analyses_typescript(self):
-        for path in ("core/engine/src/main/kotlin/A.kt", "wiki/guide/introduction.md", "k8s/base/deployment.yaml",
-                     ".github/workflows/ci.yml", "scripts/ci/plan.py", "build.gradle.kts"):
+    def test_javascript_typescript_skips_only_when_java_kotlin_analyses_and_no_typescript_changed(self):
+        for path in ("core/engine/src/main/kotlin/A.kt", "build.gradle.kts", "gradle/libs.versions.toml"):
             analyse, reason, hits = needed.decide("pull_request", [path], language="javascript-typescript")
             self.assertFalse(analyse, path)
             self.assertEqual("skipped: no TypeScript or CodeQL config file changed", reason)
+            self.assertEqual([], hits)
+
+        # When java-kotlin skips (docs, k8s, CI, test-only Kotlin), javascript-typescript still runs so GitHub Code
+        # Scanning receives a SARIF upload and posts the required `CodeQL` check.
+        for path in ("wiki/guide/introduction.md", "k8s/base/deployment.yaml", ".github/workflows/ci.yml",
+                     "scripts/ci/plan.py", "core/engine/src/test/kotlin/ATest.kt"):
+            analyse, reason, hits = needed.decide("pull_request", [path], language="javascript-typescript")
+            self.assertTrue(analyse, path)
+            self.assertIn("required CodeQL check", reason)
             self.assertEqual([], hits)
 
         for path in ("typescript/cosec-fetcher/src/a.ts", "typescript/package.json",
@@ -62,6 +70,13 @@ class DecisionTest(unittest.TestCase):
             analyse, _, hits = needed.decide("pull_request", ["core/engine/src/main/kotlin/A.kt", path], language="javascript-typescript")
             self.assertTrue(analyse, path)
             self.assertEqual([path], hits)
+
+    def test_at_least_one_language_always_analyses_on_every_pull_request(self):
+        for paths in ([], ["wiki/a.md"], ["core/engine/src/test/kotlin/ATest.kt"], ["core/engine/src/main/kotlin/A.kt"],
+                      ["typescript/cosec-fetcher/src/a.ts"], [".github/workflows/ci.yml", "scripts/ci/plan.py"]):
+            jk = needed.decide("pull_request", paths, language="java-kotlin")[0]
+            js = needed.decide("pull_request", paths, language="javascript-typescript")[0]
+            self.assertTrue(jk or js, f"neither language analysed for {paths}")
 
     def test_a_main_a_schedule_and_a_manual_run_analyse_whatever_changed(self):
         for language in needed.LANGUAGES:
@@ -73,9 +88,10 @@ class DecisionTest(unittest.TestCase):
         for language in needed.LANGUAGES:
             self.assertTrue(needed.decide("pull_request", None, language=language)[0], language)
 
-    def test_an_empty_change_is_skipped_only_for_a_pull_request(self):
+    def test_an_empty_change_skips_java_kotlin_only_for_a_pull_request(self):
+        self.assertFalse(needed.decide("pull_request", [], language="java-kotlin")[0])
+        self.assertTrue(needed.decide("pull_request", [], language="javascript-typescript")[0])
         for language in needed.LANGUAGES:
-            self.assertFalse(needed.decide("pull_request", [], language=language)[0], language)
             self.assertTrue(needed.decide("push", [], language=language)[0], language)
 
 
