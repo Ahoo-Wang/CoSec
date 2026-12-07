@@ -31,6 +31,21 @@ import {
  */
 const CONFIGURED = new WeakMap<Fetcher, RequestTrust>();
 
+/** Marks a refusal raised by {@link sendSessionRequest} before anything is sent. */
+const UNTRUSTED_SESSION_ENDPOINT = Symbol.for(
+  'me.ahoo.cosec.untrustedSessionEndpoint',
+);
+
+/** Whether `error` is a refusal by {@link sendSessionRequest} before anything was sent. */
+export function isUntrustedSessionEndpointError(error: unknown): boolean {
+  return (
+    error instanceof FetcherError &&
+    (error as { [UNTRUSTED_SESSION_ENDPOINT]?: boolean })[
+      UNTRUSTED_SESSION_ENDPOINT
+    ] === true
+  );
+}
+
 /** Records that `fetcher` sends credentials only where `isTrusted` says. */
 export function rememberTrust(
   fetcher: Fetcher,
@@ -71,11 +86,11 @@ export function sendSessionRequest<R>(
   };
   const exchange = fetcher.resolveExchange(request, options);
   if (!isTrustedRequest(exchange, CONFIGURED.get(fetcher) ?? sameOriginTrust)) {
-    return Promise.reject(
-      new FetcherError(
-        "Refused to send the session's token pair to an endpoint the client does not trust (isTrusted).",
-      ),
+    const refused = new FetcherError(
+      "Refused to send the session's token pair to an endpoint the client does not trust (isTrusted).",
     );
+    Object.defineProperty(refused, UNTRUSTED_SESSION_ENDPOINT, { value: true });
+    return Promise.reject(refused);
   }
   return fetcher.request<R>(request, options);
 }
