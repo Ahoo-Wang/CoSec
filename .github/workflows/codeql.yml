@@ -75,6 +75,7 @@ jobs:
       # Maven Central for what changed. This job restored no Gradle cache of its own, on purpose (above), and downloaded the
       # whole build on every push, which Central throttled (429, 2026-11-20).
       - name: Restore the dependency cache
+        if: steps.decide.outputs.analyse == 'true'
         uses: ./.github/actions/dependency-cache
 
       # Downloads only, retried, before CodeQL traces anything (.github/scripts/resolve-dependencies.sh): Gradle's own
@@ -123,8 +124,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Decide whether there is anything to analyse
+        id: decide
+        run: python3 -I scripts/ci/codeql_needed.py --language javascript-typescript --event "$GITHUB_EVENT_NAME"
 
       - name: Initialize CodeQL
+        if: steps.decide.outputs.analyse == 'true'
         uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
@@ -133,6 +141,7 @@ jobs:
           config-file: ./.github/codeql/codeql-javascript.yml
 
       - name: Perform CodeQL Analysis
+        if: steps.decide.outputs.analyse == 'true'
         uses: github/codeql-action/analyze@v4
         with:
           category: /language:javascript-typescript
