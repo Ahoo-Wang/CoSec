@@ -44,5 +44,6 @@ flags:
   test:
     carryforward: true
   typescript:
+    carryforward: true
     paths:
       - typescript/
