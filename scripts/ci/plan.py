@@ -48,8 +48,9 @@ REDIS = {"cocache", "social", "spring-boot", "migrate", "e2e", "compat"}
 # apply no JaCoCo: their tests produce no coverage report.
 UNCOVERED = {"conformance", "architecture", "compat", "e2e", "client-host", "system-test", "system-behind", "system-auth", "system-enforcer", "control-server"}
 
-# Projects run in a job of their own instead of their group's, to even out the jobs' wall time.
-SPLIT = set()
+# Projects run in a job of their own instead of their group's, to even out the jobs' wall time and keep the
+# always-on `test` job free of Redis.
+SPLIT = {"e2e", "compat"}
 
 # What changes everything: how the build runs, or what CI runs. First match wins, and everything the plan cannot
 # attribute lands here too: the safe direction is the default. `test/conformance/` and `test/architecture/` are not
@@ -92,6 +93,16 @@ ROOT_DOCUMENT_READERS = ("document", "spring-boot")
 
 # The group `test` always runs (it holds conformance and architecture, whose rules read the whole tree).
 ALWAYS = ("conformance", "architecture")
+
+# External paths that the `docs` job (`wiki/package.json` `check:docs` + VitePress build) reads in addition to
+# `ROOT_DOCUMENTS` (`.vitepress/check-docs.mjs`, `scripts/check-legacy.mjs`, `scripts/check-contract.mjs`,
+# `scripts/check-problem-pages.mjs`).
+DOCS_PREFIXES = ("wiki/", "skills/", "k8s/", "schema/", "contract/")
+DOCS_FILES = ("core/document/src/main/kotlin/me/ahoo/cosec/document/format/ProblemTypes.kt",)
+
+# Peripheral jobs outside the Gradle test matrix that `plan.py` gates in ci.yml. `typescript-coverage` follows
+# `typescript` (runs iff `typescript` runs) and is reported in `peripheral` for the `ci` gate.
+PERIPHERAL_JOBS = ("actionlint", "docs", "k8s", "typescript", "typescript-host", "typescript-coverage")
 
 REPORT = "build/reports/jacoco/test/jacocoTestReport.xml"
 
@@ -152,14 +163,14 @@ def plan(root):
                 ),
             })
 
-    # A pull request skips the groups its change cannot reach, and a skipped group uploads nothing: Codecov takes its
-    # last report from the parent commit instead (`carryforward`), and no longer waits for a fixed number of uploads,
-    # which a skip would leave short for ever, so neither status would ever be sent. The notifications are sent by the
-    # job of ci.yml that runs after the uploads (`manual_trigger`).
+    # A pull request skips the groups (and TypeScript coverage) its change cannot reach, and a skipped job uploads
+    # nothing: Codecov takes its last report from the parent commit instead (`carryforward`), and no longer waits for a
+    # fixed number of uploads, which a skip would leave short for ever, so neither status would ever be sent. The
+    # notifications are sent by the job of ci.yml that runs after the uploads (`manual_trigger`).
     uploading = [job["name"] for job in jobs if job["coverage"]]
     carried = set(re.findall(r"^  ([a-z0-9-]+):\n    carryforward: true$", codecov, re.M))
-    if missing := sorted(set(uploading) - carried):
-        fail(f"codecov.yml must carry forward the report of every group that can be skipped: add `carryforward: true` "
+    if missing := sorted((set(uploading) | {"typescript"}) - carried):
+        fail(f"codecov.yml must carry forward the report of every job that can be skipped: add `carryforward: true` "
              f"under `flags:` for {missing}")
     if re.search(r"^\s*after_n_builds:", codecov, re.M):
         fail("codecov.yml must not wait for a number of uploads (`after_n_builds`): a pull request skips groups, which "
@@ -260,6 +271,53 @@ def select(plan_result, paths):
     return run, skipped, None
 
 
+def select_peripheral(plan_result, paths):
+    """(peripheral flags `{job: bool}`, skipped as `{job, reason}` pairs) for a change of [paths].
+
+    Every peripheral job runs on non-pull-request events, on unreadable diffs, and whenever `affected` falls back to
+    everything (build/CI changes or unattributed paths). Otherwise each job runs only when a path it reads changed (or,
+    for `typescript-host`, when the build graph reaches `client-host`)."""
+    if paths is None:
+        return {job: True for job in PERIPHERAL_JOBS}, []
+    hit, _ = affected(paths, plan_result)
+    if hit is None:
+        return {job: True for job in PERIPHERAL_JOBS}, []
+
+    run_ts = any(path.startswith(("typescript/", "contract/")) for path in paths)
+    checks = {
+        "actionlint": (
+            any(path.startswith(".github/") for path in paths),
+            "no workflow or action under `.github/` changed",
+        ),
+        "docs": (
+            any(
+                path.startswith(DOCS_PREFIXES) or path in DOCS_FILES or ROOT_DOCUMENTS.match(path)
+                for path in paths
+            ),
+            "none of wiki/, skills/, k8s/, schema/, contract/, ProblemTypes.kt or root documents changed",
+        ),
+        "k8s": (
+            any(path.startswith("k8s/") for path in paths),
+            "no Kubernetes manifest under `k8s/` changed",
+        ),
+        "typescript": (
+            run_ts,
+            "no file under `typescript/` or `contract/` changed",
+        ),
+        "typescript-host": (
+            run_ts or "client-host" in hit,
+            "no file under `typescript/` or `contract/` changed, and no project `client-host` depends on changed",
+        ),
+        "typescript-coverage": (
+            run_ts,
+            "the `typescript` job is skipped",
+        ),
+    }
+    flags = {job: should_run for job, (should_run, _) in checks.items()}
+    skipped = [{"job": job, "reason": reason} for job, (should_run, reason) in checks.items() if not should_run]
+    return flags, skipped
+
+
 def changed_paths(event, base, head):
     """The files the pull request changes against the commit it is merged on; None when this is not one, or when the
     diff cannot be read: every group then runs."""
@@ -293,11 +351,21 @@ def main():
     else:
         paths = changed_paths(args.event, args.base, args.head) if args.event else None
     run, skipped, why = select(result, paths)
-    result.update({"run": [job["name"] for job in run], "skipped": skipped, "why": why})
+    peripheral, peripheral_skipped = select_peripheral(result, paths)
+    result.update({
+        "run": [job["name"] for job in run],
+        "skipped": skipped,
+        "peripheral": peripheral,
+        "peripheral_skipped": peripheral_skipped,
+        "why": why,
+    })
     print(json.dumps(result, indent=2))
     summary = [f"Test jobs: {len(run)} of {len(result['jobs'])} run."]
     for item in skipped:
         print(f"::notice title=Test {item['job']} skipped::{item['reason']}", file=sys.stderr)
+        summary.append(f"- skipped `{item['job']}`: {item['reason']}")
+    for item in peripheral_skipped:
+        print(f"::notice title={item['job']} skipped::{item['reason']}", file=sys.stderr)
         summary.append(f"- skipped `{item['job']}`: {item['reason']}")
     if why:
         print(f"::notice::{why}", file=sys.stderr)
@@ -305,7 +373,11 @@ def main():
     if args.github_output:
         with args.github_output.open("a") as out:
             out.write("matrix=" + json.dumps({"include": run}) + "\n")
-            out.write("skipped=" + json.dumps(skipped) + "\n")
+            out.write("skipped=" + json.dumps(skipped + peripheral_skipped) + "\n")
+            out.write("peripheral=" + json.dumps(peripheral) + "\n")
+            for job in ("actionlint", "docs", "k8s", "typescript", "typescript-host"):
+                key = f"run_{job.replace('-', '_')}"
+                out.write(f"{key}={'true' if peripheral[job] else 'false'}\n")
     if summary_file := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary_file, "a") as out:
             out.write("### Test jobs\n\n" + "\n".join(summary) + "\n")

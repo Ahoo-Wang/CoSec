@@ -124,18 +124,24 @@ class TypeScriptWorkspaceTest {
     }
 
     @Test
-    fun `CI runs the workspace on every pull request, in the required gate, with its actions pinned by commit`() {
+    fun `CI runs the workspace through plan, in the required gate, with its actions pinned by commit`() {
         val ci = Projects.root.resolve(".github/workflows/ci.yml").readText()
         Regex("""(?m)^    needs: \[(.*)]$""").findAll(ci).map { it.groupValues[1] }.toList()
             .filter { "plan" in it && "docs" in it }.assert().isNotEmpty()
         val gate = Regex("""(?m)^    needs: \[(.*)]$""").findAll(ci).map { it.groupValues[1] }
             .single { "plan" in it && "docs" in it }
         // `typescript-host` runs the client against the host of test/client-host (`pnpm test:host`).
-        for (name in listOf("typescript", "typescript-host")) {
+        val expectedConditions = mapOf(
+            "typescript" to "needs.plan.outputs.run_typescript == 'true'",
+            "typescript-host" to "needs.plan.outputs.run_typescript_host == 'true'",
+        )
+        for ((name, condition) in expectedConditions) {
             gate.split(',').map { it.trim() }.assert().contains(name)
             val job = ci.substringAfter("\n  $name:\n").substringBefore("\n  # ")
-            Regex("(?m)^    if:").containsMatchIn(job).assert()
-                .describedAs("$name has no condition of its own: a skipped job fails the gate").isFalse()
+            job.contains("    needs: plan\n").assert()
+                .describedAs("$name depends on plan").isTrue()
+            val ifs = Regex("(?m)^    if: (.*)$").findAll(job).map { it.groupValues[1].trim() }.toList()
+            ifs.assert().describedAs("$name is gated only by scripts/ci/plan.py").containsExactly(condition)
             val uses = Regex("""uses: (\S+)""").findAll(job).map { it.groupValues[1] }.toList()
             uses.assert().isNotEmpty()
             uses.filterNot { Regex("""[\w./-]+@[0-9a-f]{40}""").matches(it) }

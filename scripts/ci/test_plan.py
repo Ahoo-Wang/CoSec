@@ -101,9 +101,9 @@ class GroupsFollowTheGraph(unittest.TestCase):
     def test_a_project_runs_its_own_group_and_that_of_every_project_that_depends_on_it(self):
         ran, skipped, _ = run("edge/webmvc/src/main/kotlin/me/ahoo/A.kt")
         # `platform`: the control server depends on spring-boot; `extensions`: cosec-control-http's tests use the test kit,
-        # which compiles against webmvc's bindings
-        self.assertEqual({"edge", "host", "test", "platform", "extensions"}, ran)
-        self.assertEqual({"api", "core", "backends", "migration"}, set(skipped))
+        # which compiles against webmvc's bindings; `test-e2e`: e2e depends on webmvc.
+        self.assertEqual({"edge", "host", "test", "test-e2e", "platform", "extensions"}, ran)
+        self.assertEqual({"api", "core", "backends", "migration", "test-compat"}, set(skipped))
 
     def test_a_test_source_counts_as_the_project(self):
         self.assertEqual(run("extensions/kafka/src/main/kotlin/A.kt")[0], run("extensions/kafka/src/test/kotlin/A.kt")[0])
@@ -112,7 +112,10 @@ class GroupsFollowTheGraph(unittest.TestCase):
     def test_the_closure_is_transitive(self):
         # runtime <- control <- cocache (compileOnlyApi) and runtime <- jwt, webflux, webmvc <- spring-boot
         ran, _, _ = run("core/runtime/src/main/kotlin/A.kt")
-        self.assertEqual({"core", "backends", "edge", "extensions", "host", "migration", "test", "platform"}, ran)
+        self.assertEqual(
+            {"core", "backends", "edge", "extensions", "host", "migration", "test", "test-compat", "test-e2e", "platform"},
+            ran,
+        )
 
     def test_what_everything_depends_on_runs_every_group(self):
         self.assertEqual(set(ALL), run("api/annotations/src/main/kotlin/A.kt")[0])
@@ -121,10 +124,18 @@ class GroupsFollowTheGraph(unittest.TestCase):
 
     def test_a_group_whose_projects_are_all_untouched_is_skipped_with_its_reason(self):
         ran, skipped, why = run("extensions/ip2region/src/main/kotlin/A.kt")
-        self.assertEqual({"extensions", "host", "test", "platform"}, ran)
+        self.assertEqual({"extensions", "host", "test", "test-e2e", "platform"}, ran)
         self.assertIsNone(why)
         for reason in skipped.values():
             self.assertIn("none of its projects (", reason)
+
+    def test_e2e_and_compat_are_split_so_the_always_on_test_job_needs_no_redis(self):
+        by_name = {job["name"]: job for job in RESULT["jobs"]}
+        self.assertFalse(by_name["test"]["redis"])
+        self.assertTrue(by_name["test-e2e"]["redis"])
+        self.assertTrue(by_name["test-compat"]["redis"])
+        self.assertEqual("", by_name["test-e2e"]["coverage"])
+        self.assertEqual("", by_name["test-compat"]["coverage"])
 
     def test_a_dependency_declared_in_a_test_configuration_counts(self):
         # spring-boot's tests use kafka through testImplementation: a change to kafka runs them
@@ -168,9 +179,9 @@ class FilesOutsideTheProjects(unittest.TestCase):
 
     def test_a_json_resource_of_any_project_runs_document_which_checks_every_one(self):
         ran, _, _ = run("edge/gateway/src/test/resources/x.json")
-        self.assertEqual({"core", "edge", "host", "test", "platform"}, ran)
+        self.assertEqual({"core", "edge", "host", "test", "test-e2e", "platform"}, ran)
         # a Kotlin file of the same project does not
-        self.assertEqual({"edge", "host", "test", "platform"}, run("edge/gateway/src/test/kotlin/A.kt")[0])
+        self.assertEqual({"edge", "host", "test", "test-e2e", "platform"}, run("edge/gateway/src/test/kotlin/A.kt")[0])
         # conformance's own data is skipped by RepositoryDocuments
         self.assertEqual({"test"}, run("test/conformance/src/test/resources/rules/ACT/ACT-1.json")[0])
 
@@ -260,22 +271,101 @@ class TheReadsTableHoldsToTheTestSources(unittest.TestCase):
             self.assertIn(scanned, source)
 
 
+class PeripheralJobs(unittest.TestCase):
+    ALL_TRUE = {job: True for job in plan.PERIPHERAL_JOBS}
+
+    def active(self, *paths):
+        flags, skipped = plan.select_peripheral(RESULT, list(paths))
+        return {job for job, enabled in flags.items() if enabled}, {item["job"]: item["reason"] for item in skipped}
+
+    def test_non_pr_build_ci_and_unknown_paths_run_every_peripheral_job(self):
+        flags, skipped = plan.select_peripheral(RESULT, None)
+        self.assertEqual(self.ALL_TRUE, flags)
+        self.assertEqual([], skipped)
+        for path in ("build.gradle.kts", "gradle.properties", "codecov.yml", ".github/workflows/ci.yml",
+                     "scripts/ci/plan.py", ".gitignore", "unknown/file.txt"):
+            flags, skipped = plan.select_peripheral(RESULT, [path])
+            self.assertEqual(self.ALL_TRUE, flags, path)
+            self.assertEqual([], skipped, path)
+
+    def test_leaf_kotlin_change_skips_every_peripheral_job(self):
+        ran, skipped = self.active("migration/migrate/src/main/kotlin/A.kt")
+        self.assertEqual(set(), ran)
+        self.assertEqual(set(plan.PERIPHERAL_JOBS), set(skipped))
+
+    def test_change_reaching_client_host_runs_typescript_host_only(self):
+        for path in ("core/runtime/src/main/kotlin/A.kt", "host/spring-boot/src/main/kotlin/A.kt",
+                     "test/client-host/src/test/kotlin/A.kt"):
+            ran, _ = self.active(path)
+            self.assertEqual({"typescript-host"}, ran, path)
+
+    def test_docs_triggers_cover_every_input_of_check_docs_and_vitepress(self):
+        for path in ("wiki/guide/introduction.md", "skills/cosec-policy-author/SKILL.md", "schema/8.0/policy.schema.json",
+                     "README.md", "llms.txt", "SECURITY.md"):
+            ran, _ = self.active(path)
+            self.assertEqual({"docs"}, ran, path)
+        self.assertIn("docs", self.active("core/document/src/main/kotlin/me/ahoo/cosec/document/format/ProblemTypes.kt")[0])
+        self.assertEqual({"docs", "k8s"}, self.active("k8s/base/application.yaml")[0])
+        self.assertEqual(
+            {"docs", "typescript", "typescript-host", "typescript-coverage"},
+            self.active("contract/token/claims.json")[0],
+        )
+
+    def test_typescript_change_runs_typescript_jobs_only(self):
+        ran, skipped = self.active("typescript/cosec-fetcher/src/a.ts")
+        self.assertEqual({"typescript", "typescript-host", "typescript-coverage"}, ran)
+        self.assertEqual({"actionlint", "docs", "k8s"}, set(skipped))
+
+
 class Workflow(unittest.TestCase):
     CI = (ROOT / ".github/workflows/ci.yml").read_text()
 
-    def test_the_plan_reads_the_change_and_the_gate_keeps_failing_on_anything_but_success(self):
+    def test_the_plan_reads_the_change_and_the_gate_only_allows_explicitly_skipped_peripheral_jobs(self):
         self.assertIn("fetch-depth: 2", self.CI)
         self.assertIn('plan.py --event "$GITHUB_EVENT_NAME"', self.CI)
         gate = self.CI[self.CI.index("  ci:\n"):]
         self.assertIn("needs: [ plan, test,", gate)
-        self.assertIn('select(.value.result != "success")', gate)
-        self.assertNotIn("skipped", gate.split("run: |")[1].split("echo")[0])
+        self.assertIn("PLANNED: ${{ needs.plan.outputs.peripheral }}", gate)
+        jq_filter = re.search(r"jq -r --argjson planned \"\$planned\" '(.*?)' <<< \"\$RESULTS\"", gate, re.S).group(1)
+
+        def eval_gate(results, planned):
+            out = subprocess.run(
+                ["jq", "-r", "--argjson", "planned", json.dumps(planned), jq_filter],
+                input=json.dumps(results), capture_output=True, text=True, check=True,
+            )
+            return [line for line in out.stdout.splitlines() if line]
+
+        base = {k: {"result": "success"} for k in ("plan", "test", "actionlint", "docs", "k8s", "typescript", "typescript-host", "typescript-coverage")}
+        all_true = {job: True for job in plan.PERIPHERAL_JOBS}
+        self.assertEqual([], eval_gate(base, all_true))
+
+        # Explicitly skipped peripheral jobs pass the gate.
+        skipped_docs = {**base, "docs": {"result": "skipped"}, "k8s": {"result": "skipped"}}
+        self.assertEqual([], eval_gate(skipped_docs, {**all_true, "docs": False, "k8s": False}))
+
+        # Unexpectedly skipped planned peripheral job fails.
+        self.assertEqual(["docs: skipped"], eval_gate({**base, "docs": {"result": "skipped"}}, all_true))
+
+        # Cancelled peripheral job fails even when planned=false.
+        self.assertEqual(
+            ["docs: cancelled"],
+            eval_gate({**base, "docs": {"result": "cancelled"}}, {**all_true, "docs": False}),
+        )
+
+        # Failed plan (empty planned map) fails on plan and every skipped downstream job.
+        failed_plan = {k: {"result": "skipped"} for k in base}
+        failed_plan["plan"] = {"result": "failure"}
+        self.assertEqual(len(base), len(eval_gate(failed_plan, {})))
+
+        # Skipped `test` always fails (it is never in `planned`).
+        self.assertEqual(["test: skipped"], eval_gate({**base, "test": {"result": "skipped"}}, all_true))
 
     def test_every_job_that_uploads_carries_its_report_forward(self):
         codecov = (ROOT / "codecov.yml").read_text()
         for job in RESULT["jobs"]:
             if job["coverage"]:
                 self.assertIn(f"  {job['name']}:\n    carryforward: true", codecov)
+        self.assertIn("  typescript:\n    carryforward: true", codecov)
         self.assertIsNone(re.search(r"^\s*after_n_builds:", codecov, re.M))
         self.assertIn("    manual_trigger: true\n", codecov)
 
@@ -297,10 +387,27 @@ class Output(unittest.TestCase):
                 capture_output=True, text=True, env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)})
             self.assertEqual(0, done.returncode, done.stderr)
             fields = dict(line.split("=", 1) for line in out.read_text().splitlines())
-            self.assertEqual({"extensions", "host", "test", "platform"}, {job["name"] for job in json.loads(fields["matrix"])["include"]})
-            self.assertEqual({"api", "core", "backends", "edge", "migration"}, {item["job"] for item in json.loads(fields["skipped"])})
+            self.assertEqual(
+                {"extensions", "host", "test", "test-e2e", "platform"},
+                {job["name"] for job in json.loads(fields["matrix"])["include"]},
+            )
+            self.assertEqual(
+                {"api", "core", "backends", "edge", "migration", "test-compat",
+                 "actionlint", "docs", "k8s", "typescript", "typescript-coverage"},
+                {item["job"] for item in json.loads(fields["skipped"])},
+            )
+            self.assertEqual(
+                {"actionlint": False, "docs": False, "k8s": False, "typescript": False,
+                 "typescript-host": True, "typescript-coverage": False},
+                json.loads(fields["peripheral"]),
+            )
+            self.assertEqual("false", fields["run_docs"])
+            self.assertEqual("false", fields["run_typescript"])
+            self.assertEqual("true", fields["run_typescript_host"])
             self.assertIn("skipped `api`", summary.read_text())
+            self.assertIn("skipped `docs`", summary.read_text())
             self.assertIn("::notice title=Test api skipped::", done.stderr)
+            self.assertIn("::notice title=docs skipped::", done.stderr)
 
 
 if __name__ == "__main__":
