@@ -16,6 +16,7 @@
 package me.ahoo.cosec.migrate
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.cocache.DEFAULT_KEY_PREFIX
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -34,6 +35,18 @@ internal class Options(
     fun required(name: String): String = values[readable(name)] ?: throw UsageException("Missing --$name.")
 
     fun flag(name: String): Boolean = readable(name) in flags
+
+    /**
+     * `--key-prefix`, defaulting to [DEFAULT_KEY_PREFIX]. Refuses a blank value (or one of `:` only) before any command
+     * touches Redis: `--key-prefix=` would otherwise look under `:api-key:*`, find nothing and report success.
+     */
+    fun keyPrefix(): String = value("key-prefix")?.also { prefix ->
+        if (prefix.isBlank() || prefix.trimEnd(':').isBlank()) {
+            throw UsageException(
+                "--key-prefix is blank: give the deployment's key prefix, or omit it for $DEFAULT_KEY_PREFIX."
+            )
+        }
+    } ?: DEFAULT_KEY_PREFIX
 
     /** These options, of which the command may read only [names]: its table in [OPTIONS]. */
     fun readableOnly(names: Set<String>): Options = Options(values, flags, names)
