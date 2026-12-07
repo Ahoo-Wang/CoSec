@@ -152,7 +152,7 @@ class SwitchLiveSessionTest {
         }
         assertThrows<SessionStoreUnavailableException> {
             login(
-                families = TokenFamilies(down)
+                families = TokenFamilies(down, clock = Clock.fixed(signedIn, ZoneOffset.UTC))
             ).authenticateAsToken(Select("beta", PermittedRequest.withToken(session)))
         }
         nothingIssued()
