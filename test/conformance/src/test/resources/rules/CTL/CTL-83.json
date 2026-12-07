@@ -6,6 +6,7 @@
   "guards": [
     "control:OpenLimitTest#open changes past their bytes are refused OPEN_LIMIT, saying it is the bytes - DR2-E-2",
     "control:OpenLimitTest#the author's own failed draft makes room for bytes too - DR2-E-2",
+    "control:OpenLimitTest#a failed draft that moved on to CHECKED before the abandon is not abandoned for room",
     "control:ChangeRecordBudgetTest#a record past its cap is not written - DR2-E-2",
     "control:ChangeRecordBudgetTest#a proposal whose record would pass the cap is refused, and nothing is stored - DR2-E-2",
     "control:ChangeRecordBudgetTest#the largest operations and escalations leave a document's worth for the findings - DR2-E-2",
