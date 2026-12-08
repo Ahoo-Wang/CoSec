@@ -14,7 +14,10 @@
 import type { RouteGuardProps } from './RouteGuard.js';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
-import type { JwtTokenManager } from '@ahoo-wang/cosec-fetcher';
+import type {
+  JwtCompositeToken,
+  JwtTokenManager,
+} from '@ahoo-wang/cosec-fetcher';
 import { useSecurityContext } from './SecurityContext.js';
 
 export interface RefreshableRouteGuardProps extends Omit<
@@ -23,6 +26,15 @@ export interface RefreshableRouteGuardProps extends Omit<
 > {
   refreshing?: ReactNode;
   tokenManager: JwtTokenManager;
+}
+
+function tokenFingerprint(token: JwtCompositeToken | null): string | null {
+  if (!token) return null;
+  return JSON.stringify([
+    token.sessionId,
+    token.token.accessToken,
+    token.token.refreshToken,
+  ]);
 }
 
 export function RefreshableRouteGuard({
@@ -34,18 +46,23 @@ export function RefreshableRouteGuard({
   const { authenticated } = useSecurityContext();
   const refreshable =
     tokenManager.isRefreshNeeded && tokenManager.isRefreshable;
-  // The token being refreshed: a session that replaces it gets a refresh of
-  // its own, even when both need one.
-  const refreshToken = refreshable ? tokenManager.currentToken : null;
+  // The token being refreshed, keyed by value fingerprint rather than object
+  // identity: TokenStorage.reload() parses a fresh instance for legacy records
+  // without a persisted sessionId, and a session that replaces it still gets a
+  // refresh of its own.
+  const refreshTokenKey = refreshable
+    ? tokenFingerprint(tokenManager.currentToken)
+    : null;
   // A failed refresh that leaves the token in storage (a network failure or
   // a 5xx keeps the session: RefreshUnavailableError) changes nothing the
   // guard re-renders on, so without this it would show `refreshing` forever.
   // It is recorded for its token only: a later session is not failed by it.
-  const [failedToken, setFailedToken] = useState<object | null>(null);
-  const refreshFailed = refreshToken !== null && failedToken === refreshToken;
+  const [failedTokenKey, setFailedTokenKey] = useState<string | null>(null);
+  const refreshFailed =
+    refreshTokenKey !== null && failedTokenKey === refreshTokenKey;
 
   useEffect(() => {
-    if (!refreshToken) {
+    if (!refreshTokenKey) {
       return;
     }
     let current = true;
@@ -55,18 +72,18 @@ export function RefreshableRouteGuard({
       // The name and message only: an error can hold the request that
       // carried a token, and a console is often captured by a reporter.
       console.error(describe(error));
-      setFailedToken(refreshToken);
+      setFailedTokenKey(refreshTokenKey);
     });
     return () => {
       current = false;
     };
-  }, [refreshToken, tokenManager]);
+  }, [refreshTokenKey, tokenManager]);
 
   if (authenticated) {
     return <>{children}</>;
   }
 
-  if (!refreshToken || refreshFailed) {
+  if (!refreshTokenKey || refreshFailed) {
     return <>{fallback}</>;
   }
   const refreshingNode = refreshing ?? <p>Refreshing...</p>;
