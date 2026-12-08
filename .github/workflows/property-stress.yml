@@ -49,7 +49,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
 
@@ -114,13 +114,13 @@ jobs:
       GRADLE_OPTS: '-Xmx3g -Dorg.gradle.workers.max=2'
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
 
       # The tested ref may predate the shared setup action: take it from this workflow's own commit.
       - name: Checkout the setup action
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: .ci-actions
           sparse-checkout: |
@@ -161,7 +161,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: property-stress-${{ matrix.name }}-${{ github.run_id }}
           path: |
@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload heap and thread dumps
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: property-stress-dumps-${{ matrix.name }}-${{ github.run_id }}
           path: stress-dumps
