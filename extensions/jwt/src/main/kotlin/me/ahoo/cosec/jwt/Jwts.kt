@@ -207,17 +207,32 @@ internal object Jwts {
     /**
      * [map] with every nested object and array read-only too: the principal wraps only the outer map, and its attributes
      * are what every further check of the request decides on. A map whose values hold no object or array, the usual
-     * claim, is wrapped without a copy.
+     * claim, is wrapped without a copy. Any `null` value (top-level or nested) makes the token invalid (401) so Kotlin's
+     * non-null `Map<String, Any>` contract never leaks a `null`.
      */
-    private fun <V> readOnly(map: Map<String, V>): Map<String, V> {
-        if (map.values.none { it is Map<*, *> || it is List<*> }) {
-            return Collections.unmodifiableMap(map)
+    private fun readOnly(map: Map<String, Any?>): Map<String, Any> {
+        var hasNested = false
+        for (value in map.values) {
+            if (value == null) {
+                throw TokenVerificationException(
+                    "The token's [${MembershipClaims.ATTRIBUTES_KEY}] claim holds a null value."
+                )
+            }
+            if (value is Map<*, *> || value is List<*>) {
+                hasNested = true
+            }
         }
-        @Suppress("UNCHECKED_CAST")
-        return Collections.unmodifiableMap(map.mapValues { (_, value) -> readOnlyValue(value) as V })
+        if (!hasNested) {
+            @Suppress("UNCHECKED_CAST")
+            return Collections.unmodifiableMap(map as Map<String, Any>)
+        }
+        return Collections.unmodifiableMap(map.mapValues { (_, value) -> readOnlyValue(value) })
     }
 
-    private fun readOnlyValue(value: Any?): Any? = when (value) {
+    private fun readOnlyValue(value: Any?): Any = when (value) {
+        null -> throw TokenVerificationException(
+            "The token's [${MembershipClaims.ATTRIBUTES_KEY}] claim holds a null value."
+        )
         is Map<*, *> -> {
             @Suppress("UNCHECKED_CAST")
             readOnly(value as Map<String, Any?>)

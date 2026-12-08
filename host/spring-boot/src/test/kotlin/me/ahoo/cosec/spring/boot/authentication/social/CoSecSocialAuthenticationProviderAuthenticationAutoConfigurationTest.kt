@@ -15,6 +15,8 @@
 
 package me.ahoo.cosec.spring.boot.authentication.social
 
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.login.AuthenticationProvider
@@ -22,6 +24,7 @@ import me.ahoo.cosec.social.SocialAuthentication
 import me.ahoo.cosec.social.SocialCredentials
 import me.ahoo.cosec.social.SocialProviderManager
 import me.ahoo.cosec.social.SocialUserPrincipalConverter
+import me.ahoo.cosec.social.justauth.RedisAuthStateCache
 import me.ahoo.cosec.spi.id.IdGenerator
 import me.ahoo.cosec.spi.social.InMemorySocialStateStore
 import me.ahoo.cosec.spi.social.SocialStateStore
@@ -36,7 +39,10 @@ import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfigurat
 import org.springframework.boot.data.redis.autoconfigure.DataRedisReactiveAutoConfiguration
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.data.redis.core.ValueOperations
 import org.springframework.web.util.UriComponentsBuilder
+import java.time.Duration
 
 internal class CoSecSocialAuthenticationProviderAuthenticationAutoConfigurationTest {
     private val contextRunner = ApplicationContextRunner()
@@ -232,5 +238,46 @@ internal class CoSecSocialAuthenticationProviderAuthenticationAutoConfigurationT
             }
         redirectUriCheckOff("github").assert()
             .contains("registration.github.ignore-check-redirect-uri is true", "redirect-uri")
+    }
+
+    @Test
+    fun `each registered provider gets its own RedisAuthStateCache namespace`() {
+        val writtenKeys = mutableListOf<String>()
+        val ops = mockk<ValueOperations<String, String>>()
+        every { ops.set(any(), any(), any<Duration>()) } answers {
+            writtenKeys += firstArg<String>()
+        }
+        val redis = mockk<StringRedisTemplate>()
+        every { redis.opsForValue() } returns ops
+
+        contextRunner
+            .withPropertyValues(
+                "${SocialAuthenticationProperties.PREFIX}.registration.google.type=google",
+                "${SocialAuthenticationProperties.PREFIX}.registration.google.client-id=client-id",
+                "${SocialAuthenticationProperties.PREFIX}.registration.google.client-secret=client-secret",
+                "${SocialAuthenticationProperties.PREFIX}.registration.google.redirect-uri=https://example.com/callback/google",
+                "${SocialAuthenticationProperties.PREFIX}.registration.github.type=github",
+                "${SocialAuthenticationProperties.PREFIX}.registration.github.client-id=client-id",
+                "${SocialAuthenticationProperties.PREFIX}.registration.github.client-secret=client-secret",
+                "${SocialAuthenticationProperties.PREFIX}.registration.github.redirect-uri=https://example.com/callback/github",
+            )
+            .withBean(AuthStateCache::class.java, { RedisAuthStateCache(redis, "cosec:oauth:state:") })
+            .withBean(SocialStateStore::class.java, { InMemorySocialStateStore() })
+            .withUserConfiguration(
+                CoSecAuthenticationAutoConfiguration::class.java,
+                CoSecSocialAuthenticationAutoConfiguration::class.java,
+            )
+            .run { context: AssertableApplicationContext ->
+                assertThat(context).hasNotFailed()
+                val providers = context.getBean(SocialProviderManager::class.java)
+                val googleUrl = runBlocking { providers.getRequired("google").authorize() }.url
+                val githubUrl = runBlocking { providers.getRequired("github").authorize() }.url
+                val googleState = UriComponentsBuilder.fromUriString(googleUrl).build().queryParams.getFirst("state")!!
+                val githubState = UriComponentsBuilder.fromUriString(githubUrl).build().queryParams.getFirst("state")!!
+                writtenKeys.assert().containsExactly(
+                    "cosec:oauth:state:6:google:$googleState",
+                    "cosec:oauth:state:6:github:$githubState",
+                )
+            }
     }
 }
