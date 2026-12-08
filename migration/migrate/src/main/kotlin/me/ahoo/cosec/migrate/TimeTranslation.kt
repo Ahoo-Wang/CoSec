@@ -42,7 +42,15 @@ internal object TimeTranslation {
         }
         fun text(key: String): String? = config.get(key)?.takeIf { it.isString }?.asString()
         val days = config.get("daysOfWeek")?.let { node ->
+            if (!node.isArray) {
+                reject(RejectionKind.UNDECODABLE, location, "daysOfWeek must be a JSON array of day names")
+                return null
+            }
             node.values().map { day ->
+                if (!day.isString) {
+                    reject(RejectionKind.UNDECODABLE, location, "daysOfWeek must contain day names as strings")
+                    return null
+                }
                 val upper = day.asString().trim().uppercase()
                 DayOfWeek.entries.firstOrNull { it.name == upper || it.name.take(3) == upper }?.name?.take(3) ?: run {
                     reject(RejectionKind.UNDECODABLE, location, "[${day.asString()}] is not a day of the week")

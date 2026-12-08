@@ -22,6 +22,7 @@ import org.springframework.context.ApplicationContext
 import org.springframework.context.SmartLifecycle
 import org.springframework.core.env.ConfigurableEnvironment
 import org.springframework.core.env.MapPropertySource
+import org.springframework.http.HttpStatus
 import org.springframework.http.server.reactive.HttpHandler
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,6 +44,9 @@ internal class ControlServiceListener(
     private val context: ApplicationContext,
     private val port: Int,
     private val grace: Duration,
+    private val webServer: (
+        HttpHandler
+    ) -> WebServer = { ControlServiceServer.factory(context, port).getWebServer(it) },
 ) : SmartLifecycle {
     private val inFlight = AtomicInteger()
 
@@ -57,11 +61,26 @@ internal class ControlServiceListener(
     override fun start() {
         val handler = context.getBean(HttpHandler::class.java)
         val counted = HttpHandler { request, response ->
+            if (boundPort == 0) {
+                response.statusCode = HttpStatus.SERVICE_UNAVAILABLE
+                return@HttpHandler response.setComplete()
+            }
             inFlight.incrementAndGet()
             handler.handle(request, response).doFinally { inFlight.decrementAndGet() }
         }
-        val bound = ControlServiceServer.factory(context, port).getWebServer(counted)
-        bound.start()
+        val bound = webServer(counted)
+        if (port > 0) {
+            boundPort = port
+        }
+        var started = false
+        try {
+            bound.start()
+            started = true
+        } finally {
+            if (!started) {
+                boundPort = 0
+            }
+        }
         server = bound
         boundPort = bound.port
         // As the server and management ports are announced (`local.server.port`), for the tests and tools that bind to 0.

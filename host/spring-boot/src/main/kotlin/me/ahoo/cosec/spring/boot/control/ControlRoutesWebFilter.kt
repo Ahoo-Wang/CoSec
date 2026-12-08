@@ -29,8 +29,9 @@ internal class ControlRoutesWebFilter(
     private val basePath: String
 ) : WebFilter, Ordered {
     override fun filter(exchange: ServerWebExchange, chain: WebFilterChain): Mono<Void> {
-        val path = exchange.request.path.pathWithinApplication().value()
-        return if (path == basePath || path.startsWith("$basePath/")) {
+        val path = CoSecControlRoutesAutoConfiguration.normalizedControlPath(exchange)
+            ?: CoSecControlRoutesAutoConfiguration.decodedPath(exchange)
+        return if (CoSecControlRoutesAutoConfiguration.matchesBasePath(path, basePath)) {
             delegate.filter(
                 exchange,
                 chain

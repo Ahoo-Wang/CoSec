@@ -138,4 +138,26 @@ class CoSecServiceGeneratorEndpointTest {
                     .message.assert().contains("springdoc serves no single OpenAPI document")
             }
     }
+
+    @Test
+    fun `the endpoint is omitted when cosec is disabled`() {
+        runner.withUserConfiguration(Orders::class.java).withBean(OpenAPI::class.java, titled)
+            .withPropertyValues("cosec.enabled=false")
+            .run { context ->
+                context.startupFailure.assert().isNull()
+                context.getBeansOfType(CoSecServiceGeneratorEndpoint::class.java).assert().isEmpty()
+            }
+    }
+
+    @Test
+    fun `a servlet context path without a leading slash is stripped from generated routes`() {
+        val served = { titled().addServersItem(Server().url("http://localhost:8080/app/api")) }
+        runner.withUserConfiguration(Orders::class.java).withBean(OpenAPI::class.java, served)
+            .withPropertyValues("server.servlet.context-path=app")
+            .run { context ->
+                val routes = context.getBean(CoSecServiceGeneratorEndpoint::class.java)
+                    .generate(CoSecServiceGeneratorEndpoint.ROUTES)!!
+                routes.get("routes").single().get("path").asString().assert().isEqualTo("/api/orders/{id}")
+            }
+    }
 }

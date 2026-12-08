@@ -62,10 +62,10 @@ abstract class ReactivePipelineBridge(
     fun filterInternal(
         exchange: ServerWebExchange,
         chain: (ServerWebExchange, Outcome) -> Mono<Void>,
-    ): Mono<Void> {
+    ): Mono<Void> = Mono.defer {
         // Captured on the subscribing thread, where the host's trace and MDC are current (§7.5).
         val context = Dispatchers.Unconfined + RESUME + BridgeContextContributor.capture(contributors)
-        return mono(context) { pipeline.evaluate(read(exchange)) }
+        mono(context) { pipeline.evaluate(read(exchange)) }
             .flatMap { outcome -> write(exchange, outcome, chain) }
     }
 
@@ -98,7 +98,19 @@ abstract class ReactivePipelineBridge(
         // goes on, so whoever sees the chain complete sees the request ended: `doOnTerminate` runs before passing on
         // `onComplete` and `onError`, `doOnCancel` before cancelling upstream; `doFinally` runs after passing them on.
         val end = Runnable { security.end() }
-        return chain(authorized, outcome).writeSecurityContext(securityContext).doOnTerminate(end).doOnCancel(end)
+        var attached = false
+        try {
+            val downstream = chain(authorized, outcome)
+                .writeSecurityContext(securityContext)
+                .doOnTerminate(end)
+                .doOnCancel(end)
+            attached = true
+            return downstream
+        } finally {
+            if (!attached) {
+                security.end()
+            }
+        }
     }
 
     private companion object {

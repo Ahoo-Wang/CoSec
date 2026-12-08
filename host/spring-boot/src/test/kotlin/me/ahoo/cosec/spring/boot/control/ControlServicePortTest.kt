@@ -208,6 +208,147 @@ class ControlServicePortTest {
         }
     }
 
+    @Test
+    fun `control service listener publishes fixed port before start, resets on failure, and fails closed 503 while unbound`() {
+        val delegateCalls = java.util.concurrent.atomic.AtomicInteger()
+        val delegate = org.springframework.http.server.reactive.HttpHandler { _, response ->
+            delegateCalls.incrementAndGet()
+            response.statusCode = org.springframework.http.HttpStatus.OK
+            response.setComplete()
+        }
+        val context = org.springframework.context.support.GenericApplicationContext().apply {
+            beanFactory.registerSingleton("httpHandler", delegate)
+            refresh()
+        }
+
+        // Fixed port (> 0): boundPort is published before WebServer.start() begins.
+        var portSeenDuringStart = -1
+        var capturedHandler: org.springframework.http.server.reactive.HttpHandler? = null
+        lateinit var fixedListener: ControlServiceListener
+        fixedListener = ControlServiceListener(context, 8082, java.time.Duration.ofSeconds(1)) { handler ->
+            capturedHandler = handler
+            object : org.springframework.boot.web.server.WebServer {
+                override fun start() {
+                    portSeenDuringStart = fixedListener.boundPort
+                }
+
+                override fun stop() = Unit
+
+                override fun getPort(): Int = 8082
+            }
+        }
+        fixedListener.start()
+        portSeenDuringStart.assert().isEqualTo(8082)
+        fixedListener.boundPort.assert().isEqualTo(8082)
+        fixedListener.stop()
+
+        // Fixed port failure: boundPort resets to 0 if WebServer.start() throws.
+        val failingListener = ControlServiceListener(context, 8082, java.time.Duration.ofSeconds(1)) {
+            object : org.springframework.boot.web.server.WebServer {
+                override fun start() {
+                    throw IllegalStateException("port in use")
+                }
+
+                override fun stop() = Unit
+
+                override fun getPort(): Int = 8082
+            }
+        }
+        assertThrownBy<IllegalStateException> { failingListener.start() }.hasMessageContaining("port in use")
+        failingListener.boundPort.assert().isEqualTo(0)
+
+        // Ephemeral port (0): requests arriving while boundPort == 0 fail closed with 503.
+        var statusWhileUnbound: org.springframework.http.HttpStatusCode? = null
+        lateinit var ephemeralListener: ControlServiceListener
+        ephemeralListener = ControlServiceListener(context, 0, java.time.Duration.ofSeconds(1)) { handler ->
+            capturedHandler = handler
+            object : org.springframework.boot.web.server.WebServer {
+                override fun start() {
+                    val req = org.springframework.mock.http.server.reactive.MockServerHttpRequest.get("/anything").build()
+                    val res = org.springframework.mock.http.server.reactive.MockServerHttpResponse()
+                    handler.handle(req, res).block()
+                    statusWhileUnbound = res.statusCode
+                }
+
+                override fun stop() = Unit
+
+                override fun getPort(): Int = 18082
+            }
+        }
+        ephemeralListener.start()
+        statusWhileUnbound.assert().isEqualTo(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+        delegateCalls.get().assert().isEqualTo(0)
+        ephemeralListener.boundPort.assert().isEqualTo(18082)
+        val afterStartRes = org.springframework.mock.http.server.reactive.MockServerHttpResponse()
+        capturedHandler!!.handle(
+            org.springframework.mock.http.server.reactive.MockServerHttpRequest.get(
+                "/cosec/control/v1/documents"
+            ).build(),
+            afterStartRes,
+        ).block()
+        afterStartRes.statusCode.assert().isEqualTo(org.springframework.http.HttpStatus.OK)
+        delegateCalls.get().assert().isEqualTo(1)
+        ephemeralListener.stop()
+        context.close()
+    }
+
+    @Test
+    fun `service port filter normalizes paths, rejects traversals, and handles root base path`() {
+        val context = org.springframework.context.support.GenericApplicationContext().apply {
+            beanFactory.registerSingleton(
+                "httpHandler",
+                org.springframework.http.server.reactive.HttpHandler { _, res -> res.setComplete() },
+            )
+            refresh()
+        }
+        val listener = ControlServiceListener(context, 8082, java.time.Duration.ofSeconds(1)) {
+            object : org.springframework.boot.web.server.WebServer {
+                override fun start() = Unit
+                override fun stop() = Unit
+                override fun getPort(): Int = 8082
+            }
+        }
+        listener.start()
+        try {
+            fun runFilter(
+                filter: ServicePortFilter,
+                path: String
+            ): Pair<Boolean, org.springframework.http.HttpStatusCode?> {
+                val exchange = org.springframework.mock.web.server.MockServerWebExchange.from(
+                    org.springframework.mock.http.server.reactive.MockServerHttpRequest.method(
+                        org.springframework.http.HttpMethod.GET,
+                        java.net.URI.create(path),
+                    )
+                        .localAddress(java.net.InetSocketAddress(8082))
+                        .build()
+                )
+                var passed = false
+                filter.filter(exchange) {
+                    passed = true
+                    reactor.core.publisher.Mono.empty()
+                }.block()
+                return passed to exchange.response.statusCode
+            }
+
+            val filter = ServicePortFilter(listener, "/cosec/control")
+            // Matrix params and percent-encoded segments normalize to the control base path.
+            runFilter(filter, "/cosec;x=1/control/v1/documents").assert().isEqualTo(true to null)
+            runFilter(filter, "/%63osec/control/v1/documents").assert().isEqualTo(true to null)
+            // Dot-segment traversal is rejected with 404 before any intermediate filter runs.
+            runFilter(filter, "/cosec/control/../other").assert()
+                .isEqualTo(false to org.springframework.http.HttpStatus.NOT_FOUND)
+
+            // Root base-path=/ accepts valid normalized paths and still rejects traversals.
+            val rootFilter = ServicePortFilter(listener, "/")
+            runFilter(rootFilter, "/v1/documents").assert().isEqualTo(true to null)
+            runFilter(rootFilter, "/v1/../other").assert()
+                .isEqualTo(false to org.springframework.http.HttpStatus.NOT_FOUND)
+        } finally {
+            listener.stop()
+            context.close()
+        }
+    }
+
     /**
      * The peer is the connection's: a Reactor Netty server that reads `X-Forwarded-For` and `Forwarded`
      * (`server.request.header.forwarded.strategy=web-server` configures that on the application's) shows the caller's claim as the

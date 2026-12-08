@@ -23,7 +23,7 @@ ARG APP_NAME
 
 LABEL maintainer="ahoowang@qq.com"
 
-RUN groupadd -r appgroup && useradd -r -g appgroup appuser
+RUN groupadd -r -g 999 appgroup && useradd -r -u 999 -g appgroup appuser
 
 # Root's, and read-only to the process (DR1-G-8): the jars, the start script and the AOT cache are not its to rewrite,
 # so a process that is made to write files cannot replace the code the next start runs. Only logs/ and data/ are its own,
@@ -38,7 +38,7 @@ WORKDIR ${WORK_HOME}
 RUN aot-train.sh ${WORK_HOME} ${WORK_HOME}/aot/${APP_NAME}.aot \
     && chown appuser:appgroup logs data
 
-USER appuser
+USER 999:999
 
 # JDK_JAVA_OPTIONS (read by the java launcher) rather than JAVA_OPTS, so a deployment that sets JAVA_OPTS keeps
 # the cache. A missing or mismatched cache only loses the speedup: the default AOTMode=auto falls back.
