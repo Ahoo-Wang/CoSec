@@ -54,7 +54,7 @@ class IdentityHeaderTest {
     private class Password(val user: String) : LoginCredentials
 
     private val ids = AtomicLong()
-    private val algorithm = JwtSigning.hmac256("identity-header-test-secret")
+    private val algorithm = JwtSigning.hmac256("identity-header-test-secret-0123456789")
     private val converter = JwtTokenConverter(IdGenerator { "t-${ids.incrementAndGet()}" }, algorithm)
     private val verifier = JwtTokenVerifier(algorithm)
     private val families = TokenFamilies(InMemoryTokenFamilyStore())

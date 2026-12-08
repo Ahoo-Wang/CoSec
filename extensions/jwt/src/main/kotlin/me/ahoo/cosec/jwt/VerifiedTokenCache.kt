@@ -21,6 +21,8 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * The tokens CoSec's own verifier verified, kept so a token seen again is not verified again (R2B-22, `IDN-32`): memory
@@ -36,10 +38,10 @@ import java.util.concurrent.atomic.AtomicLong
  *   byte, its signature included, is another key.
  * - **Value:** the immutable [VerifiedToken]; only a successful verification is kept.
  * - **Bound:** at most [maxBytes], each entry weighed by its token's length times [BYTES_PER_TOKEN_CHAR], what an entry
- *   measurably retains for each character of its token; one over it evicts entries, whichever the map yields first. The
- *   weight is reckoned in [put], on a miss, never in [get]: a hit costs what it cost. An evicted or absent token costs
- *   one verification, never a different answer. The starter's [maxBytes] is the token cache's share of the heap
- *   (`HeapBudget`, `STA-12`).
+ *   measurably retains for each character of its token; once full, expired head entries are dropped first and then the
+ *   oldest remaining entries are evicted (FIFO) under a write lock while reads stay lock-free. The weight is reckoned
+ *   in [put], on a miss, never in [get]: a hit costs what it cost. An evicted or absent token costs one verification,
+ *   never a different answer. The starter's [maxBytes] is the token cache's share of the heap (`HeapBudget`, `STA-12`).
  * - **Never on refresh, switch or logout:** only the pipeline's authenticator gets a verifier with a cache
  *   ([JwtTokenVerifier.cached]); and the revocation and reserved-attribute checks run after it on every request, hit
  *   or miss (`TokenAuthenticator`).
@@ -65,6 +67,8 @@ class VerifiedTokenCache(val maxBytes: Long) {
     }
 
     private val entries = ConcurrentHashMap<Key, Entry>()
+    private val writeLock = ReentrantLock()
+    private val order = ArrayDeque<Key>()
 
     private val hitCount = AtomicLong()
     private val missCount = AtomicLong()
@@ -108,16 +112,89 @@ class VerifiedTokenCache(val maxBytes: Long) {
     }
 
     /** Keeps [entry], whose weight [weigh] reckoned on this miss, and evicts others while the cache is over [maxBytes]. */
-    internal fun put(key: Key, entry: Entry) {
-        val previous = entries.put(key, entry)
-        heldBytes.addAndGet(entry.weight - (previous?.weight ?: 0))
-        val victims = entries.entries.iterator()
-        while (heldBytes.get() > maxBytes && victims.hasNext()) {
-            val victim = victims.next()
-            if (victim.key != key && entries.remove(victim.key, victim.value)) {
-                heldBytes.addAndGet(-victim.value.weight)
-                evictionCount.incrementAndGet()
+    internal fun put(key: Key, entry: Entry, now: Long = Long.MIN_VALUE) {
+        if (entry.weight > maxBytes) {
+            return
+        }
+        writeLock.withLock {
+            val existing = entries[key]
+            if (existing != null && entries.replace(key, existing, entry)) {
+                val delta = entry.weight - existing.weight
+                if (delta != 0L) {
+                    heldBytes.addAndGet(delta)
+                }
+                if (heldBytes.get() > maxBytes) {
+                    purgeExpiredHead(now)
+                    evictToBudget(maxBytes, now, keep = key)
+                }
+                return
             }
+            purgeExpiredHead(now)
+            if (order.size >= MIN_COMPACTION_SIZE && order.size / COMPACTION_FACTOR >= entries.size.coerceAtLeast(1)) {
+                order.removeAll { !entries.containsKey(it) }
+            }
+            evictToBudget(maxBytes - entry.weight, now)
+            val previous = entries.put(key, entry)
+            heldBytes.addAndGet(entry.weight - (previous?.weight ?: 0L))
+            if (previous == null) {
+                order.addLast(key)
+            }
+        }
+    }
+
+    private fun purgeExpiredHead(now: Long) {
+        while (order.isNotEmpty()) {
+            val oldest = order.first()
+            val existing = entries[oldest]
+            when {
+                existing == null -> order.removeFirst()
+                now >= existing.expires -> {
+                    order.removeFirst()
+                    if (entries.remove(oldest, existing)) {
+                        heldBytes.addAndGet(-existing.weight)
+                    }
+                }
+                else -> return
+            }
+        }
+    }
+
+    private fun evictToBudget(targetBytes: Long, now: Long, keep: Key? = null) {
+        evictFromOrder(targetBytes, now, keep)
+        if (heldBytes.get() > targetBytes) {
+            evictRemaining(targetBytes, now, keep)
+        }
+    }
+
+    private fun evictFromOrder(targetBytes: Long, now: Long, keep: Key?) {
+        var skippedKeep = false
+        while (heldBytes.get() > targetBytes && order.isNotEmpty()) {
+            val candidate = order.removeFirst()
+            if (candidate == keep) {
+                skippedKeep = true
+                continue
+            }
+            entries.remove(candidate)?.let { recordRemoved(it, now) }
+        }
+        if (skippedKeep && keep != null) {
+            order.addLast(keep)
+        }
+    }
+
+    private fun evictRemaining(targetBytes: Long, now: Long, keep: Key?) {
+        val victims = entries.entries.iterator()
+        while (heldBytes.get() > targetBytes && victims.hasNext()) {
+            val victim = victims.next()
+            if (victim.key != keep && entries.remove(victim.key, victim.value)) {
+                recordRemoved(victim.value, now)
+            }
+        }
+    }
+
+    private fun recordRemoved(removed: Entry, now: Long) {
+        heldBytes.addAndGet(-removed.weight)
+        if (now < removed.expires) {
+            evictionCount.incrementAndGet()
         }
     }
 
@@ -136,5 +213,8 @@ class VerifiedTokenCache(val maxBytes: Long) {
         private val SHA_256: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { digest() }
 
         private fun digest(): MessageDigest = MessageDigest.getInstance("SHA-256")
+
+        private const val COMPACTION_FACTOR = 2
+        private const val MIN_COMPACTION_SIZE = 64
     }
 }
