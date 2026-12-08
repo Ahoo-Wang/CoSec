@@ -128,18 +128,19 @@ Continue with the [Quick Start](https://cosec.ahoo.me/guide/quick-start) to issu
 `cosec-spring-boot` brings the request pipeline, login, JWT support and auto-configuration; each integration
 (WebFlux, MVC, Gateway, Redis, control plane, OAuth, OpenTelemetry, Micrometer, OpenAPI, ip2region, Kafka) is a module
 you add next to it, and the starter wires what it finds on the classpath. `cosec-migrate` converts 7.x data and publishes documents. A browser or Node client is the npm packages `@ahoo-wang/cosec-fetcher` and `@ahoo-wang/cosec-react`, released with CoSec ([Building a client](https://cosec.ahoo.me/integration/clients)). See
-[Modules](https://cosec.ahoo.me/guide/introduction#modules) for the full list. A ready-to-run gateway is
-published as the container image `ahoowang/cosec-gateway`.
+[Modules](https://cosec.ahoo.me/guide/introduction#modules) for the full list. Ready-to-run container images are
+published as `ahoowang/cosec-gateway` (gateway) and `ahoowang/cosec-control` (control plane).
 
 ## Documentation
 
 - **Getting started**: [Introduction](https://cosec.ahoo.me/guide/introduction) · [Quick Start](https://cosec.ahoo.me/guide/quick-start) ·
   [Concepts](https://cosec.ahoo.me/guide/concepts) · [Security Model](https://cosec.ahoo.me/guide/security-model)
-- **Integration**: [Web Integration](https://cosec.ahoo.me/integration/web) · [Authentication](https://cosec.ahoo.me/integration/authentication) ·
-  [Checks in Code](https://cosec.ahoo.me/integration/checks)
+- **Integration**: [Web Integration](https://cosec.ahoo.me/integration/web) · [Building a client](https://cosec.ahoo.me/integration/clients) ·
+  [Authentication](https://cosec.ahoo.me/integration/authentication) · [Checks in Code](https://cosec.ahoo.me/integration/checks)
 - **Policies**: [Policy Language](https://cosec.ahoo.me/policies/language) · [Role Permissions](https://cosec.ahoo.me/policies/role-permissions) ·
   [Rate Limiting](https://cosec.ahoo.me/policies/rate-limiting) · [Testing Policies](https://cosec.ahoo.me/policies/testing)
-- **Operations**: [Configuration](https://cosec.ahoo.me/operations/configuration) · [Storage and Caching](https://cosec.ahoo.me/operations/storage) ·
+- **Operations**: [Choosing a Deployment](https://cosec.ahoo.me/operations/topologies) · [Deployment](https://cosec.ahoo.me/operations/deployment) ·
+  [Configuration](https://cosec.ahoo.me/operations/configuration) · [Storage and Caching](https://cosec.ahoo.me/operations/storage) ·
   [Upgrading](https://cosec.ahoo.me/operations/upgrading) · [Observability](https://cosec.ahoo.me/operations/observability) ·
   [Troubleshooting](https://cosec.ahoo.me/operations/troubleshooting)
 - **Architecture**: [Overview](https://cosec.ahoo.me/architecture/overview) · [Extending CoSec](https://cosec.ahoo.me/architecture/extending)

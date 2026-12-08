@@ -87,11 +87,6 @@ exceptions:
       - RegexTimeoutException
   TooGenericExceptionCaught:
     active: true
-    excludes:
-      - "**/DefaultPolicyEvaluator.kt"
-      - "**/SecurityContextParser.kt"
-      - "**/LocalPolicyLoader.kt"
-      - "**/Ip2RegionRequestAttributesAppender.kt"
 
   ThrowingExceptionsWithoutMessageOrCause:
     active: false

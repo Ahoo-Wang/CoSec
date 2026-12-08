@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicLong
  * and forwarded by its identity issuer.
  */
 class ForwardedKindTest {
-    private val secret = "forwarded-kind-test-secret"
+    private val secret = "forwarded-kind-test-secret-0123456789"
     private val signing = JwtSigning.hmac256(secret)
     private val ids = AtomicLong()
     private val converter = JwtTokenConverter(IdGenerator { "t-${ids.incrementAndGet()}" }, signing)

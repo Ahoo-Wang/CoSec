@@ -48,7 +48,7 @@ Indeterminate in an explanation.
 
 | Status | Problem `type` slug | Meaning |
 |---|---|---|
-| 400 | `invalid-request` | The request is ambiguous: a path that does not normalize (a dot segment, a malformed escape, an empty segment before its end such as `//`, an encoded `/`, a `\` or `%5C`, an encoded `;` or a control character, encoded such as `%3B`, `%00` or `%0A` or raw, refused from 8.0.0-beta.5 where clients sent them before: find the path in the audit record's `request.path` or the access log, then send the value in the query, or encode its `%` again), two different values of one `CoSec-*` parameter (header vs query; a blank value beside a non-blank one counts, and only ASCII whitespace is blank), a route-map capture that cannot be a resource id segment, or a header sent with different values that a document of the request's view reads (any statement, policy condition, boundary or rate limit rule, whatever its effect; PIP-12): typically `X-Forwarded-For` from two proxies that each append a line; have them send one line, or read `environment.ip`. The engine never saw it. |
+| 400 | `invalid-request` | The request is ambiguous: a path that does not normalize (a dot segment, a malformed escape, an empty segment before its end such as `//`, an encoded `/`, a `\` or `%5C`, an encoded `;` or a control character, encoded such as `%3B`, `%00` or `%0A` or raw, refused from 8.0.0-beta.5 where clients sent them before: find the path in the audit record's `request.path` or the access log, then send the value in the query, or encode its `%` again), two different values of one `CoSec-*` header (`CoSec-Space-Id` or `CoSec-Device-Id`, read from headers only, never from the query string; a blank value beside a non-blank one counts, and only ASCII whitespace is blank), a route-map capture that cannot be a resource id segment, or a header sent with different values that a document of the request's view reads (any statement, policy condition, boundary or rate limit rule, whatever its effect; PIP-12): typically `X-Forwarded-For` from two proxies that each append a line; have them send one line, or read `environment.ip`. The engine never saw it. |
 | 401 | `unauthorized` | Denied, and the caller is anonymous (no credentials, or an anonymous caller asking for a space). |
 | 401 | `token-invalid`, `token-expired`, `token-revoked` | The credentials were rejected (an invalid API key is `token-invalid`); the request was evaluated as anonymous and denied. |
 | 403 | `forbidden` | Denied for an authenticated principal: a DENY matched, or nothing allowed (both look the same on purpose). |
@@ -375,9 +375,10 @@ with the host stopped. Its probes are on the management port 8081, never on 8080
   line `ip2region databases: [IPv4]. The IPv6 addresses are unavailable: ...` and the clients' addresses in the audit
   events. Fix: load an IPv6 database with `cosec.ip2region.ipv6-location`, or put `onMissing: nomatch` (with its
   control-plane confirmation) on a DENY where letting an unlocatable client past it is what the policy means.
-- **A DENY's condition errored**, or the tenant's boundary statement errored. A DENY on `http.header.<name>` errors when
-  the request sent that header more than once with different values (`Header [<name>] arrived with different
-  values`); an ALLOW on it then does not match. One value repeated reads as that value.
+- **A DENY's condition errored**, or the tenant's boundary statement errored (a condition evaluation error); a failing
+  ALLOW simply does not match. (A header read by any document in the view that arrives with different values is rejected
+  earlier with `400 invalid-request` before evaluation regardless of ALLOW or DENY, `PIP-12`; one value repeated reads
+  as that value.)
 - **Rate limiter cannot count** and the matching rule has `strictFailure: true` (on a Redis Cluster, `CROSSSLOT` in
   the log: see Rate limiting; without Redis, a full `LocalRateLimiter`: see Rate limiting).
 - **A REQUIRED decision listener failed or timed out** (20 % of `cosec.pipeline.timeout`): it turns a permit into 503.
@@ -400,9 +401,9 @@ with the host stopped. Its probes are on the management port 8081, never on 8080
   8.0.0-alpha upgrade stopped after it deleted the documents, which are in its export. Finish it with the 8.0.0-alpha.4
   `cosec-migrate` (`publish --resume`, `--in` on the export the message names), or check every document the marker
   lists is published and delete the key.
-- **Every request with one API key is 503** and the log says `API key format [null] is not 2.` (`null`: the record has
-  no `format`, as a key written by 7.x): convert
-  the keys with `cosec-migrate api-keys` (dry run first; grant the report's memberships and role bindings, then run
+- **Every request with one API key is 503** and the log says `API key format [null] is not 3.` (`null`: the record has
+  no `format`, as a key written by 7.x; `2`: an 8.0 pre-release key, which must be re-issued and deleted): convert
+  the 7.x keys with `cosec-migrate api-keys` (dry run first; grant the report's memberships and role bindings, then run
   it again without `--dry-run`).
 
 ### Unexpected 401

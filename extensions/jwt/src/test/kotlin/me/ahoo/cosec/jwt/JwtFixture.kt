@@ -18,7 +18,7 @@ import me.ahoo.cosec.spi.id.IdGenerator
 import java.util.concurrent.atomic.AtomicLong
 
 object JwtFixture {
-    const val TEST_JWT_SECRET = "jwt-fixture-test-secret"
+    const val TEST_JWT_SECRET = "jwt-fixture-test-secret-01234567"
     var ALGORITHM = Algorithm.HMAC256(TEST_JWT_SECRET)
     val SIGNING = JwtSigning.hmac256(TEST_JWT_SECRET)
 
