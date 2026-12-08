@@ -71,6 +71,20 @@ class PipelineFixtureTest {
         }
     }
 
+    @Test
+    fun `request rejects credential headers case-insensitively when principal is supplied`() {
+        fixture().use {
+            for (name in listOf("Authorization", "authorization", "AUTHORIZATION", "x-api-key", "cosec-identity")) {
+                assertThrownBy<IllegalArgumentException> {
+                    it.request("GET", "/orders/1", reader, headers = mapOf(name to "Bearer custom"))
+                }.hasMessageContaining(name)
+            }
+            // Anonymous requests (principal == null) may carry raw credential headers for negative tests.
+            it.request("GET", "/orders/1", headers = mapOf("authorization" to "Bearer custom"))
+                .headers.values("Authorization").assert().containsExactly("Bearer custom")
+        }
+    }
+
     /** The Wow drill: a suite with its own token convention adopts the fixture with its own authenticator. */
     @Test
     fun `the application's own authenticator decides who a request is`() = runBlocking<Unit> {

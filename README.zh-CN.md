@@ -110,17 +110,18 @@ Redis 必须使用 `maxmemory-policy noeviction`。发布一份平台文档（�
 
 `cosec-spring-boot` 自带请求处理流程、登录、JWT 支持和自动配置；各项集成（WebFlux、MVC、Gateway、Redis、控制面、OAuth、
 OpenTelemetry、Micrometer、OpenAPI、ip2region、Kafka）都是在它旁边按需添加的模块，starter 装配它在类路径上找到的模块。`cosec-migrate` 用于转换 7.x 数据并发布文档。浏览器或 Node 客户端是 npm 上的 `@ahoo-wang/cosec-fetcher` 和 `@ahoo-wang/cosec-react`，随 CoSec 一起发布（[构建客户端](https://cosec.ahoo.me/zh/integration/clients)）。
-完整列表见[模块](https://cosec.ahoo.me/zh/guide/introduction#modules)。开箱即用的网关以容器镜像 `ahoowang/cosec-gateway` 发布。
+完整列表见[模块](https://cosec.ahoo.me/zh/guide/introduction#modules)。开箱即用的容器镜像以 `ahoowang/cosec-gateway`（网关）和 `ahoowang/cosec-control`（控制面）发布。
 
 ## 文档
 
 - **入门**：[简介](https://cosec.ahoo.me/zh/guide/introduction) · [快速开始](https://cosec.ahoo.me/zh/guide/quick-start) ·
   [核心概念](https://cosec.ahoo.me/zh/guide/concepts) · [安全模型](https://cosec.ahoo.me/zh/guide/security-model)
-- **集成**：[Web 集成](https://cosec.ahoo.me/zh/integration/web) · [认证](https://cosec.ahoo.me/zh/integration/authentication) ·
-  [代码中的权限检查](https://cosec.ahoo.me/zh/integration/checks)
+- **集成**：[Web 集成](https://cosec.ahoo.me/zh/integration/web) · [构建客户端](https://cosec.ahoo.me/zh/integration/clients) ·
+  [认证](https://cosec.ahoo.me/zh/integration/authentication) · [代码中的权限检查](https://cosec.ahoo.me/zh/integration/checks)
 - **策略**：[策略语言](https://cosec.ahoo.me/zh/policies/language) · [角色权限](https://cosec.ahoo.me/zh/policies/role-permissions) ·
   [限流](https://cosec.ahoo.me/zh/policies/rate-limiting) · [测试策略](https://cosec.ahoo.me/zh/policies/testing)
-- **运维**：[配置](https://cosec.ahoo.me/zh/operations/configuration) · [存储与缓存](https://cosec.ahoo.me/zh/operations/storage) ·
+- **运维**：[选择部署方式](https://cosec.ahoo.me/zh/operations/topologies) · [部署](https://cosec.ahoo.me/zh/operations/deployment) ·
+  [配置](https://cosec.ahoo.me/zh/operations/configuration) · [存储与缓存](https://cosec.ahoo.me/zh/operations/storage) ·
   [升级](https://cosec.ahoo.me/zh/operations/upgrading) · [可观测性](https://cosec.ahoo.me/zh/operations/observability) ·
   [故障排查](https://cosec.ahoo.me/zh/operations/troubleshooting)
 - **架构**：[概览](https://cosec.ahoo.me/zh/architecture/overview) · [扩展](https://cosec.ahoo.me/zh/architecture/extending)

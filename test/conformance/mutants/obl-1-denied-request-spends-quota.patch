@@ -1,0 +1,21 @@
+# Rule: OBL-1
+# Mutant: a denied request still acquires permits for the platform's rate-limit rules, spending quota without a Permit
+# Tests: :runtime:test --tests me.ahoo.cosec.runtime.ratelimit.RateLimitObligationTest
+
+diff --git a/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/stage/RunObligations.kt b/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/stage/RunObligations.kt
+--- a/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/stage/RunObligations.kt
++++ b/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/stage/RunObligations.kt
+@@ -39,7 +39,12 @@ internal class RunObligations(private val rateLimiter: RateLimiter?, private val
+     private val failures = RateLimitFailures()
+ 
+     override suspend fun run(state: RequestState): Outcome? {
+-        val permit = state.decision as? Decision.Permit ?: return null
++        val permit = state.decision as? Decision.Permit ?: run {
++            for (rule in state.view.platform.rateLimits) {
++                acquire(Obligation.RateLimit(rule.id, "global", rule.limit, rule.strictFailure))
++            }
++            return null
++        }
+         var tightest: RateLimitResult? = null
+         for (next in permit.obligations) {
+             // Exhaustive, with no else (OBL-3): a new kind of obligation does not compile until it is handled here, and

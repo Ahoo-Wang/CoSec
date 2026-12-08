@@ -1,4 +1,4 @@
-# Rule: SCP-7
+# Rule: SCP-10
 # Mutant: a credential's app that cannot be an app id is rejected only on a host that has an app; without one it is carried into the scope
 # Tests: :model:test --tests me.ahoo.cosec.model.scope.ScopeResolverTest :conformance:test --tests me.ahoo.cosec.conformance.ConformanceTest
 

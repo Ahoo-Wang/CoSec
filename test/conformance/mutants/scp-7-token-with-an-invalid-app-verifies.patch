@@ -1,4 +1,4 @@
-# Rule: SCP-7
+# Rule: SCP-10
 # Mutant: a verified token may declare an app that cannot be an app id: only the scope resolver still refuses it
 # Tests: :spi:test :runtime:test --tests me.ahoo.cosec.runtime.PipelineTest :conformance:test --tests me.ahoo.cosec.conformance.ConformanceTest
 

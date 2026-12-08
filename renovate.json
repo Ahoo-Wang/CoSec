@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "Asia/Shanghai",
   "labels": [
@@ -35,6 +36,14 @@
       "description": "npm (typescript/ and wiki/): a release waits a day before it is proposed, so a malicious one is usually pulled first",
       "matchManagers": [
         "npm"
+      ],
+      "minimumReleaseAge": "1 day"
+    },
+    {
+      "description": "Gradle and GitHub Actions: a release waits a day before it is proposed, so a malicious one is usually pulled first",
+      "matchManagers": [
+        "gradle",
+        "github-actions"
       ],
       "minimumReleaseAge": "1 day"
     },
