@@ -66,7 +66,7 @@ class RequestEndTest {
     @Test
     fun `a permitted request ended is denied`() = runBlocking<Unit> {
         val ids = AtomicLong()
-        val algorithm = JwtSigning.hmac256("request-end-test-secret")
+        val algorithm = JwtSigning.hmac256("request-end-test-secret-0123456789")
         val token = JwtTokenConverter(IdGenerator { "t-${ids.incrementAndGet()}" }, algorithm)
             .toToken(TokenSubject("alice", Identity.Credential.Kind.PERSON, tenant = "acme")).accessToken
         val context = PermittedRequest.withToken(token, JwtTokenVerifier(algorithm), RevocationReader.NONE)

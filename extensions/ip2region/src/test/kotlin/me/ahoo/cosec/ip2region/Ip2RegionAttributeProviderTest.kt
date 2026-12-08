@@ -15,6 +15,8 @@
 
 package me.ahoo.cosec.ip2region
 
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.model.Action
@@ -28,6 +30,8 @@ import me.ahoo.test.asserts.assert
 import me.ahoo.test.asserts.assertThrownBy
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.lionsoul.ip2region.xdb.Searcher
+import org.lionsoul.ip2region.xdb.Version
 
 class Ip2RegionAttributeProviderTest {
     private val provider = Ip2RegionAttributeProvider()
@@ -97,5 +101,16 @@ class Ip2RegionAttributeProviderTest {
     fun oneDatabasePerVersion() {
         val v4 = Ip2RegionAttributeProvider.loadDefaultIp2RegionDb()
         assertThrownBy<IllegalArgumentException> { Ip2RegionAttributeProvider(listOf(v4, v4)) }
+    }
+
+    @Test
+    fun nullSearcherResultThrowsUnlocatableAddressException() {
+        val searcher = mockk<Searcher> {
+            every { search(any<String>()) } returns null
+        }
+        val thrown = assertThrows<UnlocatableAddressException> {
+            provider.fetch(request("101.228.87.88"), all, mapOf(Version.IPv4 to searcher))
+        }
+        thrown.stackTrace.assert().isEmpty()
     }
 }

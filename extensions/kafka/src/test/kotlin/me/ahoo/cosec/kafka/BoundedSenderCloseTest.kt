@@ -143,5 +143,37 @@ class BoundedSenderCloseTest {
 
         assertThrows<IllegalStateException> { sender.send { CompletableFuture.completedFuture("sent") } }.message
             .assert().contains("is closed").doesNotContain("is full")
+        sender.unanswered.assert().isEqualTo(0)
+    }
+
+    /** L19: `inFlight` tracks a send before the worker starts it, so `close()` waits for its pending broker answer. */
+    @Test
+    fun `inFlight is registered before task execution so close drains pending broker futures`() {
+        val drainSender = BoundedSender("Kafka audit queue of [t]", "bounded-sender-drain", 1, 2_000.milliseconds)
+        val brokerFuture = CompletableFuture<String>()
+        val started = CountDownLatch(1)
+        val unansweredDuringTask = AtomicInteger(-1)
+
+        val queued = drainSender.send {
+            unansweredDuringTask.set(drainSender.unanswered)
+            started.countDown()
+            brokerFuture
+        }
+        started.await(5, TimeUnit.SECONDS).assert().isTrue()
+        unansweredDuringTask.get().assert().isEqualTo(1)
+
+        val closeDone = CountDownLatch(1)
+        val closer = Thread {
+            drainSender.close()
+            closeDone.countDown()
+        }
+        closer.start()
+        // While brokerFuture is still pending, close() must wait rather than returning early.
+        closeDone.await(50, TimeUnit.MILLISECONDS).assert().isFalse()
+
+        brokerFuture.complete("acked")
+        closeDone.await(5, TimeUnit.SECONDS).assert().isTrue()
+        queued.sent.get(5, TimeUnit.SECONDS).assert().isEqualTo("acked")
+        drainSender.unanswered.assert().isEqualTo(0)
     }
 }

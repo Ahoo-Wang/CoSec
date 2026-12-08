@@ -28,6 +28,11 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Random
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * `IDN-32` (R2B-22): a cached verification is what verifying the token again would answer, at every instant. A cached
@@ -129,6 +134,87 @@ class VerifiedTokenCachePropertyTest {
         cache.hits.assert().isEqualTo(3L)
         cache.evictions.assert().isEqualTo(1L)
         assertThrows<IllegalArgumentException> { VerifiedTokenCache(0) }
+    }
+
+    @Test
+    fun `the cache stays strictly within maxBytes under concurrent misses`() {
+        val maxEntries = 32
+        val threads = 8
+        val perThread = 128
+        val clock = MovingClock(BASE)
+        val batches = (0 until threads).map { thread ->
+            (0 until perThread).map { item ->
+                JWT.create()
+                    .withJWTId("c-$thread-${item.toString().padStart(3, '0')}")
+                    .withSubject("alice")
+                    .withExpiresAt(BASE.plusSeconds(SPAN))
+                    .sign(JwtFixture.ALGORITHM)
+            }
+        }
+        val weight = VerifiedTokenCache.weigh(batches[0][0])
+        val maxBytes = maxEntries * weight
+        val cache = VerifiedTokenCache(maxBytes = maxBytes)
+        val verifier = JwtTokenVerifier(JwtFixture.ALGORITHM, SKEW, clock).cached(cache)
+        val pool = Executors.newFixedThreadPool(threads)
+        val ready = CountDownLatch(threads)
+        val start = CountDownLatch(1)
+        val maxObservedEntries = AtomicInteger(0)
+        val maxObservedBytes = AtomicLong(0L)
+        try {
+            val futures = batches.map { tokens ->
+                pool.submit {
+                    ready.countDown()
+                    start.await(10, TimeUnit.SECONDS)
+                    for (token in tokens) {
+                        verifier.verify(token)
+                        maxObservedEntries.accumulateAndGet(cache.size, ::maxOf)
+                        maxObservedBytes.accumulateAndGet(cache.held, ::maxOf)
+                    }
+                }
+            }
+            ready.await(10, TimeUnit.SECONDS).assert().isTrue()
+            start.countDown()
+            futures.forEach { it.get(30, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+        maxObservedEntries.get().assert().isLessThanOrEqualTo(maxEntries)
+        maxObservedBytes.get().assert().isLessThanOrEqualTo(maxBytes)
+        cache.size.assert().isLessThanOrEqualTo(maxEntries)
+        cache.held.assert().isLessThanOrEqualTo(maxBytes)
+        cache.evictions.assert().isEqualTo((threads * perThread - maxEntries).toLong())
+    }
+
+    @Test
+    fun `expired head entries are dropped before evicting live entries`() {
+        val clock = MovingClock(BASE)
+        val shortLived = JWT.create().withJWTId("short").withSubject("alice").withExpiresAt(BASE.plusSeconds(5))
+            .sign(JwtFixture.ALGORITHM)
+        val longLived = JWT.create().withJWTId("long1").withSubject("alice").withExpiresAt(BASE.plusSeconds(SPAN))
+            .sign(JwtFixture.ALGORITHM)
+        val newer = JWT.create().withJWTId("newer").withSubject("alice").withExpiresAt(BASE.plusSeconds(SPAN))
+            .sign(JwtFixture.ALGORITHM)
+        val weight = maxOf(
+            VerifiedTokenCache.weigh(shortLived),
+            VerifiedTokenCache.weigh(longLived),
+            VerifiedTokenCache.weigh(newer),
+        )
+        val cache = VerifiedTokenCache(maxBytes = 2 * weight)
+        val verifier = JwtTokenVerifier(JwtFixture.ALGORITHM, SKEW, clock).cached(cache)
+
+        verifier.verify(shortLived)
+        verifier.verify(longLived)
+        clock.now = BASE.plusSeconds(10)
+        verifier.verify(newer)
+
+        cache.size.assert().isEqualTo(2)
+        cache.held.assert().isLessThanOrEqualTo(2 * weight)
+        cache.evictions.assert().isEqualTo(0L)
+        // Both live entries remain cached (hits instead of misses).
+        val missesBefore = cache.misses
+        verifier.verify(longLived)
+        verifier.verify(newer)
+        cache.misses.assert().isEqualTo(missesBefore)
     }
 
     private companion object {

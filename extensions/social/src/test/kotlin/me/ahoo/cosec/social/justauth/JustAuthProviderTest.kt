@@ -64,7 +64,11 @@ internal class JustAuthProviderTest {
         val state = Base64.getUrlEncoder().withoutPadding().encodeToString(
             ByteArray(16).also(SecureRandom()::nextBytes)
         )
-        states.put(state, sha256(binding), Duration.ofMinutes(3))
+        states.put(
+            "${provider.length}:$provider:$state",
+            sha256("${provider.length}:$provider:$binding"),
+            Duration.ofMinutes(3)
+        )
         return JustAuthCredentials(provider, binding).apply { this.state = state }
     }
 
@@ -118,6 +122,56 @@ internal class JustAuthProviderTest {
             provider.authenticate(JustAuthCredentials("github", attackers.binding).apply { state = "made-up" })
         }.message.assert().contains("no state")
         verify(exactly = 0) { authRequest.login(any()) }
+    }
+
+    /** M11: two providers sharing a state store cannot suffer OAuth state mix-up or cross-provider state burning. */
+    @Test
+    fun `a state issued by one provider is refused by another provider and stays intact for the issuer`() = runTest {
+        val githubRequest = succeeding()
+        val googleRequest = succeeding()
+        val github = JustAuthProvider("github", githubRequest, states)
+        val google = JustAuthProvider("google", googleRequest, states)
+
+        val started = github.authorize()
+        val githubState = authorized.single()
+
+        val forgedForGoogle = JustAuthCredentials("google", started.binding).apply {
+            state = githubState
+            code = "attacker-code"
+        }
+        assertThrows<SocialAuthenticationException> { google.authenticate(forgedForGoogle) }
+            .message.assert().contains("unknown, expired or already used")
+        verify(exactly = 0) { googleRequest.login(any()) }
+
+        // Provider A's state was not burned by Provider B's rejected callback.
+        github.authenticate(callback(githubState, started.binding)).id.assert().isEqualTo("u1")
+        verify(exactly = 1) { githubRequest.login(any()) }
+    }
+
+    /** M11 defense-in-depth: even if a store collapses keys to the raw state, binding hashes are provider-scoped. */
+    @Test
+    fun `binding hashes are domain-separated by provider name`() = runTest {
+        val unprefixed = object : SocialStateStore {
+            override suspend fun put(state: String, bindingHash: String, lifetime: Duration) {
+                states.put(state.substringAfterLast(':'), bindingHash, lifetime)
+            }
+
+            override suspend fun take(state: String): String? =
+                states.take(state.substringAfterLast(':'))
+        }
+        val github = JustAuthProvider("github", succeeding(), unprefixed)
+        val googleRequest = succeeding()
+        val google = JustAuthProvider("google", googleRequest, unprefixed)
+
+        val started = github.authorize()
+        val githubState = authorized.single()
+        val forgedForGoogle = JustAuthCredentials("google", started.binding).apply {
+            state = githubState
+            code = "attacker-code"
+        }
+        assertThrows<SocialAuthenticationException> { google.authenticate(forgedForGoogle) }
+            .message.assert().contains("another browser")
+        verify(exactly = 0) { googleRequest.login(any()) }
     }
 
     /** The provider's callback for [state], from a browser whose binding cookie is [binding]. */
@@ -198,7 +252,7 @@ internal class JustAuthProviderTest {
         val recording = object : SocialStateStore {
             override suspend fun put(state: String, bindingHash: String, lifetime: Duration) {
                 calls += Thread.currentThread()
-                issuedState = state
+                issuedState = state.substringAfterLast(':')
                 states.put(state, bindingHash, lifetime)
             }
 
@@ -443,7 +497,7 @@ internal class JustAuthProviderTest {
     /** A success response whose user has none of the optional profile fields still logs in (#1249). */
     @Test
     fun authenticateSuccessWithoutOptionalFields() = runTest {
-        val oAuthCredentials = issued("clientId")
+        val oAuthCredentials = issued("figma")
         val authRequest = mockk<AuthRequest> {
             every { login(oAuthCredentials) } returns mockk<AuthResponse<AuthUser>> {
                 every { ok() } returns true
