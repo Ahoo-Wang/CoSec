@@ -52,14 +52,21 @@ class Ip2RegionAttributeProvider(databases: List<ByteArray> = listOf(loadDefault
     /** The IP versions a database is loaded for. */
     val versions: Set<String> get() = searchers.keys.mapTo(LinkedHashSet()) { it.name }
 
-    override suspend fun fetch(request: AttributeRequest, names: Set<String>): Map<String, Any> {
+    override suspend fun fetch(request: AttributeRequest, names: Set<String>): Map<String, Any> =
+        fetch(request, names, searchers)
+
+    internal fun fetch(
+        request: AttributeRequest,
+        names: Set<String>,
+        searchers: Map<Version, Searcher>,
+    ): Map<String, Any> {
         val address = IpAddress.parse(request.remoteIp)
             ?: throw UnlocatableAddressException("[${Identifiers.printable(request.remoteIp)}] is no address")
         val version = if (address.v4) Version.IPv4 else Version.IPv6
         val searcher = searchers[version]
             ?: throw UnlocatableAddressException("no ip2region database is loaded for ${version.name}")
         // country|region|province|city|isp, 0 where unknown.
-        val region = searcher.search(address.toString()).split('|')
+        val region = locate(searcher, version, address)
         val values = HashMap<String, Any>(names.size)
         for (name in names) {
             val value = FIELDS[name]?.let(region::getOrNull)
@@ -69,6 +76,10 @@ class Ip2RegionAttributeProvider(databases: List<ByteArray> = listOf(loadDefault
         }
         return values
     }
+
+    private fun locate(searcher: Searcher, version: Version, address: IpAddress): List<String> =
+        searcher.search(address.toString())?.split('|')
+            ?: throw UnlocatableAddressException("no ip2region entry for ${version.name}")
 
     override fun toString(): String = "Ip2RegionAttributeProvider(${versions.joinToString()})"
 

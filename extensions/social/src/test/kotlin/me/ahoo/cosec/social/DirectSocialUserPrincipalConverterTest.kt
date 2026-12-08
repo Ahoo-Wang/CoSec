@@ -16,6 +16,7 @@ package me.ahoo.cosec.social
 import kotlinx.coroutines.test.runTest
 import me.ahoo.test.asserts.assert
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 
 internal class DirectSocialUserPrincipalConverterTest {
 
@@ -56,5 +57,25 @@ internal class DirectSocialUserPrincipalConverterTest {
         subject.roles.assert().isEmpty()
         subject.policies.assert().isEmpty()
         rawInfo.keys.assert().doesNotContain(SocialUserPrincipalConverter.OAUTH_PROVIDER)
+    }
+
+    @Test
+    fun rejectsAmbiguousProviderNamesAndReservedUserIds() = runTest {
+        val converter = DirectSocialUserPrincipalConverter(null)
+        val normalUser = SocialUser(id = "alice", username = "alice", provider = "corp@oidc")
+
+        assertThrows<SocialAuthenticationException> { converter.convert("corp@oidc", normalUser) }
+        assertThrows<SocialAuthenticationException> { converter.convert("", normalUser) }
+
+        for (reserved in listOf("", "(0)", "(platform)", "(")) {
+            val user = SocialUser(id = reserved, username = "u", provider = "github")
+            assertThrows<SocialAuthenticationException> { converter.convert("github", user) }
+        }
+
+        // User IDs containing '@' or non-leading '(' remain unambiguous once provider cannot contain '@'.
+        val emailUser = SocialUser(id = "alice@corp", username = "alice", provider = "oidc")
+        converter.convert("oidc", emailUser).id.assert().isEqualTo("alice@corp@oidc")
+        val parenUser = SocialUser(id = "a(b)", username = "ab", provider = "github")
+        converter.convert("github", parenUser).id.assert().isEqualTo("a(b)@github")
     }
 }
