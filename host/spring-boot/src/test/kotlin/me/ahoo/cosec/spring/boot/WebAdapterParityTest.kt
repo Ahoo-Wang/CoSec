@@ -726,7 +726,7 @@ class WebAdapterParityTest {
             Scenario(
                 "an identity whose tenant can be no tenant id is a 400",
                 path = "/orders",
-                headers = header(IdentityCodec.encode(identity.copy(tenant = "acme/west"))),
+                headers = header(replaceIdentityTenant(IdentityCodec.encode(identity), "acme", "acme/west")),
                 pipeline = "identity",
                 status = 400,
                 type = "invalid-request"
@@ -880,4 +880,10 @@ class WebAdapterParityTest {
             Attribute.of(Attribute.Kind.REQUEST_ATTRIBUTE, AuditRequest.ROUTE_ID_ATTRIBUTE_KEY),
         )
     }
+}
+
+private fun replaceIdentityTenant(encoded: String, from: String, to: String): String {
+    val json = String(java.util.Base64.getUrlDecoder().decode(encoded))
+        .replace("\"tenant\":\"$from\"", "\"tenant\":\"$to\"")
+    return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
 }
