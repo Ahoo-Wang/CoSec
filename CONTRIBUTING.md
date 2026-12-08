@@ -73,8 +73,8 @@ needs no `!` either. Nothing checks the title against the dumps: the author and 
   formatting locally, so commit the corrected files.
 - Every source file starts with the Apache-2.0 license header in
   [config/detekt/license.template](config/detekt/license.template). Detekt fails the build otherwise.
-- Public contracts are interfaces in `cosec-api`, extension points (ports) in `cosec-spi`; the pipeline, documents
-  and snapshots live in `cosec-runtime`, and each technology in its own module. See the [architecture overview](https://cosec.ahoo.me/architecture/overview).
+- Public contracts are interfaces in `cosec-api`, extension points (ports) in `cosec-spi`; documents and schemas live
+  in `cosec-document`, the pipeline and snapshots in `cosec-runtime`, and each technology in its own module. See the [architecture overview](https://cosec.ahoo.me/architecture/overview).
 - Each public declaration has a [stability level](https://cosec.ahoo.me/architecture/extending#stability-levels): an
   interface applications implement carries `@CoSecSpi`, API that may still change in a minor release
   `@ExperimentalCoSecApi`, and what only CoSec's own modules call `@InternalCoSecApi`.
@@ -95,7 +95,7 @@ laptop (the stress, mutation and full benchmark runs). The documentation has its
 ./gradlew :code-coverage-report:codeCoverageReport
 ```
 
-- **Unit tests**: JUnit 5, MockK, Hamcrest and FluentAssert, next to the code they cover.
+- **Unit tests**: JUnit 5, MockK and FluentAssert, next to the code they cover.
 - **Dependencies** resolve from Maven Central only, so that your build and CI's resolve the same jars. To test CoSec
   against a library you published to `~/.m2` (a local CoCache or CosId, say), pass `-Pcosec.mavenLocal` or set it in
   `~/.gradle/gradle.properties`: then `mavenLocal()` comes first, and whoever sets it knows the local jar wins.
