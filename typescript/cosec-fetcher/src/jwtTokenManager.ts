@@ -276,17 +276,13 @@ export class JwtTokenManager implements RefreshTokenStatusCapable {
     jwtToken: JwtCompositeToken,
   ): boolean {
     const previousToken = exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE) as
-      | JwtCompositeToken
-      | null
-      | undefined;
+      JwtCompositeToken | null | undefined;
     assertTokenSession(exchange, jwtToken);
     exchange.attributes.set(TOKEN_SESSION_ATTRIBUTE, jwtToken);
     if (exchange.attributes.get(UNAUTHORIZED_ERROR_INTERCEPTOR_NAME) !== true) {
       exchange.attributes.set(UNAUTHORIZED_ERROR_INTERCEPTOR_NAME, () => {
         const bound = exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE) as
-          | JwtCompositeToken
-          | null
-          | undefined;
+          JwtCompositeToken | null | undefined;
         return bound
           ? isSameToken(bound, this.currentToken)
           : this.currentToken === bound;
