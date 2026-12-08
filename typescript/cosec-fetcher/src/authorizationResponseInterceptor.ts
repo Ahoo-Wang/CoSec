@@ -142,10 +142,16 @@ export class AuthorizationResponseInterceptor implements ResponseInterceptor {
       this.endSession(exchange);
       return;
     }
+    const sessionToken = exchange.attributes?.get(TOKEN_SESSION_ATTRIBUTE) as
+      | JwtCompositeToken
+      | null
+      | undefined;
     if (
       !this.options.tokenManager.isRefreshable &&
       (!exchange.attributes?.has(TOKEN_SESSION_ATTRIBUTE) ||
-        exchange.attributes.get(TOKEN_SESSION_ATTRIBUTE) === currentToken)
+        (sessionToken
+          ? isSameToken(sessionToken, currentToken)
+          : sessionToken === currentToken))
     ) {
       return;
     }

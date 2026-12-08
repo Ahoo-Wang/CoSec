@@ -11,7 +11,7 @@
  * limitations under the License.
  */
 
-import { useCallback, useEffect, useReducer } from 'react';
+import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import { useLatest } from '../internal/useLatest.js';
 import { useStoredToken } from '../internal/useStoredToken.js';
 import { LogoutUnconfirmedError } from '@ahoo-wang/cosec-fetcher';
@@ -275,11 +275,17 @@ export function useSecurity(
     if (failure !== undefined) throw failure;
   }, [tokenStorage, tokenManager, optionsRef]);
 
-  return {
-    currentUser: token?.access?.payload ?? ANONYMOUS_USER,
-    authenticated: token?.authenticated ?? false,
-    signIn,
-    signOut,
-    logout,
-  };
+  const currentUser = token?.access?.payload ?? ANONYMOUS_USER;
+  const authenticated = token?.authenticated ?? false;
+
+  return useMemo(
+    () => ({
+      currentUser,
+      authenticated,
+      signIn,
+      signOut,
+      logout,
+    }),
+    [currentUser, authenticated, signIn, signOut, logout],
+  );
 }
