@@ -121,7 +121,8 @@ class JwtTokenVerifier @InternalCoSecApi constructor(
         val cache = cache ?: return Jwts.toVerifiedToken(decodeVerified(token))
         val key = cache.key(token)
         // The instant java-jwt compares the claims with: the same clock, truncated to whole seconds.
-        cache.get(key, clock.instant().epochSecond, skewSeconds)?.let { return it }
+        val now = clock.instant().epochSecond
+        cache.get(key, now, skewSeconds)?.let { return it }
         val decoded = decodeVerified(token)
         val verified = Jwts.toVerifiedToken(decoded)
         val validFrom = maxOf(
@@ -136,6 +137,7 @@ class JwtTokenVerifier @InternalCoSecApi constructor(
                 decoded.expiresAtAsInstant.epochSecond,
                 VerifiedTokenCache.weigh(token)
             ),
+            now,
         )
         return verified
     }
@@ -174,6 +176,9 @@ class JwtTokenVerifier @InternalCoSecApi constructor(
 
     @Suppress("TooGenericExceptionCaught")
     private fun verifyAccessTokenSignature(decodedAccessToken: DecodedJWT) {
+        if (decodedAccessToken.algorithm != algorithm.name) {
+            throw TokenVerificationException("The access token's algorithm does not match [${algorithm.name}].")
+        }
         try {
             algorithm.verify(decodedAccessToken)
         } catch (exception: Exception) {

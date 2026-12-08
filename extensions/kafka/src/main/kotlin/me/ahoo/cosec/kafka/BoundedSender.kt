@@ -61,15 +61,21 @@ internal class BoundedSender(
      */
     fun send(send: () -> CompletableFuture<*>): Queued {
         val queued = CompletableFuture<CompletableFuture<*>>()
-        try {
-            executor.execute(Task(queued, send))
-        } catch (e: RejectedExecutionException) {
-            // The executor refuses for two reasons: its queue is full, or it was shut down (a send after `close`).
-            throw IllegalStateException(if (executor.isShutdown) "The $queue is closed." else "The $queue is full.", e)
-        }
         val sent: CompletableFuture<*> = queued.thenCompose { it }
         inFlight += sent
         sent.whenComplete { _, _ -> inFlight -= sent }
+        var submitted = false
+        try {
+            executor.execute(Task(queued, send))
+            submitted = true
+        } catch (e: RejectedExecutionException) {
+            // The executor refuses for two reasons: its queue is full, or it was shut down (a send after `close`).
+            throw IllegalStateException(if (executor.isShutdown) "The $queue is closed." else "The $queue is full.", e)
+        } finally {
+            if (!submitted) {
+                inFlight -= sent
+            }
+        }
         return Queued(queued, sent)
     }
 
