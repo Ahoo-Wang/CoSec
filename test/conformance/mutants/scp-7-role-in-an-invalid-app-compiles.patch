@@ -1,4 +1,4 @@
-# Rule: SCP-7
+# Rule: SCP-10
 # Mutant: a role of a tenant document may name an app that cannot be an app id: no document could ever hold its bindings
 # Tests: :document:test --tests me.ahoo.cosec.document.RoleExpansionTest :conformance:test --tests me.ahoo.cosec.conformance.ConformanceTest
 
