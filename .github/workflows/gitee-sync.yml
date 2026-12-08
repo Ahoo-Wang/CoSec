@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Sync to Gitee
-        uses: wearerequired/git-mirror-action@v1.3.1
+        uses: wearerequired/git-mirror-action@6bbc55f2f0082bca533b72dc711f7d37154d40cc # v1.3.1
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         with:

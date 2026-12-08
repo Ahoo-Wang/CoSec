@@ -48,7 +48,7 @@ jobs:
       # Two commits: on a pull request the checkout is the merge of the pull request into `main`, and the decision below reads
       # what the pull request changes as the difference between that merge and its first parent (`main`'s commit).
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
 
@@ -66,7 +66,7 @@ jobs:
       # A cold resolution is protected by the retried step below instead.
       - name: Set up JDK 21
         if: steps.decide.outputs.analyse == 'true'
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: '21'
           distribution: 'temurin'
@@ -87,7 +87,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: java-kotlin
           build-mode: manual
@@ -109,7 +109,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:java-kotlin
 
@@ -123,7 +123,7 @@ jobs:
       security-events: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
 
@@ -133,7 +133,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: javascript-typescript
           build-mode: none
@@ -142,6 +142,6 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:javascript-typescript
