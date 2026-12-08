@@ -17,6 +17,7 @@ package me.ahoo.cosec.spring.boot.actuate
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.openapi.generator.OpenAPIServiceGenerator
+import me.ahoo.cosec.spring.boot.ConditionalOnCoSecEnabled
 import org.springdoc.api.AbstractOpenApiResource
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint
@@ -26,6 +27,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.core.env.Environment
 
 @AutoConfiguration
+@ConditionalOnCoSecEnabled
 @ConditionalOnClass(OpenAPIServiceGenerator::class, Endpoint::class, AbstractOpenApiResource::class)
 internal class CoSecServiceGeneratorEndpointAutoConfiguration {
     @Bean

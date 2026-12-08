@@ -42,7 +42,7 @@ class ImageFilesTest {
         for (file in images) {
             val run = stage(file, "run")
             run.filter { it.startsWith("COPY") && "--chown" in it }.assert().describedAs(file).isEmpty()
-            val user = run.indexOfFirst { it == "USER appuser" }
+            val user = run.indexOfFirst { it == "USER 999:999" }
             user.assert().describedAs("$file never drops root").isNotNegative()
             val asRoot = run.subList(0, user)
             asRoot.filter { "chown" in it }.flatMap { Regex("chown (\\S+) (.+)").findAll(it).toList() }

@@ -231,6 +231,48 @@ class ConditionConversionTest {
     }
 
     @Test
+    fun `rate limit rules keyed on 7x-only parts are rejected so traffic never collapses into one bucket`() {
+        val rejectedRules = Files.writeString(
+            temp.resolve("rate-limit-7x-keys.json"),
+            """
+            [{"id":"by-region","action":"*","key":"request.attributes.ipRegion","permitsPerSecond":10},
+             {"id":"by-custom-attr","action":"*","key":"request.attributes.tier","permitsPerSecond":10},
+             {"id":"by-resource","action":"*","key":"resource.owner","permitsPerSecond":10}]
+            """.trimIndent(),
+        )
+        val rejections = Converter().convert(
+            source().withRateLimitRules(ExportDirectory.rateLimitRules(rejectedRules))
+        ).report.rejections
+        rejections.map { it.kind to it.location }.assert().containsExactlyInAnyOrder(
+            RejectionKind.CONDITION_NOT_TRANSLATED to "rate-limit-7x-keys.json[0].key",
+            RejectionKind.CONDITION_NOT_TRANSLATED to "rate-limit-7x-keys.json[1].key",
+            RejectionKind.CONDITION_NOT_TRANSLATED to "rate-limit-7x-keys.json[2].key",
+        )
+        rejections.single { it.location == "rate-limit-7x-keys.json[0].key" }.message.assert()
+            .contains("ext.ip2region.country")
+            .contains("one bucket")
+        rejections.single { it.location == "rate-limit-7x-keys.json[1].key" }.message.assert()
+            .contains("AttributeProvider")
+            .contains("ext.*")
+        rejections.single { it.location == "rate-limit-7x-keys.json[2].key" }.message.assert()
+            .contains("AttributeProvider")
+            .contains("ext.*")
+        // The one request attribute 8.0 hosts populate still translates cleanly.
+        val routeRule = Files.writeString(
+            temp.resolve("rate-limit-route-key.json"),
+            """[{"id":"by-route","action":"*","key":"request.attributes.cosec.audit.routeId","permitsPerSecond":10}]""",
+        )
+        val conversion = Converter().convert(source().withRateLimitRules(ExportDirectory.rateLimitRules(routeRule)))
+        conversion.report.rejections.assert().isEmpty()
+        val out = temp.resolve("out-7x-keys")
+        ConvertedDirectory.write(conversion, out)
+        val platform = CoSecJson.mapper.readTree(Files.readAllBytes(out.resolve(ConvertedDirectory.PLATFORM_FILE)))
+        platform.get(
+            "rateLimits"
+        ).single().get("key").asString().assert().isEqualTo("request.attributes.cosec.audit.routeId")
+    }
+
+    @Test
     fun `an export reads its rate limit rules, one object or an array`() {
         val directory = Files.createDirectories(temp.resolve("export"))
         Files.writeString(directory.resolve(ExportDirectory.POLICIES_FILE), "[]")

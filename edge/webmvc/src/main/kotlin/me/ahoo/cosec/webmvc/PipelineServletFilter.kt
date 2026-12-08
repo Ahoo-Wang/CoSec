@@ -78,7 +78,11 @@ class PipelineServletFilter @InternalCoSecApi constructor(
      */
     private fun endWhenComplete(request: HttpServletRequest, security: RequestSecurity) {
         if (request.isAsyncStarted) {
-            request.asyncContext.addListener(EndOnCompletion(security))
+            try {
+                request.asyncContext.addListener(EndOnCompletion(security))
+            } catch (_: IllegalStateException) {
+                security.end()
+            }
         } else {
             security.end()
         }

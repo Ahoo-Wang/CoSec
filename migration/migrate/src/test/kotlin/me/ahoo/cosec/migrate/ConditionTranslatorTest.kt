@@ -153,6 +153,10 @@ class ConditionTranslatorTest {
             """{"in":{"part":"request.path","value":"a"}}|false|UNDECODABLE|c.in""",
             """{"time":{"notBefore":"2026-01-01T00:00:00Z","when":"now"}}|false|UNDECODABLE|c.time""",
             """{"time":{"daysOfWeek":["FUNDAY"]}}|false|UNDECODABLE|c.time""",
+            """{"time":{"daysOfWeek":null}}|false|UNDECODABLE|c.time""",
+            """{"time":{"daysOfWeek":"MON"}}|false|UNDECODABLE|c.time""",
+            """{"time":{"daysOfWeek":[1]}}|false|UNDECODABLE|c.time""",
+            """{"time":{"daysOfWeek":["MON",null]}}|false|UNDECODABLE|c.time""",
             """{"bool":[]}|false|UNDECODABLE|c.bool""",
             """{"a":{},"b":{}}|false|UNDECODABLE|c""",
         ],
@@ -256,6 +260,44 @@ class ConditionTranslatorTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `unreachable branches inside Or and And drop cleanly`() {
+        val changes = ArrayList<SemanticChange>()
+        // ALLOW regular alternation on resource.* drops every unreachable branch to Never instead of failing DOC-10.
+        translate(
+            """{"regular":{"part":"resource.owner","pattern":"^(a|b)$"}}""",
+            deny = false,
+            changes = changes,
+        ).assert().isEqualTo(Translated.Never)
+        changes.map { it.change }.assert().contains("NOT-IN-8.0")
+
+        // Regular alternation matching anonymous (0) and a real principal drops the reserved literal (DOC-11)
+        // while keeping absence (`not exists subject.id`) and the reachable literal.
+        val anonymousOrAlice = translate(
+            """{"regular":{"part":"context.principal.id","pattern":"^(\\(0\\)|alice)$"}}""",
+            deny = false,
+        ) as Translated.Ast
+        render(anonymousOrAlice).assert().doesNotContain("(0)").contains("subject.id").contains("alice")
+
+        // And with an unreachable branch collapses to Never.
+        Unreachable.drop(
+            Translated.Ast(
+                me.ahoo.cosec.model.condition.Condition.And(
+                    listOf(
+                        me.ahoo.cosec.model.condition.Condition.Eq(
+                            "resource.attributes.owner",
+                            me.ahoo.cosec.model.condition.Literal.Str("a"),
+                        ),
+                        me.ahoo.cosec.model.condition.Condition.Eq(
+                            "subject.id",
+                            me.ahoo.cosec.model.condition.Literal.Str("alice"),
+                        ),
+                    ),
+                ),
+            ),
+        ).assert().isEqualTo(Translated.Never)
     }
 
     @Test

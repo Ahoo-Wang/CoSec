@@ -126,6 +126,6 @@ JAVA_OPTS="-XX:AOTMode=on -XX:AOTCache=$CACHE -Dspring.context.exit=onRefresh $T
   exit 1
 }
 
-rm -f "$CONF"
+rm -f "$CONF" "$LOG"
 rm -rf logs/* data/*
 echo "AOT training: $(wc -c <"$CACHE") bytes written to $CACHE"

@@ -16,6 +16,7 @@
 package me.ahoo.cosec.webflux
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.awaitCancellation
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.annotations.InternalCoSecApi
@@ -38,6 +39,7 @@ import me.ahoo.cosec.model.decision.StatementRef
 import me.ahoo.cosec.model.scope.HostScope
 import me.ahoo.cosec.runtime.AuthorizationChecker
 import me.ahoo.cosec.runtime.Pipeline
+import me.ahoo.cosec.runtime.event.BridgeContextContributor
 import me.ahoo.cosec.runtime.snapshot.SnapshotViews
 import me.ahoo.cosec.runtime.snapshot.SuspendingSnapshotSource
 import me.ahoo.cosec.runtime.snapshot.ViewKey
@@ -223,5 +225,33 @@ class PipelineWebFilterTest {
                 .then()
         }.block(Duration.ofSeconds(5))
         answers.assert().isEqualTo(listOf(true, false))
+    }
+
+    @Test
+    fun bridgeContextContributorsCaptureAtSubscriptionTimeNotAssemblyTime() {
+        val current = ThreadLocal<String>()
+        val captures = java.util.concurrent.atomic.AtomicInteger()
+        val seenInPipeline = java.util.concurrent.atomic.AtomicReference<String>()
+        val contributor = BridgeContextContributor {
+            captures.incrementAndGet()
+            CoroutineName(current.get() ?: "none")
+        }
+        val authenticator = Authenticator {
+            seenInPipeline.set(kotlin.coroutines.coroutineContext[CoroutineName]?.name)
+            AuthnResult.Anonymous
+        }
+        val filter = PipelineWebFilter(pipeline(permit, authenticator), contributors = listOf(contributor))
+        val exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"))
+        try {
+            current.set("assembly")
+            val mono = filter.filter(exchange) { Mono.empty() }
+            captures.get().assert().describedAs("not captured at assembly time").isEqualTo(0)
+            current.set("subscription")
+            mono.block(Duration.ofSeconds(5))
+        } finally {
+            current.remove()
+        }
+        captures.get().assert().isEqualTo(1)
+        seenInPipeline.get().assert().isEqualTo("subscription")
     }
 }

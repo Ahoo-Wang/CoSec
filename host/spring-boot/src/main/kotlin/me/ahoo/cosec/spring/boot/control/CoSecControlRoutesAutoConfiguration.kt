@@ -27,6 +27,7 @@ import me.ahoo.cosec.control.api.ControlProfile
 import me.ahoo.cosec.control.lifecycle.ControlDerived
 import me.ahoo.cosec.runtime.Pipeline
 import me.ahoo.cosec.runtime.event.BridgeContextContributor
+import me.ahoo.cosec.runtime.http.PathNormalizer
 import me.ahoo.cosec.runtime.http.ProblemBodies
 import me.ahoo.cosec.runtime.http.ProblemType
 import me.ahoo.cosec.runtime.http.RequestSecurity
@@ -54,7 +55,10 @@ import org.springframework.core.env.Environment
 import org.springframework.core.io.buffer.DataBufferLimitException
 import org.springframework.core.io.buffer.DataBufferUtils
 import org.springframework.http.MediaType
+import org.springframework.http.server.PathContainer
 import org.springframework.web.reactive.function.BodyExtractors
+import org.springframework.web.server.ServerWebExchange
+import org.springframework.web.util.UriUtils
 import reactor.core.publisher.Mono
 import java.io.InputStream
 import java.net.URLDecoder
@@ -308,7 +312,29 @@ internal class CoSecControlRoutesAutoConfiguration {
             "detail" to "The request body is larger than the control API reads ($max bytes) (CTL-41).",
         )
 
-        fun basePathOf(properties: ControlProperties): String = "/" + properties.http.basePath.trim('/')
+        fun basePathOf(properties: ControlProperties): String {
+            val trimmed = properties.http.basePath.trim().trim('/')
+            return if (trimmed.isEmpty()) "/" else "/$trimmed"
+        }
+
+        /** Normalized and percent-decoded application path, or null when [PathNormalizer] rejects the raw path. */
+        fun normalizedControlPath(exchange: ServerWebExchange): String? {
+            val raw = exchange.request.path.pathWithinApplication().value()
+            val normalized = PathNormalizer.normalize(raw) ?: return null
+            return UriUtils.decode(normalized, Charsets.UTF_8)
+        }
+
+        /** Decoded segments as Spring's router reads them, for routing an ambiguous control path to the pipeline (400). */
+        fun decodedPath(exchange: ServerWebExchange): String =
+            exchange.request.path.pathWithinApplication().elements().joinToString("") { element ->
+                if (element is PathContainer.PathSegment) element.valueToMatch() else element.value()
+            }
+
+        /** Whether [path] is [basePath] or under it, handling `base-path=/` without checking `//`. */
+        fun matchesBasePath(path: String, basePath: String): Boolean {
+            val base = basePath.trimEnd('/')
+            return if (base.isEmpty()) path.startsWith('/') else path == base || path.startsWith("$base/")
+        }
 
         /** The parameters of [queryString], decoded as a servlet decodes them, the first value of each name. */
         fun queryOf(queryString: String?): Map<String, String> {
@@ -336,7 +362,10 @@ internal class CoSecControlRoutesAutoConfiguration {
          * Where this version of the API is served: `{base-path}/v1`. The version is fixed here, not part of
          * `base-path`, so moving the API never drops it.
          */
-        fun apiRootOf(properties: ControlProperties): String = basePathOf(properties) + "/" + API_VERSION
+        fun apiRootOf(properties: ControlProperties): String {
+            val base = basePathOf(properties)
+            return if (base == "/") "/$API_VERSION" else "$base/$API_VERSION"
+        }
 
         const val API_VERSION = "v1"
 

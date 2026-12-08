@@ -135,6 +135,21 @@ class RequestEndTest {
     }
 
     @Test
+    fun `a check after the chain throws synchronously is denied`() {
+        val exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders/sync-error"))
+        val kept = AtomicReference<SecurityContext>()
+        val error = assertThrows<IllegalStateException> {
+            filter.filter(exchange) { authorized ->
+                kept.set(authorized.securityContextOrNull())
+                throw IllegalStateException("chain threw synchronously")
+            }.block(Duration.ofSeconds(5))
+        }
+        error.message.assert().isEqualTo("chain threw synchronously")
+        kept.get().assert().isNotNull()
+        check(kept.get()).assert().isFalse()
+    }
+
+    @Test
     fun `a context the pipeline did not make reads as none`() {
         val foreign = mockk<SecurityContext>()
         val exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"))

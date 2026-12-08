@@ -116,6 +116,12 @@ class ServerPrefixTest {
         )
         pathOf(pathItem, "/app").assert().isEqualTo("/path/orders")
         pathOf(spec(root = server("http://localhost:8080/app")), "/app").assert().isEqualTo("/orders")
+        // Spring Boot accepts context-path without a leading `/` and normalizes it; strip it either way.
+        pathOf(spec(root = server("http://localhost:8080/app")), "app").assert().isEqualTo("/orders")
+        pathOf(operation, "app/").assert().isEqualTo("/operation/orders")
+        pathOf(spec(root = server("http://localhost:8080/app")), "/app/").assert().isEqualTo("/orders")
+        pathOf(spec(root = server("http://localhost:8080/api")), "/").assert().isEqualTo("/api/orders")
+        pathOf(spec(root = server("http://localhost:8080/api")), "   ").assert().isEqualTo("/api/orders")
     }
 
     /** `//host/v1` is a network-path reference: the same path as `https://host/v1` (#1395). */

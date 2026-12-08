@@ -165,6 +165,46 @@ class ControlRoutesTest {
         CoSecControlRoutesAutoConfiguration.queryOf(null).assert().isEmpty()
     }
 
+    @Test
+    fun `control base path and web filter handle normalized paths and root base path cleanly`() {
+        val rootProps = ControlProperties().apply { http.basePath = "/" }
+        CoSecControlRoutesAutoConfiguration.basePathOf(rootProps).assert().isEqualTo("/")
+        CoSecControlRoutesAutoConfiguration.apiRootOf(rootProps).assert().isEqualTo("/v1")
+        val blankProps = ControlProperties().apply { http.basePath = "   " }
+        CoSecControlRoutesAutoConfiguration.basePathOf(blankProps).assert().isEqualTo("/")
+        CoSecControlRoutesAutoConfiguration.apiRootOf(blankProps).assert().isEqualTo("/v1")
+
+        val delegate = mockk<me.ahoo.cosec.webflux.PipelineWebFilter>()
+        var delegated = 0
+        io.mockk.every { delegate.filter(any(), any()) } answers {
+            delegated++
+            Mono.empty()
+        }
+        val filter = ControlRoutesWebFilter(delegate, "/cosec/control")
+        fun call(target: ControlRoutesWebFilter, path: String): Boolean {
+            val before = delegated
+            val exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.method(HttpMethod.GET, URI.create(path)).build()
+            )
+            target.filter(exchange) { Mono.empty() }.block()
+            return delegated > before
+        }
+
+        // Matrix params, percent-encoded segments, and ambiguous paths under base-path all reach the pipeline delegate.
+        call(filter, "/cosec/control/v1/documents").assert().isTrue()
+        call(filter, "/cosec;x=1/control/v1/documents").assert().isTrue()
+        call(filter, "/%63osec/control/v1/documents").assert().isTrue()
+        call(filter, "/cosec/control/../other").assert().isTrue()
+        // Non-control paths pass straight through to the chain.
+        call(filter, "/orders/1").assert().isFalse()
+        call(filter, "/cosec/control-other/v1").assert().isFalse()
+
+        // Root base-path=/ matches /v1/... cleanly instead of checking `//`.
+        val rootFilter = ControlRoutesWebFilter(delegate, "/")
+        call(rootFilter, "/v1/documents").assert().isTrue()
+        call(rootFilter, "/").assert().isTrue()
+    }
+
     /** What the pipeline hands on for a request it permitted for no principal: a permitting engine, no credential. */
     private fun anonymousPermit(): RequestSecurity {
         val views = object : SnapshotViews {
