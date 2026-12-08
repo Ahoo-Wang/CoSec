@@ -195,6 +195,8 @@ internal object ConditionalStores {
     ): ConditionalGet<V>? =
         try {
             cache.async().getIfChanged(key, cocacheDigest(mine)).await()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }

@@ -15,17 +15,21 @@
 package me.ahoo.cosec.cocache
 
 import kotlinx.coroutines.runBlocking
+import me.ahoo.cocache.api.Lookup
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.model.PrincipalId
+import me.ahoo.cosec.model.TenantId
 import me.ahoo.test.asserts.assert
 import me.ahoo.test.asserts.assertThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
+import java.time.Instant
 
 /** [CoCacheTokenStore] over CoCache's in-memory backend; the entry's lifetime is in `CoCacheTokenStoreIntegrationTest`. */
 class CoCacheTokenStoreTest {
     private val caches = CoSecTestCaches()
-    private val tokenStore = CoCacheTokenStore(caches.revokedTokenCache)
+    private val tokenStore = CoCacheTokenStore(caches.revokedTokenCache, caches.revokedSubjectCache)
 
     @AfterEach
     fun close() {
@@ -86,6 +90,71 @@ class CoCacheTokenStoreTest {
             tokenStore.revoke(id, Duration.ofMinutes(10))
             tokenStore.reader.isRevoked(id).assert().isTrue()
         }
+    }
+
+    @Test
+    fun `revokeSubject never truncates a longer existing TTL when advancing issuedBefore`() = runBlocking<Unit> {
+        val tenant = TenantId("acme")
+        val principal = PrincipalId("alice")
+        val key = RevokedSubjectCache.key(tenant, principal)
+        val t1 = Instant.ofEpochSecond(1_790_000_000)
+        val t2 = t1.plusSeconds(60)
+        val sevenDays = Duration.ofDays(7)
+        val oneHour = Duration.ofHours(1)
+
+        tokenStore.revokeSubject(tenant, principal, t1, sevenDays)
+        val initialExpiry = (
+            caches.revokedSubjectCache.suspending().lookupRemote(
+                key
+            ) as Lookup.Present<Long>
+            ).expiresAt!!
+
+        // A later revocation with a shorter TTL advances issuedBefore while preserving the longer existing expiry.
+        tokenStore.revokeSubject(tenant, principal, t2, oneHour)
+
+        tokenStore.reader.subjectRevokedBefore(tenant, principal).assert().isEqualTo(t2)
+        val afterShortCall = (
+            caches.revokedSubjectCache.suspending().lookupRemote(
+                key
+            ) as Lookup.Present<Long>
+            ).expiresAt!!
+        Duration.between(Instant.now(), afterShortCall).assert().isGreaterThan(Duration.ofDays(6))
+        Duration.between(afterShortCall, initialExpiry).abs().assert().isLessThan(Duration.ofSeconds(10))
+    }
+
+    @Test
+    fun `revokeSubject extends TTL even when current issuedBefore is already greater or equal`() = runBlocking<Unit> {
+        val tenant = TenantId("acme")
+        val principal = PrincipalId("bob")
+        val key = RevokedSubjectCache.key(tenant, principal)
+        val t2 = Instant.ofEpochSecond(1_790_000_060)
+        val t1 = t2.minusSeconds(60)
+        val oneHour = Duration.ofHours(1)
+        val sevenDays = Duration.ofDays(7)
+
+        tokenStore.revokeSubject(tenant, principal, t2, oneHour)
+        val shortExpiry = (
+            caches.revokedSubjectCache.suspending().lookupRemote(
+                key
+            ) as Lookup.Present<Long>
+            ).expiresAt!!
+        Duration.between(Instant.now(), shortExpiry).assert().isLessThan(Duration.ofHours(2))
+
+        // Earlier/equal issuedBefore with a longer TTL keeps t2 and extends the TTL to ~7 days.
+        tokenStore.revokeSubject(tenant, principal, t1, sevenDays)
+
+        tokenStore.reader.subjectRevokedBefore(tenant, principal).assert().isEqualTo(t2)
+        val extendedExpiry = (
+            caches.revokedSubjectCache.suspending().lookupRemote(
+                key
+            ) as Lookup.Present<Long>
+            ).expiresAt!!
+        Duration.between(Instant.now(), extendedExpiry).assert().isGreaterThan(Duration.ofDays(6))
+
+        // Equal issuedBefore with a shorter TTL does not truncate the extended expiry.
+        tokenStore.revokeSubject(tenant, principal, t2, oneHour)
+        val keptExpiry = (caches.revokedSubjectCache.suspending().lookupRemote(key) as Lookup.Present<Long>).expiresAt!!
+        Duration.between(Instant.now(), keptExpiry).assert().isGreaterThan(Duration.ofDays(6))
     }
 
     private companion object {

@@ -35,6 +35,7 @@ import me.ahoo.cosec.engine.TraceLevel
 import me.ahoo.cosec.model.Action
 import me.ahoo.cosec.model.AppId
 import me.ahoo.cosec.model.BindingId
+import me.ahoo.cosec.model.Memberships
 import me.ahoo.cosec.model.PolicyId
 import me.ahoo.cosec.model.PrincipalId
 import me.ahoo.cosec.model.Resource
@@ -52,6 +53,8 @@ import me.ahoo.cosec.runtime.snapshot.SnapshotViews
 import me.ahoo.cosec.runtime.snapshot.ViewKey
 import me.ahoo.cosec.spi.authn.AuthenticatedPrincipal
 import me.ahoo.cosec.spi.authn.MembershipSource
+import me.ahoo.cosec.spi.membership.MembershipAnswer
+import me.ahoo.cosec.spi.membership.MembershipProvider
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.test.asserts.assert
 import org.junit.jupiter.api.Test
@@ -424,5 +427,85 @@ class AuthorizationCheckerTest {
             // Not an http action: as written.
             checker.check(security.securityContext, "order:read", "order/1").assert().isTrue()
         }
+    }
+
+    /**
+     * `RC1-11`: `decideAs` intersects both roles AND attached policies between `then` and `now` so a policy attached
+     * after approval never grants permission the approver did not hold then, while a newly attached DENY still applies.
+     */
+    @Test
+    fun `decideAs intersects attached policies between then and now`() = runBlocking<Unit> {
+        val platformDoc = PolicyDocumentCompiler().compile(
+            SnapshotKey.Platform,
+            SnapshotDocuments.read(
+                (
+                    """{"schema":2,"revision":1,"publishedAt":"2026-10-26T00:00:00Z","policies":[""" +
+                        """{"id":"read","statements":[{"effect":"allow","action":"http:GET","resource":"http:path:/orders/**"}]}],""" +
+                        """"bindings":[{"id":"g:read","subject":"*","app":"*","space":"*","policy":"read"}]}"""
+                    ).encodeToByteArray()
+            ),
+        )
+        val tenantDoc = PolicyDocumentCompiler().compile(
+            SnapshotKey.Tenant(PipelineFixtures.TENANT.value),
+            SnapshotDocuments.read(
+                (
+                    """{"schema":2,"revision":1,"publishedAt":"2026-10-26T00:00:00Z","policies":[""" +
+                        """{"id":"attach-allow","attachable":true,"statements":[{"effect":"allow","action":"cosec:approve","resource":"doc/**"}]},""" +
+                        """{"id":"attach-deny","attachable":true,"statements":[{"effect":"deny","action":"cosec:approve","resource":"doc/**"}]}]}"""
+                    ).encodeToByteArray()
+            ),
+        )
+        val localViews = object : SnapshotViews {
+            override fun peek(key: ViewKey) = SnapshotView(
+                platformDoc,
+                null,
+                key.tenant?.let { tenantDoc },
+            )
+
+            override fun load(key: ViewKey) = CompletableFuture.completedFuture(peek(key))
+        }
+        var current = Memberships(Memberships.Source.PROVIDER, emptyMap(), emptyList())
+        val provider = MembershipProvider { _, _ -> MembershipAnswer.Known(current) }
+        val localPipeline = PipelineFixtures.pipeline(
+            authenticator = authenticator(authenticated(claims())),
+            engine = CoSecEngine,
+            views = localViews,
+        ) {
+            memberships(provider)
+        }
+        val localChecker = AuthorizationChecker(localPipeline)
+        val security = localPipeline.evaluate(facts("/orders/1")).security!!
+        val control = AppId("cosec-control")
+        val approve = Action("cosec", "approve")
+        val target = Resource("doc", "tenant/a", emptyMap())
+        val approver = AuthenticatedPrincipal(
+            PrincipalId("ada"),
+            PipelineFixtures.TENANT,
+            MembershipSource.Provider.UNCAPPED,
+        )
+        val allowPolicy = PolicyId("attach-allow")
+        val denyPolicy = PolicyId("attach-deny")
+
+        // 1. Approver did NOT hold `attach-allow` when approving, gained it afterwards -> MUST DENY.
+        val thenWithoutAllow = Memberships(Memberships.Source.PROVIDER, emptyMap(), emptyList())
+        current = Memberships(Memberships.Source.PROVIDER, emptyMap(), listOf(allowPolicy))
+        localChecker.decideAs(security, approver, thenWithoutAllow, control, approve, target)
+            .assert().isEqualTo(Decision.Deny(null))
+
+        // 2. Approver held `attach-allow` both then and now -> PERMIT.
+        val thenWithAllow = Memberships(Memberships.Source.PROVIDER, emptyMap(), listOf(allowPolicy))
+        current = Memberships(Memberships.Source.PROVIDER, emptyMap(), listOf(allowPolicy))
+        localChecker.decideAs(security, approver, thenWithAllow, control, approve, target)
+            .assert().isInstanceOf(Decision.Permit::class.java)
+
+        // 3. Approver held `attach-allow` then, lost it now -> DENY.
+        current = Memberships(Memberships.Source.PROVIDER, emptyMap(), emptyList())
+        localChecker.decideAs(security, approver, thenWithAllow, control, approve, target)
+            .assert().isEqualTo(Decision.Deny(null))
+
+        // 4. Approver still holds `attach-allow`, and also gained `attach-deny` -> DENY (second check on `now`).
+        current = Memberships(Memberships.Source.PROVIDER, emptyMap(), listOf(allowPolicy, denyPolicy))
+        localChecker.decideAs(security, approver, thenWithAllow, control, approve, target)
+            .assert().isInstanceOf(Decision.Deny::class.java)
     }
 }

@@ -42,7 +42,9 @@ import kotlin.random.Random
  *   statements have resource patterns the request's path may or may not match.
  */
 class ExternalAttributesPropertyTest {
-    private val seed = System.getProperty("cosec.external.seed")?.toLong() ?: SEED
+    private val iterations = Integer.getInteger("cosec.property.iterations", ITERATIONS)
+    private val seed = (System.getProperty("cosec.property.seed") ?: System.getProperty("cosec.external.seed"))?.toLong()
+        ?: SEED
     private val attributes = listOf(
         Attribute.external("ext.t.a", AttributeType.BOOL),
         Attribute.external("ext.t.b", AttributeType.STRING),
@@ -128,7 +130,7 @@ class ExternalAttributesPropertyTest {
     @Test
     fun unavailableAttributesNeverPermitAndThePlanIsComplete() {
         val random = Random(seed)
-        repeat(ITERATIONS) { iteration ->
+        repeat(iterations) { iteration ->
             val policies = List(random.nextInt(1, 5)) { policy(random, "p$it") }
             val boundaries = if (random.nextBoolean()) List(2) { boundary(random, "boundary$it") } else emptyList()
             val default = boundaries.firstOrNull()?.policyId?.value?.takeIf { random.nextInt(4) != 0 }

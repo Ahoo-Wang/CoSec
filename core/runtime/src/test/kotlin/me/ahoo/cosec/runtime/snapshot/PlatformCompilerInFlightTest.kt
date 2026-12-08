@@ -33,6 +33,7 @@ import me.ahoo.cosec.spi.snapshot.SnapshotCompiler
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.test.asserts.assert
 import org.junit.jupiter.api.RepeatedTest
+import java.time.Clock
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -81,7 +82,18 @@ class PlatformCompilerInFlightTest {
             }
         }
         val options = SnapshotOptions(revalidateInterval = QUIET_PASS, compileThreads = 2)
-        DocumentSnapshots.source(store, gated, options).use { source ->
+        SnapshotSource(
+            store,
+            SnapshotKey.Platform,
+            compiler,
+            DocumentSnapshots.families(gated, options),
+            options,
+            Clock.systemUTC(),
+            SnapshotMetrics.NOOP,
+            null,
+            null,
+            System::nanoTime,
+        ).use { source ->
             compiler.bind(source)
             val views = DocumentSnapshotViews(source, platformRequired = true)
             source.load().join()

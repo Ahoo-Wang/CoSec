@@ -92,6 +92,7 @@ internal class KeyStepBuilder<T : Any>(state: KeyState<T>, moment: KeyMoment, ke
     var moment: KeyMoment = moment
         private set
     var seen: Seen? = moment.seen
+    var onInstall: (() -> Unit)? = null
     private var emitted = ArrayList<KeyEffect<T>>(EXPECTED_EFFECTS)
 
     /** The state as the step leaves it so far: the one it started from when nothing changed. */
@@ -124,6 +125,7 @@ internal class KeyStepBuilder<T : Any>(state: KeyState<T>, moment: KeyMoment, ke
         changed = false
         this.moment = moment
         seen = moment.seen
+        onInstall = null
         // A step that answered a herd emitted an effect per waiter: a thread keeps no array that large for its life.
         if (emitted.size > MAX_KEPT_EFFECTS) emitted = ArrayList(EXPECTED_EFFECTS) else emitted.clear()
     }

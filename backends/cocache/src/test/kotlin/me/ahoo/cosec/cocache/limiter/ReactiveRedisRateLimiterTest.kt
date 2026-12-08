@@ -128,6 +128,24 @@ class ReactiveRedisRateLimiterTest {
         }
     }
 
+    /** Increasing a rule's `windowMillis` resets the counter instead of latching the smaller window's larger index. */
+    @Test
+    fun increasingWindowMillisResetsInsteadOfLatching() = runBlocking<Unit> {
+        val limiter = ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(factory), prefix)
+        val shortWindow = RateLimitSpec(1.0, 1L)
+        limiter.tryAcquire("rule", "client-1", shortWindow).allowed.assert().isTrue()
+        limiter.tryAcquire("rule", "client-1", shortWindow).allowed.assert().isFalse()
+
+        val longerWindow = RateLimitSpec(1.0, 60L)
+        val afterIncrease = limiter.tryAcquire("rule", "client-1", longerWindow)
+        afterIncrease.allowed.assert().isTrue()
+        afterIncrease.remaining.assert().isEqualTo(59)
+        val key = limiter.keyOf("rule", "client-1")
+        val expectedWindow = redisNow() / longerWindow.windowMillis
+        val storedWindow = checkNotNull(redis.opsForHash<String, String>().get(key, "w")).toLong()
+        kotlin.math.abs(storedWindow - expectedWindow).assert().isLessThanOrEqualTo(1L)
+    }
+
     /** OBL-4: different buckets are different keys, which spread over a cluster's slots. */
     @Test
     fun bucketsSpreadOverTheCluster() {

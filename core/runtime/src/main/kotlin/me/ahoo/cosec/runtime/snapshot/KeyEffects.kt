@@ -178,8 +178,16 @@ internal class KeyEffects<T : Any>(
         }
         val revision = read.document.revision
         val begin = System.nanoTime()
+        var onInstall: (() -> Unit)? = null
         val state: DocumentState<T> = try {
-            DocumentState.Present(compiler.compile(key, read.document))
+            if (key == SnapshotKey.Platform && compiler is PlatformCompiler) {
+                val result = compiler.compilePlatform(read.document)
+                onInstall = { compiler.install(result) }
+                @Suppress("UNCHECKED_CAST")
+                DocumentState.Present(result.compiled as T)
+            } else {
+                DocumentState.Present(compiler.compile(key, read.document))
+            }
         } catch (error: VirtualMachineError) {
             // RC1-43: installed as a document that does not compile, then rethrown to the pool.
             owner.offer(
@@ -206,7 +214,7 @@ internal class KeyEffects<T : Any>(
                 state is DocumentState.Present
             )
         } finally {
-            owner.offer(KeyEvent.Compiled(id, state))
+            owner.offer(KeyEvent.Compiled(id, state, onInstall))
         }
         // Between compilations the pool serves the hand-offs: a caller's event left by a spent budget waits at most for
         // the compilation a pool thread is running, not for the compilations queued behind it.
@@ -244,6 +252,7 @@ internal class KeyEffects<T : Any>(
             }
         } finally {
             owner.published(effect.previous, effect.entry)
+            effect.onInstall?.invoke()
         }
     }
 

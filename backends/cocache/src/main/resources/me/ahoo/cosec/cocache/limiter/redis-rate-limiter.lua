@@ -25,6 +25,12 @@ local stored = redis.call('HMGET', KEYS[1], 'w', 'c', 'p')
 local counted = tonumber(stored[1])
 local current = tonumber(stored[2]) or 0
 local previous = tonumber(stored[3]) or 0
+-- A stored window index far ahead of plausible clock skew comes from increasing windowMs on the same key
+-- (frozen by SNP-26): reset instead of latching the smaller window's much larger index.
+local maxSkewWindows = math.max(10, math.floor(86400000 / windowMs))
+if counted ~= nil and counted > window + maxSkewWindows then
+  counted = nil
+end
 if counted == nil or counted < window - 1 then
   current, previous = 0, 0
 elseif counted == window - 1 then

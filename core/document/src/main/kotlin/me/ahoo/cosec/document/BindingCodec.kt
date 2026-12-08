@@ -31,6 +31,7 @@ import me.ahoo.cosec.model.SubjectRef
 import me.ahoo.cosec.model.TenantId
 import me.ahoo.cosec.model.decision.DocumentKind
 import me.ahoo.cosec.spi.snapshot.SnapshotFormatException
+import me.ahoo.cosec.spi.snapshot.SnapshotKeyText
 import tools.jackson.databind.node.ObjectNode
 import java.time.Instant
 
@@ -51,7 +52,11 @@ internal object BindingCodec {
                 breakGlass = node.field("breakGlass")?.bool() ?: false,
             )
         } catch (error: IllegalArgumentException) {
-            throw SnapshotFormatException("${node.path}: binding [$id]: ${error.message}", error)
+            throw SnapshotFormatException(
+                "${SnapshotKeyText.printable(node.path)}: binding [${SnapshotKeyText.quoted(id)}]: " +
+                    SnapshotKeyText.message(error.message.orEmpty()),
+                error,
+            )
         }
     }
 
@@ -59,7 +64,7 @@ internal object BindingCodec {
         if (node.json.isString) {
             val text = node.text()
             if (text != WILDCARD) {
-                node.fail("a subject is $WILDCARD, a principal or a role, not [$text]")
+                node.fail("a subject is $WILDCARD, a principal or a role, not [${SnapshotKeyText.quoted(text)}]")
             }
             return SubjectRef.Anyone
         }

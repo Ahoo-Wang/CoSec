@@ -143,17 +143,15 @@ object ShadowCodec {
         ResidentDocuments(
             node.need("instance").text(),
             Instant.parse(node.need("at").text()),
-            node.need("documents").properties().associate { (key, revision) ->
+            node.need("documents").obj("documents").properties().associate { (key, revision) ->
                 documentKey(key) to (revision.long().takeIf { it > 0 } ?: throw malformed("a revision is not positive"))
             },
         )
     }
 
     /** A status's acknowledged windows: an array of window ids, each a string. */
-    private fun windows(node: JsonNode): Set<String> {
-        if (!node.isArray) throw malformed("windows is not an array")
-        return node.values().mapTo(LinkedHashSet()) { it.text() }
-    }
+    private fun windows(node: JsonNode): Set<String> =
+        node.arr("windows").values().mapTo(LinkedHashSet()) { it.text() }
 
     private fun report(report: ShadowReport): ObjectNode = StoredFormat.write(factory.objectNode()).apply {
         put("window", report.window)
@@ -178,9 +176,12 @@ object ShadowCodec {
             instance = instance,
             counts = node.need(
                 "counts"
+            ).obj(
+                "counts"
             ).properties().associate { (outcome, count) -> ShadowOutcome.valueOf(outcome) to count.count() },
-            samples = node.need("samples").properties().associate { (outcome, samples) ->
-                ShadowOutcome.valueOf(outcome) to samples.values().map { sample ->
+            samples = node.need("samples").obj("samples").properties().associate { (outcome, samples) ->
+                val key = ShadowOutcome.valueOf(outcome)
+                key to samples.arr("samples.${key.name}").values().map { sample ->
                     if (!sample.isObject) throw malformed("a sample is not an object")
                     ShadowSample(
                         sample.need("tenant").text(),
@@ -194,7 +195,7 @@ object ShadowCodec {
                     )
                 }
             },
-            baseRevisions = node.need("baseRevisions").values().map { it.long() }.toSet(),
+            baseRevisions = node.need("baseRevisions").arr("baseRevisions").values().map { it.long() }.toSet(),
             first = node.get("first")?.let { Instant.parse(it.text()) },
             last = node.get("last")?.let { Instant.parse(it.text()) },
         )
@@ -247,17 +248,24 @@ object ShadowCodec {
 
     private fun JsonNode.text(): String = if (isString) asString() else throw malformed("$shown is not a string")
 
-    private fun JsonNode.long(): Long = if (isIntegralNumber) asLong() else throw malformed("$shown is not an integer")
+    private fun JsonNode.long(): Long =
+        if (isIntegralNumber && canConvertToLong()) asLong() else throw malformed("$shown is not an integer")
 
     /** A count is never negative: summed over instances, a negative one would cancel another instance's (review). */
     private fun JsonNode.count(): Long = long().takeIf { it >= 0 } ?: throw malformed("$shown is not a count")
 
     /** The error of [reason], thrown where it is found (`throw malformed(…)`), so coverage sees the refusal run. */
-    private fun malformed(reason: String): SnapshotFormatException = SnapshotFormatException(
+    internal fun malformed(reason: String): SnapshotFormatException = SnapshotFormatException(
         // The reason quotes stored content: its control characters are escaped (RC1-15).
         "A shadow value is malformed: ${SnapshotKeyText.printable(reason)}."
     )
 }
+
+private fun JsonNode.obj(what: String): JsonNode =
+    if (isObject) this else throw ShadowCodec.malformed("$what is not an object")
+
+private fun JsonNode.arr(what: String): JsonNode =
+    if (isArray) this else throw ShadowCodec.malformed("$what is not an array")
 
 /** The samples of a report, by outcome, in the outcomes' order. */
 private fun ObjectNode.putSamples(byOutcome: Map<ShadowOutcome, List<ShadowSample>>) {

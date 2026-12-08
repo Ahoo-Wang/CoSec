@@ -18,11 +18,13 @@
         },
         "exp": {
           "description": "When the credential expires.",
+          "maximum": 253402300799,
           "minimum": 0,
           "type": "integer"
         },
         "iat": {
           "description": "When the credential was issued, a token's iat: never after exp. Absent when the credential does not say.",
+          "maximum": 253402300799,
           "minimum": 0,
           "type": "integer"
         },
@@ -60,6 +62,7 @@
           "properties": {
             "auth_time": {
               "description": "When the user signed in, by the session's clock.",
+              "maximum": 253402300799,
               "minimum": 0,
               "type": "integer"
             },
@@ -138,6 +141,7 @@
     },
     "iat": {
       "description": "When the gateway made the header.",
+      "maximum": 253402300799,
       "minimum": 0,
       "type": "integer"
     },

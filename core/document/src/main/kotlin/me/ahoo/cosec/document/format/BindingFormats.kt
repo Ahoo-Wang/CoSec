@@ -115,7 +115,6 @@ internal object BindingFormats {
                             listOf(
                                 StringType(enum = listOf("*"), description = "Anyone, anonymous principals included."),
                                 principal,
-                                ref(BINDING, "roleSubject"),
                             ),
                         ),
                         required = true,

@@ -308,6 +308,57 @@ class CompiledDocumentTest {
             .assert().containsExactlyInAnyOrder("x-zone", "x-plan")
     }
 
+    /** `RTE-5`: catch-all DENYs and rate limits reading mapped action/resource attributes are reported, policy conditions included. */
+    @Test
+    fun `mappedVocabularyStatements checks policy conditions and action service or resource type`() {
+        val compiler = PolicyCompiler()
+        fun denyAll(id: String, policyCondition: Condition? = null, statementCondition: Condition? = null) =
+            compiler.compile(
+                PolicyId(id),
+                policyCondition,
+                listOf(StatementSource("s0", Effect.DENY, listOf("*"), condition = statementCondition)),
+            )
+        fun rateLimit(id: String, condition: Condition) = compiler.rateLimit(
+            DocumentKind.PLATFORM,
+            "",
+            RateLimitSource(
+                id,
+                StatementSource(id, Effect.DENY, listOf("*"), condition = condition),
+                null,
+                RateLimitSpec(1.0),
+            ),
+        )
+        val policies = listOf(
+            denyAll("p-verb", policyCondition = Condition.Eq("action.verb", Literal.Str("DELETE"))),
+            denyAll("p-svc", policyCondition = Condition.Eq("action.service", Literal.Str("http"))),
+            denyAll("p-type", policyCondition = Condition.Eq("resource.type", Literal.Str("http"))),
+            denyAll("p-id", policyCondition = Condition.Eq("resource.id", Literal.Str("/admin"))),
+            denyAll("s-svc", statementCondition = Condition.Eq("action.service", Literal.Str("http"))),
+            denyAll("s-type", statementCondition = Condition.Eq("resource.type", Literal.Str("http"))),
+            denyAll("s-subj", policyCondition = Condition.Eq("subject.id", Literal.Str("alice"))),
+            compiler.compile(
+                PolicyId("allow-svc"),
+                Condition.Eq("action.service", Literal.Str("http")),
+                listOf(StatementSource("s0", Effect.ALLOW, listOf("*"))),
+            ),
+        )
+        val limits = listOf(
+            rateLimit("rl-svc", Condition.Eq("action.service", Literal.Str("http"))),
+            rateLimit("rl-type", Condition.Eq("resource.type", Literal.Str("http"))),
+        )
+        CompiledDocument.platform(policies, emptyList(), limits).mappedVocabularyStatements().assert()
+            .containsExactlyInAnyOrder(
+                "DENY p-verb#0",
+                "DENY p-svc#0",
+                "DENY p-type#0",
+                "DENY p-id#0",
+                "DENY s-svc#0",
+                "DENY s-type#0",
+                "rate limit platform/rl-svc",
+                "rate limit platform/rl-type",
+            )
+    }
+
     private fun globsAllow(compiler: PolicyCompiler, statements: Int): CompiledPolicy {
         val id = PolicyId("boundary")
         return CompiledPolicy(

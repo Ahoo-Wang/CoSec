@@ -298,7 +298,7 @@ class IdentityGateTest {
     @Test
     fun `an identity whose tenant can be no tenant id is refused`() {
         for (tenant in listOf("acme/west", "a:b")) {
-            evaluate(IdentityCodec.encode(identity.copy(tenant = tenant))).problem().assert()
+            evaluate(rawHeader(tenant = tenant)).problem().assert()
                 .describedAs(tenant).isEqualTo("400 invalid-request")
         }
         evaluate(IdentityCodec.encode(identity.copy(tenant = "acme west"))).proceed.assert().isTrue()
@@ -321,5 +321,62 @@ class IdentityGateTest {
 
         run("get", "/orders/1").problem().assert().isEqualTo("400 invalid-request")
         run("GET", "/orders/../admin").problem().assert().isEqualTo("400 invalid-request")
+    }
+
+    /**
+     * `IDN-12`, `IDN-38`, `SCP-9`: malformed identity values (wildcard or reserved space, reserved or blank subject,
+     * invalid app, unpaired surrogates, invalid stated memberships) fail closed cleanly as HTTP 400 `invalid-request`,
+     * never uncaught `IllegalArgumentException` -> 500.
+     */
+    @Test
+    fun `malformed identity values fail closed as 400 invalid-request`() {
+        val facts = HttpFacts("GET", "/orders", null, Headers.EMPTY, Cookies.EMPTY, "10.0.0.1", HostScope(null))
+        // Wildcard space "*" would otherwise throw IllegalArgumentException in SpaceId("*") -> 500.
+        evaluate(rawHeader(space = "*")).problem().assert().isEqualTo("400 invalid-request")
+        evaluate(rawHeader(space = "(default)")).problem().assert().isEqualTo("400 invalid-request")
+        evaluate(rawHeader(sub = "(0)")).problem().assert().isEqualTo("400 invalid-request")
+        evaluate(rawHeader(sub = "(platform)")).problem().assert().isEqualTo("400 invalid-request")
+        evaluate(rawHeader(app = "*")).problem().assert().isEqualTo("400 invalid-request")
+        evaluate(rawHeader(app = "order/sub")).problem().assert().isEqualTo("400 invalid-request")
+
+        val badIdentities = listOf(
+            identity.copy(space = "*"),
+            identity.copy(space = "(default)"),
+            identity.copy(space = "team\uD800"),
+            identity.copy(subject = "(0)"),
+            identity.copy(subject = "(platform)"),
+            identity.copy(subject = ""),
+            identity.copy(subject = "   "),
+            identity.copy(subject = "alice\uD800"),
+            identity.copy(app = "*"),
+            identity.copy(app = "order/sub"),
+            identity.copy(roles = setOf("")),
+            identity.copy(roles = setOf("clerk\uD800")),
+            identity.copy(credential = identity.credential.copy(id = "")),
+            identity.copy(credential = identity.credential.copy(id = "t1\uD800")),
+            identity.copy(memberships = Identity.Memberships(mapOf("*" to setOf("auditor")), emptyList())),
+            identity.copy(memberships = Identity.Memberships(mapOf("(default)" to setOf("auditor")), emptyList())),
+            identity.copy(memberships = Identity.Memberships(mapOf("emea" to setOf("")), emptyList())),
+            identity.copy(memberships = Identity.Memberships(emptyMap(), listOf(""))),
+            identity.copy(memberships = Identity.Memberships(emptyMap(), listOf("p\uD800"))),
+        )
+        for (bad in badIdentities) {
+            val admission = gate.admit(bad, "r-bad", facts)
+            admission.assert().describedAs(bad.toString()).isInstanceOf(IdentityGate.Admission.Refused::class.java)
+            (admission as IdentityGate.Admission.Refused).type.assert().isEqualTo(ProblemType.INVALID_REQUEST)
+        }
+    }
+
+    private fun rawHeader(
+        tenant: String = "acme",
+        sub: String = "alice",
+        app: String = "order",
+        space: String = "team-a",
+    ): String {
+        val exp = now.plusSeconds(3600).epochSecond
+        val iat = now.minusSeconds(1).epochSecond
+        val json = """{"v":1,"tenant":"$tenant","sub":"$sub","scope":{"app":"$app","space":"$space"},""" +
+            """"roles":["clerk"],"auth":{"method":"jwt","jti":"t1","exp":$exp},"iat":$iat,"rid":"r1"}"""
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(json.encodeToByteArray())
     }
 }
