@@ -64,7 +64,8 @@ internal sealed interface KeyEffect<out T : Any> {
     data class Install<out T : Any>(
         val entry: SnapshotEntry<T>,
         val previous: SnapshotEntry<T>?,
-        val regressedFrom: Seen?
+        val regressedFrom: Seen?,
+        val onInstall: (() -> Unit)? = null,
     ) : KeyEffect<T>
 
     /** A metric that is not an install's. */

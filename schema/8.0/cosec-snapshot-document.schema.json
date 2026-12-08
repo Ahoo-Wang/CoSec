@@ -563,9 +563,6 @@
                 "tenant"
               ],
               "type": "object"
-            },
-            {
-              "$ref": "cosec-binding.schema.json#/definitions/roleSubject"
             }
           ]
         }

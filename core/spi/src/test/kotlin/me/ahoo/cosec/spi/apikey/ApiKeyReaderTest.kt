@@ -70,6 +70,15 @@ class ApiKeyReaderTest {
         assertThrows<IllegalArgumentException> { ApiKey("", "svc", "acme", null, null) }
     }
 
+    /** `IDN-12`: an API key never names a reserved principal id such as the anonymous sentinel `(0)`. */
+    @Test
+    fun aKeyRejectsReservedPrincipalIds() {
+        for (principal in listOf("(0)", "(platform)", "(custom)")) {
+            assertThrows<IllegalArgumentException> { ApiKey("k", principal, "acme", null, null) }.message.assert()
+                .contains("reserved for CoSec")
+        }
+    }
+
     /**
      * Stored keys are looked up by this hash: it must never change. SHA-256 of the key's UTF-8 bytes, lower-case hex,
      * pinned against vectors computed elsewhere (Python's hashlib).

@@ -3,13 +3,13 @@
 # Tests: :cocache:test --tests me.ahoo.cosec.cocache.StoredFormatTest
 
 diff --git a/core/document/src/main/kotlin/me/ahoo/cosec/document/json/CoSecJson.kt b/core/document/src/main/kotlin/me/ahoo/cosec/document/json/CoSecJson.kt
-index f7c6841e..2e414dcd 100644
 --- a/core/document/src/main/kotlin/me/ahoo/cosec/document/json/CoSecJson.kt
 +++ b/core/document/src/main/kotlin/me/ahoo/cosec/document/json/CoSecJson.kt
-@@ -31,6 +31,5 @@ import tools.jackson.module.kotlin.jsonMapper
+@@ -33,7 +33,6 @@
  object CoSecJson {
      val mapper: JsonMapper = jsonMapper {
          findAndAddModules()
 -        enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+         enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
      }
  }

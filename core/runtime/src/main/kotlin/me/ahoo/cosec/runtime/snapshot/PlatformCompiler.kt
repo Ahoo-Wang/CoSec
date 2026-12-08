@@ -46,7 +46,13 @@ class PlatformCompiler(
     private val principalBindingLimit: Int = PolicyDocumentCompiler.DEFAULT_PRINCIPAL_BINDING_LIMIT,
     private val credentialHeaders: Set<String> = emptySet(),
 ) : SnapshotCompiler<CompiledDocument>, CompileInputs {
-    private class Inputs(val signature: List<Any>, val compiler: PolicyDocumentCompiler)
+    internal class Inputs(val signature: List<Any>, val compiler: PolicyDocumentCompiler)
+
+    internal class CompiledPlatform(val compiled: CompiledDocument, val revision: Long, val inputs: Inputs)
+
+    /** Tests only: runs on the compile thread after a platform document compiles and before it is returned. */
+    @Volatile
+    internal var afterPlatformCompile: ((SnapshotDocument) -> Unit)? = null
 
     /** The revision of the platform document whose limits and attributes are the live inputs; null before one compiled. */
     @Volatile
@@ -67,24 +73,41 @@ class PlatformCompiler(
     val current: PolicyDocumentCompiler get() = inputs.compiler
 
     /**
-     * The bound source's entry point, and only its: compiling the platform makes its limits and attributes the live
-     * inputs of this instance. A staged candidate goes through [compileCandidate].
+     * Compiles [document] for [key] without mutating live inputs or triggering recompilation (`SNP-2`). Live inputs
+     * change only when [SnapshotKey.Platform] is actually installed on the Platform key's serialized drain ([install]).
+     * A staged candidate goes through [compileCandidate].
      */
     override fun compile(key: SnapshotKey, document: SnapshotDocument): CompiledDocument {
         if (key != SnapshotKey.Platform) {
             return inputs.compiler.compile(key, document)
         }
+        return compilePlatform(document).compiled
+    }
+
+    /**
+     * Pure compilation of [SnapshotKey.Platform] for [KeyEffects]: returns the compiled document alongside the derived
+     * [Inputs] so [install] can apply them strictly when the Platform key's serialized drain installs this revision.
+     */
+    internal fun compilePlatform(document: SnapshotDocument): CompiledPlatform {
         val platform = platformOf(document)
         val next = inputsOf(platform)
         // The platform itself compiles against its own limits and attributes: a platform that breaks them fails here.
         val compiled = next.compiler.compile(platform)
+        afterPlatformCompile?.invoke(document)
+        return CompiledPlatform(compiled, document.revision, next)
+    }
+
+    /**
+     * Applies [compiled]'s limits and attributes as the live inputs of this instance and recompiles dependent app and
+     * tenant documents if they changed. Called strictly on the Platform key's serialized drain when [compiled] installs.
+     */
+    internal fun install(compiled: CompiledPlatform) {
         val previous = inputs
-        platformRevision = document.revision
-        if (previous.signature != next.signature) {
-            inputs = next
+        platformRevision = compiled.revision
+        if (previous.signature != compiled.inputs.signature) {
+            inputs = compiled.inputs
             recompileDependents()
         }
-        return compiled
     }
 
     /** An app or tenant document compiles against the platform's limits and attributes; the platform against its own. */

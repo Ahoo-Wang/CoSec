@@ -167,11 +167,14 @@ object IdentityCodec {
         }
         root.get(IdentityCrit.MEMBER)?.let { IdentityCrit.check(it, root) }
         val scope = root.need("scope").also { it.objectAt("$.scope") }
-        val space = scope.need("space").text("$.scope.space")
+        val tenant = WrittenIdentity.tenant(root.need("tenant").name("$.tenant"))
+        val subject = WrittenIdentity.subject(root.need("sub").name("$.sub"))
+        val app = WrittenIdentity.app(scope.need("app").text("$.scope.app"))
+        val space = WrittenIdentity.space(scope.need("space").text("$.scope.space"))
         return Identity(
-            tenant = root.need("tenant").name("$.tenant"),
-            subject = root.need("sub").name("$.sub"),
-            app = scope.need("app").text("$.scope.app"),
+            tenant = tenant,
+            subject = subject,
+            app = app,
             space = space,
             roles = roles(root.need("roles"), "$.roles"),
             credential = credential(root.need("auth")),
@@ -254,8 +257,19 @@ object IdentityCodec {
                     }
                 }
                 value.isBoolean -> value.booleanValue()
-                value.isIntegralNumber -> value.longValue()
-                value.isNumber -> value.doubleValue()
+                value.isIntegralNumber -> {
+                    if (!value.canConvertToLong()) {
+                        throw malformed("$.claims.${QuotedText.of(name)} is out of integer range")
+                    }
+                    value.longValue()
+                }
+                value.isNumber -> {
+                    val number = value.doubleValue()
+                    if (!number.isFinite()) {
+                        throw malformed("$.claims.${QuotedText.of(name)} is not a finite number")
+                    }
+                    number
+                }
                 else -> throw malformed("$.claims.${QuotedText.of(name)} is not a string, number or boolean")
             }
         }

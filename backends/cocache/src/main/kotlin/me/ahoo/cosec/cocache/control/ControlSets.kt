@@ -28,6 +28,7 @@ import me.ahoo.cosec.spi.shadow.StagedCandidates
 import me.ahoo.cosec.spi.snapshot.SnapshotFormatException
 import me.ahoo.cosec.spi.snapshot.SnapshotKey
 import me.ahoo.cosec.spi.snapshot.SnapshotKeyText
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The sets of record of [CoCacheControlStore]: the back-references, one set per policy ([ReferrerMemberCodec]), and the
@@ -109,6 +110,8 @@ internal class ControlSets(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun <T> failClosed(what: String, block: suspend () -> T): T = try {
         block()
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: RuntimeException) {
         val chain = generateSequence<Throwable>(error) { it.cause }.toList()
         when {

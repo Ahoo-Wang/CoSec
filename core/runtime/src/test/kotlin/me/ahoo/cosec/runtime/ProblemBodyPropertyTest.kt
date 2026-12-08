@@ -51,13 +51,16 @@ import kotlin.random.Random
  */
 class ProblemBodyPropertyTest {
     private val json = JsonMapper.builder().build()
-    private val seed = System.getProperty("cosec.problem.seed")?.toLong() ?: SEED
+    private val iterations = Integer.getInteger("cosec.property.iterations", ITERATIONS)
+    private val seed = System.getProperty("cosec.property.seed")?.toLong()
+        ?: System.getProperty("cosec.problem.seed")?.toLong()
+        ?: SEED
 
     @Test
     fun problemBodiesHoldOnlyTheAllowedMembers() {
         val random = Random(seed)
         val types = HashSet<ProblemType>()
-        repeat(ITERATIONS) { iteration ->
+        repeat(iterations) { iteration ->
             val marker = "MARK${random.nextInt(100_000, 1_000_000)}x"
             val requestId = randomString(random)
             val traceId = if (random.nextBoolean()) randomString(random) else null

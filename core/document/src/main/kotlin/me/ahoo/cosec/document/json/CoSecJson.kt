@@ -15,6 +15,7 @@ package me.ahoo.cosec.document.json
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import tools.jackson.core.StreamReadFeature
+import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.json.JsonMapper
 import tools.jackson.module.kotlin.jsonMapper
 
@@ -25,12 +26,14 @@ import tools.jackson.module.kotlin.jsonMapper
  * (RFC 0011 D3, §5).
  *
  * Every read refuses an object with a duplicate key (`DOC-5`, RC1-44): `{"roles":["viewer"],…,"roles":null}` would
- * otherwise read as its last value, an API key without its cap, whichever value the writer meant.
+ * otherwise read as its last value, an API key without its cap, whichever value the writer meant. Trailing tokens after
+ * the root JSON value are refused as well.
  */
 @InternalCoSecApi
 object CoSecJson {
     val mapper: JsonMapper = jsonMapper {
         findAndAddModules()
         enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+        enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     }
 }

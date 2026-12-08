@@ -305,6 +305,7 @@ class RouteMapTest {
             """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":""}]}|non-empty string""",
             """{"service":"order","routes":[{"method":1,"path":"/a","action":"order:a","resource":"order"}]}|$.routes[0].method""",
             """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":"order","x":1}]}|unknown field [x]""",
+            """{"service":"order","routes":[{"method":"GET","path":"/a","action":"order:a","resource":"order"}]} {}|not a JSON document""",
         ],
     )
     fun `a malformed file does not load`(json: String, message: String) {

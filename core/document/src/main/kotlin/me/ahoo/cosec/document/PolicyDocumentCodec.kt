@@ -32,6 +32,7 @@ import me.ahoo.cosec.model.condition.ConditionLimits
 import me.ahoo.cosec.model.decision.DocumentKind
 import me.ahoo.cosec.spi.snapshot.SnapshotDocument
 import me.ahoo.cosec.spi.snapshot.SnapshotFormatException
+import me.ahoo.cosec.spi.snapshot.SnapshotKeyText
 import tools.jackson.core.JacksonException
 import tools.jackson.core.StreamReadFeature
 import tools.jackson.databind.JsonNode
@@ -74,7 +75,10 @@ object PolicyDocumentCodec {
         val tree = try {
             reader.readTree(bytes)
         } catch (error: JacksonException) {
-            throw SnapshotFormatException("$ROOT: not a JSON document: ${error.originalMessage}", error)
+            throw SnapshotFormatException(
+                "$ROOT: not a JSON document: ${SnapshotKeyText.message(error.originalMessage.orEmpty())}",
+                error
+            )
         }
         return decode(kind, owner, tree ?: throw SnapshotFormatException("$ROOT: the document is empty"))
     }

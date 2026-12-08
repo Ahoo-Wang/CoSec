@@ -214,6 +214,9 @@ class ChangeListenerLane internal constructor(
             failed(entry, e)
         } catch (e: Exception) {
             failed(entry, e)
+        } catch (e: Throwable) {
+            // An Error too: nothing restarts this consumer, and exiting would deadlock future gated REQUIRED changes.
+            failed(entry, ChangeAuditException(e.message ?: e.javaClass.simpleName, e))
         }
     }
 

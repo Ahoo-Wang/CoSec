@@ -49,10 +49,11 @@ fun interface TestIndex {
  *    or `timing` rule ([GUARDED_LEVELS]) has no scenarios and needs a property or guard instead: what it constrains is
  *    how a module is built, how an instance starts, or how concurrent loads interleave, which no scenario runner drives;
  * 2. every scenario names rules of the registry, none of them superseded, and uses a known polarity and level;
- * 3. every property test and guard the registry names exists;
+ * 3. every property test and guard the registry names exists, and every property test reads [ITERATIONS] so
+ *    `propertyStress` scales it;
  * 4. the pending rules are reported with their PR;
  * 5. a guarded rule is covered by the tests its own file names, each a named test JUnit runs (not a bare class), and a
- *    `timing` rule by at least one property test that `propertyStress` scales. No runner checks that such a test does
+ *    `timing` rule by at least one property test. No runner checks that such a test does
  *    what the rule says, so naming one is reviewed where it is written: in the rule's file, `rules/<FAMILY>/<ID>.json`.
  *    No list is kept beside the registry (2026-11-24): one derived from the registry could never disagree with it.
  */
@@ -91,7 +92,9 @@ object RuleCoverage {
             return
         }
         for (reference in rule.properties + rule.guards) checkGuard(name, reference, tests, errors)
-        if (rule.level == TIMING) checkTiming(name, rule, tests, errors)
+        if (rule.level == TIMING && rule.properties.isEmpty()) {
+            errors += "$name names no property test"
+        }
     }
 
     /** One test, not a class, and one JUnit runs. A missing test is reported by [checkRules]. */
@@ -106,17 +109,6 @@ object RuleCoverage {
         }
     }
 
-    private fun checkTiming(name: String, rule: RuleEntry, tests: TestIndex, errors: MutableList<String>) {
-        if (rule.properties.isEmpty()) errors += "$name names no property test"
-        for (reference in rule.properties) {
-            val test = Reference.of(reference) ?: continue
-            if (!tests.scalesWithIterations(test.module, test.testClass)) {
-                errors += "$name names $reference, whose class does not read $ITERATIONS, so propertyStress " +
-                    "does not scale it"
-            }
-        }
-    }
-
     private fun checkRules(rules: List<RuleEntry>, tests: TestIndex, errors: MutableList<String>): Map<String, RuleEntry> {
         val byId = LinkedHashMap<String, RuleEntry>()
         for (rule in rules) {
@@ -126,7 +118,16 @@ object RuleCoverage {
             if (rule.superseded != null && rules.none { it.id == rule.superseded }) {
                 errors += "Rule ${rule.id} is superseded by ${rule.superseded}, which is not registered"
             }
-            for (reference in rule.properties + rule.guards) {
+            for (reference in rule.properties) {
+                val test = Reference.of(reference)
+                if (test == null || !tests.exists(test.module, test.testClass, test.name)) {
+                    errors += "Rule ${rule.id} names test $reference, which does not exist"
+                } else if (!tests.scalesWithIterations(test.module, test.testClass)) {
+                    errors += "Rule ${rule.id} names property test $reference, whose class does not read " +
+                        "$ITERATIONS, so propertyStress does not scale it"
+                }
+            }
+            for (reference in rule.guards) {
                 if (!exists(reference, tests)) errors += "Rule ${rule.id} names test $reference, which does not exist"
             }
         }

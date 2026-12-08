@@ -148,6 +148,31 @@ class AuthenticatedPrincipalTest {
         }
     }
 
+    /** `IDN-12` & `SCP-13`: public constructors reject empty/reserved principal ids and invalid tenant ids. */
+    @Test
+    fun publicConstructorsEnforcePrincipalAndTenantInvariants() {
+        for (id in listOf("", " ", "(0)", "(platform)", "(custom)")) {
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId(id), TenantId("acme"), MembershipSource.Provider.UNCAPPED)
+            }
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId(id), TenantId("acme"), null)
+            }
+        }
+        for (tenant in listOf("", " ", "*", "acme/other", "acme:other", "acme\nother", "x".repeat(129))) {
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId("alice"), TenantId(tenant), MembershipSource.Provider.UNCAPPED)
+            }
+            assertThrownBy<IllegalArgumentException> {
+                AuthenticatedPrincipal(PrincipalId("alice"), TenantId(tenant), null)
+            }
+        }
+        // CoSec's reserved tenant ids remain valid document owners.
+        AuthenticatedPrincipal(PrincipalId("alice"), TenantId.DEFAULT, null).tenant.assert().isEqualTo(TenantId.DEFAULT)
+        AuthenticatedPrincipal(PrincipalId("alice"), TenantId.PLATFORM, MembershipSource.Provider.UNCAPPED).tenant
+            .assert().isEqualTo(TenantId.PLATFORM)
+    }
+
     /** The kind a credential named [method] is declared with: a workload's for the names that are one by construction. */
     private fun kindOf(method: Identity.Method) =
         if (method == Identity.Method.API_KEY || method == Identity.Method.SERVICE) {
