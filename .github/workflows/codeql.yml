@@ -87,7 +87,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: java-kotlin
           build-mode: manual
@@ -109,7 +109,7 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:java-kotlin
 
@@ -133,7 +133,7 @@ jobs:
 
       - name: Initialize CodeQL
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: javascript-typescript
           build-mode: none
@@ -142,6 +142,6 @@ jobs:
 
       - name: Perform CodeQL Analysis
         if: steps.decide.outputs.analyse == 'true'
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:javascript-typescript
