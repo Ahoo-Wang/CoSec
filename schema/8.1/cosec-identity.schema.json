@@ -1,0 +1,281 @@
+{
+  "$id": "https://cosec.ahoo.me/schema/8.1/cosec-identity.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": {
+    "description": "A member a later 8.x version adds: a reader that does not know it ignores it, unless `crit` names it."
+  },
+  "description": "The JSON of the `CoSec-Identity` header (base64url, no padding) a gateway sets on a permitted request: who the caller is, the scope the gateway decided in and what the caller is a member of. Never a credential, a policy's content or an attribute value. Passing this schema is necessary, not sufficient: the compiler also checks what JSON Schema cannot express, such as unique ids, time zones and expression syntax, so compile or load the document too.",
+  "properties": {
+    "auth": {
+      "additionalProperties": {
+        "description": "A member a later 8.x version adds: a reader that does not know it ignores it, unless `crit` names it."
+      },
+      "properties": {
+        "capped": {
+          "const": true,
+          "description": "`true` for a credential with a role cap (an API key with `roles`): the roles above are capped by it. Absent for every other credential, never `false`.",
+          "type": "boolean"
+        },
+        "exp": {
+          "description": "When the credential expires.",
+          "maximum": 253402300799,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "iat": {
+          "description": "When the credential was issued, a token's iat: never after exp. Absent when the credential does not say.",
+          "maximum": 253402300799,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jti": {
+          "description": "The token or API key id.",
+          "examples": [
+            "0TEC7Hw00001zR0"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "description": "Whose credential it is (IDN-44): `person`, or a workload's for any other value or none, which never approves, is never the trust root and has no break-glass. `api-key` and `service` are a workload's: declared a person's, the header is refused. CoSec's writers always write it.",
+          "examples": [
+            "workload"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "method": {
+          "description": "How the principal authenticated: `jwt`, `api-key` and `service` are CoSec's own, `api-key` and `service` a workload's credential, and an authenticator of another credential names its own.",
+          "examples": [
+            "jwt",
+            "api-key",
+            "service"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "additionalProperties": {
+            "description": "A member a later 8.x version adds: a reader that does not know it ignores it, unless `crit` names it."
+          },
+          "description": "The session of CoSec's own token (method jwt, with iat), which a tenant switch behind the gateway issues from. Absent for any other credential.",
+          "properties": {
+            "auth_time": {
+              "description": "When the user signed in, by the session's clock.",
+              "maximum": 253402300799,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "generation": {
+              "description": "Which generation of the session the token is.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "sid": {
+              "description": "The session id.",
+              "examples": [
+                "0TEC5Hw00001zR0"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "sid",
+            "auth_time",
+            "generation"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "method",
+        "jti",
+        "exp"
+      ],
+      "type": "object"
+    },
+    "claims": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "examples": [
+              "Alice",
+              "alice@example.com"
+            ],
+            "maxLength": 1024,
+            "type": "string"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
+      "description": "The token claims `cosec.gateway.identity.claims` names.",
+      "propertyNames": {
+        "examples": [
+          "name",
+          "email"
+        ],
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "crit": {
+      "description": "The paths of the members a reader must understand (IDN-41): a reader that does not know one refuses the header (503) rather than read it without the member. Absent when there is none, as from every 8.0 writer: every member of 8.0 is one every 8.x reader knows.",
+      "items": {
+        "examples": [
+          "v",
+          "rid"
+        ],
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "iat": {
+      "description": "When the gateway made the header.",
+      "maximum": 253402300799,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "memberships": {
+      "additionalProperties": {
+        "description": "A member a later 8.x version adds: a reader that does not know it ignores it, unless `crit` names it."
+      },
+      "description": "What the principal is a member of besides `roles` (IDN-39), empty when nothing: CoSec's writers write it, but for a relay of an identity forwarded without it, which leaves it out (IDN-42); a host that decides on the identity refuses one without it.",
+      "properties": {
+        "attachments": {
+          "description": "The ids of the policies the principal attaches, in the order its memberships name them.",
+          "items": {
+            "examples": [
+              "suspended-from-publishing"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "spaces": {
+          "additionalProperties": {
+            "items": {
+              "examples": [
+                "auditor",
+                "suspended"
+              ],
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": "The roles in each other space, by space id (empty for the default space). Never the scope's own space, whose roles are `roles`; never `*`.",
+          "propertyNames": {
+            "examples": [
+              "emea",
+              "apac"
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "spaces",
+        "attachments"
+      ],
+      "type": "object"
+    },
+    "rid": {
+      "description": "The gateway's CoSec-Request-Id, never blank.",
+      "examples": [
+        "0TEC7Hw00001zR0"
+      ],
+      "minLength": 1,
+      "type": "string"
+    },
+    "roles": {
+      "description": "The roles effective in that scope after membership resolution.",
+      "items": {
+        "examples": [
+          "clerk",
+          "admin"
+        ],
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "scope": {
+      "additionalProperties": {
+        "description": "A member a later 8.x version adds: a reader that does not know it ignores it, unless `crit` names it."
+      },
+      "description": "The scope the gateway decided in, resolved; empty strings for no app and the default space.",
+      "properties": {
+        "app": {
+          "examples": [
+            "order",
+            ""
+          ],
+          "type": "string"
+        },
+        "space": {
+          "examples": [
+            "",
+            "team-a"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "space"
+      ],
+      "type": "object"
+    },
+    "sub": {
+      "description": "The principal's id, never blank (IDN-38).",
+      "examples": [
+        "alice",
+        "svc-billing"
+      ],
+      "minLength": 1,
+      "type": "string"
+    },
+    "tenant": {
+      "description": "The principal's tenant, never blank.",
+      "examples": [
+        "acme",
+        "(platform)"
+      ],
+      "minLength": 1,
+      "type": "string"
+    },
+    "v": {
+      "const": 1,
+      "description": "The format version.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "tenant",
+    "sub",
+    "scope",
+    "roles",
+    "auth",
+    "iat",
+    "rid"
+  ],
+  "title": "CoSec Identity Schema",
+  "type": "object"
+}
