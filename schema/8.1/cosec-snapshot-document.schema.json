@@ -1,0 +1,1348 @@
+{
+  "$id": "https://cosec.ahoo.me/schema/8.1/cosec-snapshot-document.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/platformDocument"
+    },
+    {
+      "$ref": "#/definitions/tenantDocument"
+    },
+    {
+      "$ref": "#/definitions/appDocument"
+    }
+  ],
+  "definitions": {
+    "actionPattern": {
+      "description": "`service:verb`, `service:*` or `*` (RFC 0005 §5.1). No `http` action no request can have (`DOC-8`): not `http:HEAD`, which is decided as `http:GET`, and no verb with a lower-case letter.",
+      "examples": [
+        "*",
+        "order:*",
+        "order:read",
+        "http:GET",
+        "http:*",
+        "http:M\\!"
+      ],
+      "pattern": "^(?!http:(HEAD|[^:]*[a-z][^:]*)$)(\\*|([^:*?{}\\[\\]()|!^$\\\\\\s\\x00-\\x1F\\x7F-\\x9F]|\\\\[\\[\\]()|!^$\\\\*?{}])+:(\\*|([^:*?{}\\[\\]()|!^$\\\\\\s\\x00-\\x1F\\x7F-\\x9F]|\\\\[\\[\\]()|!^$\\\\*?{}])+))$",
+      "type": "string"
+    },
+    "appDocument": {
+      "additionalProperties": false,
+      "description": "An app document: its catalog, its permission policies `perm:<app>/<permission>`, its system roles and role bindings.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "cosec-binding.schema.json"
+          },
+          "type": "array"
+        },
+        "catalog": {
+          "$ref": "cosec-catalog.schema.json"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/definitions/policy"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance",
+          "description": "Where the revision came from (RFC 0007 §5.3); the control plane writes it on every publish."
+        },
+        "publishedAt": {
+          "examples": [
+            "2026-10-26T00:00:00Z"
+          ],
+          "format": "date-time",
+          "type": "string"
+        },
+        "rateLimits": {
+          "description": "Rate limit rules, in order (RFC 0006 §8.1): what a permitted request spends. At most 64 (DOC-6): each one a permit matches costs it a call to the limiter.",
+          "items": {
+            "$ref": "#/definitions/rateLimit"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/definitions/appRole"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "const": 2,
+          "description": "The document format version.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "revision",
+        "publishedAt"
+      ],
+      "type": "object"
+    },
+    "appRole": {
+      "additionalProperties": false,
+      "description": "A system role (RFC 0012 §5.1): it applies to every tenant, in any space a member holds it.",
+      "properties": {
+        "description": {
+          "description": "For display only.",
+          "examples": [
+            "Handles the warehouse"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "description": "Unique in its document. Not `*`, and without `@`, which separates a membership's role and space.",
+          "examples": [
+            "wms.clerk",
+            "night-shift"
+          ],
+          "pattern": "^(?![\\s\\S]*[\\x00-\\x1F\\x7F-\\x9F])(?!\\*$)[^@]+$",
+          "type": "string"
+        },
+        "name": {
+          "description": "For display only.",
+          "examples": [
+            "Clerk"
+          ],
+          "type": "string"
+        },
+        "permissions": {
+          "anyOf": [
+            {
+              "description": "Every permission the catalog defines.",
+              "enum": [
+                "*"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "examples": [
+                  "warehouse.read",
+                  "inbound.ship"
+                ],
+                "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "Catalog ids; possibly none."
+        }
+      },
+      "required": [
+        "id",
+        "permissions"
+      ],
+      "type": "object"
+    },
+    "attributeOperand": {
+      "additionalProperties": false,
+      "properties": {
+        "attr": {
+          "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+          "examples": [
+            "subject.id",
+            "subject.authenticated",
+            "scope.app",
+            "scope.space",
+            "scope.roles",
+            "resource.var.id",
+            "resource.type",
+            "environment.ip",
+            "http.header.x-trace",
+            "http.origin.host.labels",
+            "request.attributes.region"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "attr"
+      ],
+      "type": "object"
+    },
+    "condition": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "eq": {
+              "additionalItems": false,
+              "items": [
+                {
+                  "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+                  "examples": [
+                    "subject.id",
+                    "subject.authenticated",
+                    "scope.app",
+                    "scope.space",
+                    "scope.roles",
+                    "resource.var.id",
+                    "resource.type",
+                    "environment.ip",
+                    "http.header.x-trace",
+                    "http.origin.host.labels",
+                    "request.attributes.region"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "examples": [
+                        "admin",
+                        "order",
+                        "10.0.0.0/8"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "$ref": "#/definitions/attributeOperand"
+                    }
+                  ]
+                }
+              ],
+              "minItems": 2,
+              "type": "array"
+            },
+            "ignoreCase": {
+              "default": false,
+              "description": "ASCII case folding only. With a literal holding a letter beyond ASCII (`Ärzte`), it does not compile where a miss lets a request through: a DENY's or a rate limit rule's condition, an ALLOW's under a `not` (DOC-9); list the spellings with `in` instead.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "eq"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`[attribute, [literals]]`: the value is one of them; `[literal, set attribute]`: the set holds it.",
+          "properties": {
+            "in": {
+              "additionalItems": false,
+              "items": [
+                {
+                  "examples": [
+                    "subject.id",
+                    "subject.authenticated",
+                    "scope.app",
+                    "scope.space",
+                    "scope.roles",
+                    "resource.var.id",
+                    "resource.type",
+                    "environment.ip",
+                    "http.header.x-trace",
+                    "http.origin.host.labels",
+                    "request.attributes.region",
+                    "admin"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "examples": [
+                              "admin",
+                              "order",
+                              "10.0.0.0/8"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+                      "examples": [
+                        "subject.id",
+                        "subject.authenticated",
+                        "scope.app",
+                        "scope.space",
+                        "scope.roles",
+                        "resource.var.id",
+                        "resource.type",
+                        "environment.ip",
+                        "http.header.x-trace",
+                        "http.origin.host.labels",
+                        "request.attributes.region"
+                      ],
+                      "type": "string"
+                    }
+                  ]
+                }
+              ],
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "in"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignoreCase": {
+              "default": false,
+              "description": "ASCII case folding only. With a literal holding a letter beyond ASCII (`Ärzte`), it does not compile where a miss lets a request through: a DENY's or a rate limit rule's condition, an ALLOW's under a `not` (DOC-9); list the spellings with `in` instead.",
+              "type": "boolean"
+            },
+            "prefix": {
+              "additionalItems": false,
+              "items": [
+                {
+                  "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+                  "examples": [
+                    "subject.id",
+                    "subject.authenticated",
+                    "scope.app",
+                    "scope.space",
+                    "scope.roles",
+                    "resource.var.id",
+                    "resource.type",
+                    "environment.ip",
+                    "http.header.x-trace",
+                    "http.origin.host.labels",
+                    "request.attributes.region"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "examples": [
+                    "ad",
+                    "com.example"
+                  ],
+                  "type": "string"
+                }
+              ],
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "prefix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cidr": {
+              "additionalItems": false,
+              "items": [
+                {
+                  "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+                  "examples": [
+                    "subject.id",
+                    "subject.authenticated",
+                    "scope.app",
+                    "scope.space",
+                    "scope.roles",
+                    "resource.var.id",
+                    "resource.type",
+                    "environment.ip",
+                    "http.header.x-trace",
+                    "http.origin.host.labels",
+                    "request.attributes.region"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "examples": [
+                      "10.0.0.0/8",
+                      "2001:db8::/32"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "cidr"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "time": {
+              "$ref": "#/definitions/time"
+            }
+          },
+          "required": [
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "exists": {
+              "description": "An attribute of the catalog (RFC 0005 §3.2), or an external attribute (`ext.<provider>.<name>`) a registered AttributeProvider declares (RFC 0006 §5.4.1). Not `resource.attributes.<name>`: nothing sets it, so it does not compile (DOC-10); a fact about a resource is in its id, read as `resource.var.<name>`. A `subject.id` literal never begins with `(`: the anonymous principal has no `subject.id` (DOC-11).",
+              "examples": [
+                "subject.id",
+                "subject.authenticated",
+                "scope.app",
+                "scope.space",
+                "scope.roles",
+                "resource.var.id",
+                "resource.type",
+                "environment.ip",
+                "http.header.x-trace",
+                "http.origin.host.labels",
+                "request.attributes.region"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "exists"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "and": {
+              "items": {
+                "$ref": "#/definitions/condition"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "and"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "or": {
+              "items": {
+                "$ref": "#/definitions/condition"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "or"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "not": {
+              "$ref": "#/definitions/condition"
+            }
+          },
+          "required": [
+            "not"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A condition (RFC 0005 §3.1): one operator."
+    },
+    "platformBinding": {
+      "additionalProperties": false,
+      "description": "A binding of the platform document: a principal names its tenant.",
+      "properties": {
+        "app": {
+          "description": "An id, or `*` for any.",
+          "examples": [
+            "*",
+            "order-service"
+          ],
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "breakGlass": {
+          "default": false,
+          "description": "A break-glass binding: platform document, platform-tenant principal, expiresAt.",
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "description": "When the binding stops applying. Required for break-glass bindings.",
+          "examples": [
+            "2026-12-31T00:00:00Z"
+          ],
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "examples": [
+            "deny-ip",
+            "editor-read"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "policy": {
+          "examples": [
+            "deny-ip",
+            "perm:order-service/read",
+            "cosec:root"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "space": {
+          "description": "An id, or `*` for any.",
+          "examples": [
+            "*",
+            "",
+            "team-a"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "description": "Anyone, anonymous principals included.",
+              "enum": [
+                "*"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "principal": {
+                  "description": "A principal id, never blank (IDN-38) nor one beginning with `(`: no signed-in principal has a reserved id, and the anonymous principal matches no principal binding (DOC-11).",
+                  "examples": [
+                    "cosec",
+                    "svc-batch"
+                  ],
+                  "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+                  "type": "string"
+                },
+                "tenant": {
+                  "examples": [
+                    "(platform)",
+                    "acme"
+                  ],
+                  "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "principal",
+                "tenant"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "subject",
+        "app",
+        "space",
+        "policy"
+      ],
+      "type": "object"
+    },
+    "platformDocument": {
+      "additionalProperties": false,
+      "description": "The platform document (RFC 0004 §7.1) with what only it holds: boundaries, and the limits and attributes every document compiles against (RFC 0007 §7.6, §3.1 N3). A principal names its tenant.",
+      "properties": {
+        "attributes": {
+          "description": "The external attributes documents may read (RFC 0006 §5.4.1), with their types; paths unique. Platform only.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "examples": [
+                  "ext.geo.region",
+                  "ext.risk.score"
+                ],
+                "pattern": "^(?![\\s\\S]*[\\x00-\\x1F\\x7F-\\x9F])ext\\.[^.]+\\..+$",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "string",
+                  "bool",
+                  "stringSet",
+                  "ip"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "bindings": {
+          "items": {
+            "$ref": "#/definitions/platformBinding"
+          },
+          "type": "array"
+        },
+        "boundaries": {
+          "additionalProperties": false,
+          "properties": {
+            "default": {
+              "description": "The boundary policy that holds every tenant that names none (RFC 0007 §7.6).",
+              "examples": [
+                "boundary-standard"
+              ],
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "limits": {
+          "additionalProperties": false,
+          "description": "The condition limits of every document (RFC 0005 §3.5) and the entry budgets the control plane holds every change to (CTL-40, CTL-41); absent ones are the defaults. Platform only.",
+          "properties": {
+            "maxAnyoneBindings": {
+              "default": 1000,
+              "description": "Bindings to Anyone in one document (CTL-40).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxChangeOperations": {
+              "default": 20000,
+              "description": "Operations of one change a client proposes (CTL-41).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxCidrBlocks": {
+              "default": 256,
+              "description": "Blocks of one `cidr`.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxCost": {
+              "default": 256,
+              "description": "Weighted cost of one statement's condition.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxDepth": {
+              "default": 8,
+              "description": "Depth of one condition.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxInValues": {
+              "default": 1024,
+              "description": "Literals of one `in`.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxLiteralBytes": {
+              "default": 1024,
+              "description": "UTF-8 bytes of one literal.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxNodes": {
+              "default": 64,
+              "description": "Nodes of one condition.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxPolicies": {
+              "default": 10000,
+              "description": "Policies one document writes (CTL-40).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxRoleBindings": {
+              "default": 20000,
+              "description": "Bindings to a role in one document (CTL-40).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxStatements": {
+              "default": 20000,
+              "description": "Statements of the policies one document writes (CTL-40).",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/definitions/policy"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance",
+          "description": "Where the revision came from (RFC 0007 §5.3); the control plane writes it on every publish."
+        },
+        "publishedAt": {
+          "examples": [
+            "2026-10-26T00:00:00Z"
+          ],
+          "format": "date-time",
+          "type": "string"
+        },
+        "rateLimits": {
+          "description": "Rate limit rules, in order (RFC 0006 §8.1): what a permitted request spends. At most 64 (DOC-6): each one a permit matches costs it a call to the limiter.",
+          "items": {
+            "$ref": "#/definitions/rateLimit"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "const": 2,
+          "description": "The document format version.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "revision",
+        "publishedAt"
+      ],
+      "type": "object"
+    },
+    "policy": {
+      "additionalProperties": false,
+      "properties": {
+        "attachable": {
+          "default": false,
+          "description": "Whether a principal may attach it.",
+          "type": "boolean"
+        },
+        "boundary": {
+          "default": false,
+          "description": "A platform boundary (RFC 0007 §7.6): in the platform document only, at most 64 ALLOW statements, never bound or attached.",
+          "type": "boolean"
+        },
+        "condition": {
+          "$ref": "#/definitions/condition",
+          "description": "The policy condition; it cannot read captured variables."
+        },
+        "id": {
+          "examples": [
+            "deny-ip",
+            "perm:order-service/read"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "statements": {
+          "items": {
+            "$ref": "#/definitions/statement"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "statements"
+      ],
+      "type": "object"
+    },
+    "provenance": {
+      "additionalProperties": false,
+      "description": "The control plane's record of how a revision was published; it decides nothing.",
+      "properties": {
+        "approvedBy": {
+          "description": "Absent or empty without an approval.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "principal": {
+                "examples": [
+                  "alice",
+                  "ops-1"
+                ],
+                "minLength": 1,
+                "type": "string"
+              },
+              "tenant": {
+                "examples": [
+                  "acme",
+                  "(platform)"
+                ],
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "tenant",
+              "principal"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "change": {
+          "examples": [
+            "0QH8K3"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "PUBLISH",
+            "ROLLBACK",
+            "BREAK_GLASS",
+            "EXPIRE",
+            "MIGRATE",
+            "BOOTSTRAP"
+          ],
+          "type": "string"
+        },
+        "parent": {
+          "additionalProperties": false,
+          "description": "The head this revision replaced; absent for the first revision.",
+          "properties": {
+            "digest": {
+              "description": "The store's SHA-256 digest of the parent, with its algorithm: the address of its revision record.",
+              "examples": [
+                "SHA-256:9f2c0b1e6a6d1f2c3b4a5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809102"
+              ],
+              "pattern": "^SHA-256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "revision": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision",
+            "digest"
+          ],
+          "type": "object"
+        },
+        "publishedBy": {
+          "additionalProperties": false,
+          "properties": {
+            "principal": {
+              "examples": [
+                "alice",
+                "ops-1"
+              ],
+              "minLength": 1,
+              "type": "string"
+            },
+            "tenant": {
+              "examples": [
+                "acme",
+                "(platform)"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "tenant",
+            "principal"
+          ],
+          "type": "object"
+        },
+        "shadow": {
+          "additionalProperties": false,
+          "properties": {
+            "skipped": {
+              "type": "boolean"
+            },
+            "window": {
+              "examples": [
+                "0QH8M1"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "skipped"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "change",
+        "kind",
+        "publishedBy"
+      ],
+      "type": "object"
+    },
+    "rateLimit": {
+      "additionalProperties": false,
+      "description": "A rate limit rule (RFC 0006 §8): a permitted request it matches spends one permit; an exhausted one is 429.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/actionPattern"
+            },
+            {
+              "items": {
+                "$ref": "#/definitions/actionPattern"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ]
+        },
+        "condition": {
+          "$ref": "#/definitions/condition",
+          "description": "Which requests count; matched as a DENY is."
+        },
+        "id": {
+          "description": "Unique in its document. An app's or tenant's rule counts in buckets of its own.",
+          "examples": [
+            "login-per-ip",
+            "orders.api"
+          ],
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "type": "string"
+        },
+        "key": {
+          "description": "The text or address attribute whose value names the bucket. Absent: one bucket; an absent value: the empty bucket.",
+          "examples": [
+            "environment.ip",
+            "subject.id",
+            "resource.var.orderId"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "onMissing": {
+          "default": "indeterminate",
+          "description": "An external attribute that cannot be fetched: indeterminate leaves it to strictFailure; nomatch skips the rule (platform document only).",
+          "enum": [
+            "indeterminate",
+            "nomatch"
+          ],
+          "type": "string"
+        },
+        "permitsPerSecond": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/resource"
+            },
+            {
+              "items": {
+                "$ref": "#/definitions/resource"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "Absent: any resource."
+        },
+        "strictFailure": {
+          "default": false,
+          "description": "Whether a rate limiter that cannot count refuses the request (503) instead of skipping the rule.",
+          "type": "boolean"
+        },
+        "windowSeconds": {
+          "default": 1,
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "permitsPerSecond"
+      ],
+      "type": "object"
+    },
+    "resource": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/resourcePattern"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An `http:path:` pattern with options.",
+          "properties": {
+            "caseSensitive": {
+              "default": true,
+              "type": "boolean"
+            },
+            "decodeAndParseSegments": {
+              "default": true,
+              "description": "`false` matches the path as received. Only an ALLOW may set it: a DENY or a rate limit rule with it does not compile, since it would miss every percent-encoded spelling (DOC-14).",
+              "type": "boolean"
+            },
+            "pattern": {
+              "$ref": "#/definitions/resourcePattern"
+            }
+          },
+          "required": [
+            "pattern"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "resourcePattern": {
+      "description": "`type/segment/...` or `http:path:<pattern>` (RFC 0005 §5.1, §5.2). A DENY cannot name a bare type. `[ ] ( ) | ! ^ $ \\` are reserved: a backslash writes one, or `*`, `?`, `{`, `}`, as text (`DOC-15`).",
+      "examples": [
+        "order/{orderId}",
+        "order/**",
+        "http:path:/orders/{id}",
+        "http:path:/admin/**",
+        "http:path:/odata/\\$metadata",
+        "file/a\\(1\\).txt"
+      ],
+      "maxLength": 4106,
+      "pattern": "^(http:path:(?!.*[^/].*/(\\*\\*|\\{\\*[^/]*\\})/)([^{}\\[\\]()|!^$\\\\;\\x00-\\x1F\\x7F-\\x9F]|\\\\[\\[\\]()|!^$*?{}]|\\{\\*?[^/{}*?:\\s\\d-][^/{}*?:\\s]*\\})+|(?!http(/|$))([^/*?{}:\\[\\]()|!^$\\\\\\s\\x00-\\x1F\\x7F-\\x9F]|\\\\[\\[\\]()|!^$\\\\*?{}])+(/(\\*|\\{[^/{}*?:\\s\\d-][^/{}*?:\\s]*\\}|([^/*?{}\\[\\]()|!^$\\\\\\s\\x00-\\x1F\\x7F-\\x9F]|\\\\[\\[\\]()|!^$\\\\*?{}])+))*(/\\*\\*)?)$",
+      "type": "string"
+    },
+    "statement": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/actionPattern"
+            },
+            {
+              "items": {
+                "$ref": "#/definitions/actionPattern"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ]
+        },
+        "condition": {
+          "$ref": "#/definitions/condition"
+        },
+        "effect": {
+          "$ref": "definitions.schema.json#/definitions/effect"
+        },
+        "name": {
+          "examples": [
+            "read-orders"
+          ],
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "onMissing": {
+          "default": "indeterminate",
+          "description": "What an external attribute (ext.*) the condition reads that cannot be fetched means (RFC 0006 §5.4.3). Only for a condition that reads one; a DENY that says nomatch needs onMissingConfirmed.",
+          "enum": [
+            "indeterminate",
+            "nomatch"
+          ],
+          "type": "string"
+        },
+        "onMissingConfirmed": {
+          "additionalProperties": false,
+          "description": "Who confirmed that this DENY with onMissing: nomatch may lapse while its attributes cannot be fetched, and in which change (RFC 0007 §9.5). The control plane writes it.",
+          "properties": {
+            "by": {
+              "additionalProperties": false,
+              "properties": {
+                "principal": {
+                  "examples": [
+                    "alice",
+                    "ops-1"
+                  ],
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "tenant": {
+                  "examples": [
+                    "acme",
+                    "(platform)"
+                  ],
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tenant",
+                "principal"
+              ],
+              "type": "object"
+            },
+            "change": {
+              "examples": [
+                "0QH8K3"
+              ],
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "by",
+            "change"
+          ],
+          "type": "object"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/resource"
+            },
+            {
+              "items": {
+                "$ref": "#/definitions/resource"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "Absent: any resource."
+        }
+      },
+      "required": [
+        "effect",
+        "action"
+      ],
+      "type": "object"
+    },
+    "tenantDocument": {
+      "additionalProperties": false,
+      "description": "A tenant document (RFC 0004 §7.1): the tenant's own policies, bindings and custom roles.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "cosec-binding.schema.json"
+          },
+          "type": "array"
+        },
+        "boundary": {
+          "description": "The platform boundary policy that holds this tenant instead of the default; only the platform writes it.",
+          "examples": [
+            "boundary-restricted"
+          ],
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/definitions/policy"
+          },
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/definitions/provenance",
+          "description": "Where the revision came from (RFC 0007 §5.3); the control plane writes it on every publish."
+        },
+        "publishedAt": {
+          "examples": [
+            "2026-10-26T00:00:00Z"
+          ],
+          "format": "date-time",
+          "type": "string"
+        },
+        "rateLimits": {
+          "description": "Rate limit rules, in order (RFC 0006 §8.1): what a permitted request spends. At most 64 (DOC-6): each one a permit matches costs it a call to the limiter.",
+          "items": {
+            "$ref": "#/definitions/rateLimit"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/definitions/tenantRole"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "const": 2,
+          "description": "The document format version.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "revision",
+        "publishedAt"
+      ],
+      "type": "object"
+    },
+    "tenantRole": {
+      "additionalProperties": false,
+      "description": "A custom role (RFC 0012 §5.2): it applies to this tenant only.",
+      "properties": {
+        "app": {
+          "description": "The app the role belongs to, and whose permissions it lists.",
+          "examples": [
+            "wms",
+            "order-service"
+          ],
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+          "type": "string"
+        },
+        "description": {
+          "description": "For display only.",
+          "examples": [
+            "Handles the warehouse"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "description": "Unique in its document. Not `*`, and without `@`, which separates a membership's role and space.",
+          "examples": [
+            "wms.clerk",
+            "night-shift"
+          ],
+          "pattern": "^(?![\\s\\S]*[\\x00-\\x1F\\x7F-\\x9F])(?!\\*$)[^@]+$",
+          "type": "string"
+        },
+        "name": {
+          "description": "For display only.",
+          "examples": [
+            "Clerk"
+          ],
+          "type": "string"
+        },
+        "permissions": {
+          "description": "Catalog ids of the app; possibly none.",
+          "items": {
+            "examples": [
+              "warehouse.read",
+              "inbound.ship"
+            ],
+            "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "space": {
+          "description": "Absent: any space a member holds the role in. Otherwise only this one; empty is the default space.",
+          "examples": [
+            "",
+            "wh-01"
+          ],
+          "pattern": "^(?![\\s\\S]*[\\x00-\\x1F\\x7F-\\x9F])(?!\\*$)(?!\\().*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "app",
+        "permissions"
+      ],
+      "type": "object"
+    },
+    "time": {
+      "additionalProperties": false,
+      "properties": {
+        "daysOfWeek": {
+          "items": {
+            "enum": [
+              "MON",
+              "TUE",
+              "WED",
+              "THU",
+              "FRI",
+              "SAT",
+              "SUN"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "from": {
+          "examples": [
+            "09:00"
+          ],
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,9})?)?$",
+          "type": "string"
+        },
+        "notAfter": {
+          "description": "An ISO date-time; without an offset it is read in zone.",
+          "examples": [
+            "2027-01-01T00:00:00Z",
+            "2027-01-01T08:00:00+08:00"
+          ],
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,9})?)?(Z|[+-]((0\\d|1[0-7]):[0-5]\\d|18:00))?$",
+          "type": "string"
+        },
+        "notBefore": {
+          "description": "An ISO date-time; without an offset it is read in zone.",
+          "examples": [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T08:00:00"
+          ],
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,9})?)?(Z|[+-]((0\\d|1[0-7]):[0-5]\\d|18:00))?$",
+          "type": "string"
+        },
+        "to": {
+          "examples": [
+            "18:00"
+          ],
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d(\\.\\d{1,9})?)?$",
+          "type": "string"
+        },
+        "zone": {
+          "examples": [
+            "UTC",
+            "Asia/Shanghai"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "The body of a stored snapshot document: a platform, app or tenant document (RFC 0004 §7.1, schema 2). Ids must be unique. Passing this schema is necessary, not sufficient: the compiler also checks what JSON Schema cannot express, such as unique ids, time zones and expression syntax, so compile or load the document too.",
+  "title": "CoSec Snapshot Document Schema"
+}

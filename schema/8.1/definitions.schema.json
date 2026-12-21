@@ -1,0 +1,15 @@
+{
+  "$id": "https://cosec.ahoo.me/schema/8.1/definitions.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "effect": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "Passing this schema is necessary, not sufficient: the compiler also checks what JSON Schema cannot express, such as unique ids, time zones and expression syntax, so compile or load the document too.",
+  "title": "CoSec Shared Definitions"
+}

@@ -46,7 +46,7 @@ object DocumentFormats {
      * The files are `schema/<line>/`, served at [BASE_URI]; a line's directory is never rewritten once its release is
      * out, and `SchemaLineTest` says what to do when the project's version moves to the next line.
      */
-    const val SCHEMA_LINE = "8.0"
+    const val SCHEMA_LINE = "8.1"
 
     /** Where the files are published (the documentation site serves `schema/` as it is); their `$id`s. */
     const val BASE_URI = "https://cosec.ahoo.me/schema/$SCHEMA_LINE/"
