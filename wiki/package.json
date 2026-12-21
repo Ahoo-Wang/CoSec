@@ -4,7 +4,7 @@
   "private": true,
   "description": "CoSec Security Framework Documentation",
   "type": "module",
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "vitepress dev",
     "build": "vitepress build",
