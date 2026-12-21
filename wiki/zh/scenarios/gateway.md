@@ -11,7 +11,7 @@ description: "在 Spring Cloud Gateway 上授权并信任后面的服务，或�
 
 | | 网关决策 | 网关和服务都决策 |
 |---|---|---|
-| 网关 | `cosec-gateway-server`，或 `cosec-gateway` 加 `cosec-cocache` 和 Redis | 相同，另加 `cosec.gateway.identity.forward-authorization: true`；凭证仍然只转发给 `lb://` 路由和标了 `cosec-identity: true` 的路由 |
+| 网关 | `cosec-gateway-server`，或 `cosec-gateway` 加 `cosec-cocache` 和 Redis | 相同，另加 `cosec.gateway.identity.forward-authorization: true`；凭证仍然只转发给接收身份的路由（[转发身份](../integration/web.md#forwarding-the-identity)） |
 | 服务 | `cosec-webflux` 或 `cosec-webmvc`，加 `cosec.pipeline.mode: gateway` | 完整的管道（`enforce`），用网关的 `cosec.jwt.secret`、Redis 和 `cosec.key-prefix`，以及自己的 `cosec.authorization.scope.app-id` |
 | 谁认证 | 网关；服务读取它转发的身份 | 两者 |
 | 动作名 | 只有**外部路径**上的 `http:<METHOD>` | 网关处是 `http:`，服务里有路由映射时是 `service:verb` |

@@ -36,10 +36,11 @@ under a deployment between two restarts. The manifests in [`k8s/`](#kubernetes) 
 - **Required settings.** `COSEC_JWT_SECRET` (there is no default, see
   [Authentication](../integration/authentication.md)) and the Redis address, for example `SPRING_DATA_REDIS_URL`.
 - **Layout.** The application lives in `/opt/cosec-gateway-server` and runs as the unprivileged `appuser`, which owns
-  only its `logs/` and `data/`: the jars, the start script and the AOT cache are root's and read-only to it. The
+  only its `logs/` and `data/`: the jars, the start script, `plugins/` and the AOT cache are root's and read-only to it. The
   image's defaults are in the jar; your configuration is `config/application.yaml` (mount it there), which is read in
   addition and wins key by key, so a file that sets your routes keeps every default below. A list, such as `routes`, is
-  replaced whole. The JVM options are in `bin/cosec-gateway-server` (ZGC, a 2 GiB heap). Add options through
+  replaced whole. External extension jars go in `plugins/` ([External plugins](#external-plugins)). The JVM options are
+  in `bin/cosec-gateway-server` (ZGC, a 2 GiB heap). Add options through
   `JAVA_OPTS`, which follows them and so overrides them ([Memory](#memory)). The image starts no JMX agent; to attach
   one, set it in `JAVA_OPTS`, bound to the loopback interface:
   `-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=5555 -Dcom.sun.management.jmxremote.host=127.0.0.1
@@ -82,6 +83,67 @@ docker run -d -p 8080:8080 \
   ahoowang/cosec-gateway
 ```
 
+### External plugins
+
+`cosec-gateway-server` loads external extension jars from `/opt/cosec-gateway-server/plugins` (`$APP_HOME/plugins`) by
+default, pre-created empty in the image, owned by `root` and read-only (`0755`) to `appuser`. Set `COSEC_PLUGINS_DIR`
+to read from another directory.
+
+- **Launcher-level variable, not a Spring property.** `COSEC_PLUGINS_DIR` is consumed and unset by
+  `bin/cosec-gateway-server` before `exec`ing the JVM, so Spring Boot's
+  [unknown-property check](./configuration.md#unknown-properties) never sees or rejects it.
+- **AOT cache preservation.** When the plugins directory is missing or holds no `.jar` files, the start script leaves
+  `CLASSPATH` byte-for-byte unchanged so the image's JDK 25 [AOT cache](#aot-cache) remains active. When `.jar` files
+  are present, the script appends them to `CLASSPATH` in deterministic order; under the default `-XX:AOTMode=auto`, the
+  JVM ignores the pre-trained cache and starts normally unless you [retrain the cache](#training-your-own-cache) in a
+  derived image.
+- **Auto-registration.** Any Spring Boot or Spring Cloud Gateway extension jar declaring auto-configuration in
+  `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` is picked up automatically without
+  forking or rebuilding the image — for example, a custom `ReactorServiceInstanceLoadBalancer`, a service discovery
+  starter, a `MembershipProvider`, an `AttributeProvider`, or a `DecisionListener` audit plugin
+  ([Extending CoSec](../architecture/extending.md)). Custom gateway filters and load balancers follow the gateway
+  [filter order](../integration/web.md#filter-order) and read the verified context as described in
+  [Accessing the security context](../integration/web.md#accessing-the-security-context).
+
+On Kubernetes, populate `/opt/cosec-gateway-server/plugins` from an `initContainer` into an `emptyDir` volume (compatible
+with a read-only root filesystem):
+
+```yaml
+initContainers:
+  - name: install-plugins
+    image: registry.example.com/platform/gateway-plugins:1.0.0
+    command: ["sh", "-c", "cp /plugins/*.jar /target/"]
+    volumeMounts:
+      - name: plugins
+        mountPath: /target
+containers:
+  - name: gateway
+    image: ghcr.io/ahoo-wang/cosec-gateway:<version>
+    volumeMounts:
+      - name: plugins
+        mountPath: /opt/cosec-gateway-server/plugins
+        readOnly: true
+volumes:
+  - name: plugins
+    emptyDir: {}
+```
+
+> [!CAUTION]
+> **Least-privilege RBAC for Kubernetes discovery plugins.** When mounting a Kubernetes discovery plugin (such as Spring
+> Cloud Kubernetes Discovery) to resolve `lb://` routes, **never grant** `pods`, `secrets`, or `configmaps` permissions
+> (`get`, `list`, `watch`) to a public-facing gateway `ServiceAccount`: compromising the edge pod would expose cluster
+> pod environment variables and full topology. Restrict its read-only `Role` / `ClusterRole` strictly to
+> `discovery.k8s.io/endpointslices` and `services` (`get`, `list`, `watch`).
+
+- **Production tuning.** The image runs on JDK 25 with generational ZGC (`-XX:+UseZGC`) and Netty's Linux transport
+  (`netty-all`); size heap and direct memory together ([Memory](#memory)). When the gateway terminates TLS directly
+  rather than behind an ingress controller, adding `netty-tcnative-boringssl-static` offloads TLS to native
+  OpenSSL/BoringSSL. Keep custom `GatewayFilter`s, `ReactorServiceInstanceLoadBalancer`s, `AttributeProvider`s, and
+  `REQUIRED` listeners non-blocking and local
+  ([Rules every extension follows](../architecture/extending.md#rules-every-extension-follows)), and scope distributed
+  Redis rate-limit rules to routes that need cross-instance counting so hot-path authorization stays in-memory on local
+  snapshot copies.
+
 ## What the gateway authorizes
 
 CoSec runs as a Spring Cloud Gateway global filter, which runs on the gateway's routes only. So every routed request
@@ -93,12 +155,13 @@ resource, and how outcomes become responses, is in [Web integration](../integrat
 
 What a routed request carries to its backend:
 
-- **`CoSec-Identity`**, on a permit for an authenticated principal, on a route that receives it: a route to a
-  registered service (`lb://`), or one whose metadata says `cosec-identity: true`. It holds the identity the gateway
-  verified and the scope it decided in. The gateway removes any `CoSec-Identity` a client sent from every request,
-  before any other filter and again on the routed request, whatever `cosec.pipeline.mode` or `cosec.enabled` say. An
-  anonymous permit, a route to any other URI without the metadata, and a route whose metadata says
-  `cosec-identity: false` carry none. Turn forwarding off with `cosec.gateway.identity.enabled=false`; the other
+- **`CoSec-Identity`**, on a permit for an authenticated principal, on a route that receives it (a route to a
+  registered service — `lb://`, `lb:http://`, `lb:https://`, or `lb:ws://` — or one whose metadata says
+  `cosec-identity: true`; see [Forwarding the identity](../integration/web.md#forwarding-the-identity)). It holds the
+  identity the gateway verified and the scope it decided in. The gateway removes any `CoSec-Identity` a client sent from
+  every request, before any other filter and again on the routed request, whatever `cosec.pipeline.mode` or
+  `cosec.enabled` say. An anonymous permit, a route to any other URI without the metadata, and a route whose metadata
+  says `cosec-identity: false` carry none. Turn forwarding off with `cosec.gateway.identity.enabled=false`; the other
   `cosec.gateway.identity.*` properties are in [Configuration](./configuration.md).
 - **No credentials**: no `Authorization` header, no API key header, no `authorization` query parameter and no
   `authorization` cookie, unless `cosec.gateway.identity.forward-authorization=true`, and then only on a route that
@@ -898,8 +961,10 @@ stops the JVM from starting. To see whether the cache was used, add `-Xlog:aot` 
 start the container with `-e JDK_JAVA_OPTIONS=`.
 
 Changing `config/application.yaml` or the environment does not invalidate the cache, since configuration is not on
-the class path. A configuration that turns on more features loads classes the training run never saw; retrain to
-cover them.
+the class path. An empty or absent `plugins/` directory leaves the class path unchanged and keeps the cache active;
+adding external plugin jars changes the class path so the JVM falls back to normal startup under `-XX:AOTMode=auto`
+([External plugins](#external-plugins)). A configuration that turns on more features loads classes the training run
+never saw; retrain to cover them.
 
 ### Training your own cache
 

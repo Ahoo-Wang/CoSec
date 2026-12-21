@@ -22,6 +22,7 @@ public final class me/ahoo/cosec/webflux/ReactiveSecurityContexts {
 public final class me/ahoo/cosec/webflux/ServerWebExchanges {
 	public static final field INSTANCE Lme/ahoo/cosec/webflux/ServerWebExchanges;
 	public static final fun requireSecurityContext (Lorg/springframework/web/server/ServerWebExchange;)Lme/ahoo/cosec/api/context/SecurityContext;
+	public static final fun securityContextOrNull (Ljava/util/Map;)Lme/ahoo/cosec/api/context/SecurityContext;
 	public static final fun securityContextOrNull (Lorg/springframework/web/server/ServerWebExchange;)Lme/ahoo/cosec/api/context/SecurityContext;
 }
 

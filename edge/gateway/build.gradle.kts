@@ -21,4 +21,6 @@ dependencies {
     testImplementation("org.springframework:spring-test")
     // CookieTokenPropertyTest decodes forwarded Cookie headers with the server's own decoder; managed by the Boot BOM.
     testImplementation("io.netty:netty-codec-http")
+    // GatewayEdgeContractTest runs ReactiveLoadBalancerClientFilter and RequestData; managed by the Cloud BOM.
+    testImplementation("org.springframework.cloud:spring-cloud-loadbalancer")
 }

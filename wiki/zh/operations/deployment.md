@@ -22,7 +22,7 @@ CI 在每次推送到 `main`、`7.x` 和发布分支时、为每个版本标签�
   Alibaba Dragonwell 25（`dragonwell:25-ubuntu`）上，并带有 JDK 25 的 [AOT 缓存](#aot-cache)：它的运行时是 25，而不是 21。
 - **必需配置。** `COSEC_JWT_SECRET`（没有默认值，见[认证](../integration/authentication.md)）和 Redis 地址，例如
   `SPRING_DATA_REDIS_URL`。
-- **目录结构。** 应用位于 `/opt/cosec-gateway-server`，以非特权用户 `appuser` 运行，它只拥有自己的 `logs/` 和 `data/`：jar、启动脚本和 AOT 缓存归 root 所有，对它只读。镜像的默认值在 jar 里；你的配置是 `config/application.yaml`（挂载到那里），它被追加读取并逐 key 覆盖，所以只设置路由的文件也保留下面所有默认值。列表（例如 `routes`）整体替换。JVM 参数在 `bin/cosec-gateway-server` 中（ZGC，2 GiB 堆）。通过 `JAVA_OPTS` 追加参数，它排在这些参数之后，因此会覆盖它们（[内存](#memory)）。镜像不启动 JMX agent；要附加，在 `JAVA_OPTS` 里设置并绑定到回环地址：`-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=5555 -Dcom.sun.management.jmxremote.host=127.0.0.1 -Djava.rmi.server.hostname=127.0.0.1 -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false`，再用 `kubectl port-forward` 或 `docker exec` 连接；`jcmd` 不需要它。
+- **目录结构。** 应用位于 `/opt/cosec-gateway-server`，以非特权用户 `appuser` 运行，它只拥有自己的 `logs/` 和 `data/`：jar、启动脚本、`plugins/` 和 AOT 缓存归 root 所有，对它只读。镜像的默认值在 jar 里；你的配置是 `config/application.yaml`（挂载到那里），它被追加读取并逐 key 覆盖，所以只设置路由的文件也保留下面所有默认值。列表（例如 `routes`）整体替换。外部扩展 jar 放在 `plugins/`（[外部插件](#external-plugins)）。JVM 参数在 `bin/cosec-gateway-server` 中（ZGC，2 GiB 堆）。通过 `JAVA_OPTS` 追加参数，它排在这些参数之后，因此会覆盖它们（[内存](#memory)）。镜像不启动 JMX agent；要附加，在 `JAVA_OPTS` 里设置并绑定到回环地址：`-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=5555 -Dcom.sun.management.jmxremote.host=127.0.0.1 -Djava.rmi.server.hostname=127.0.0.1 -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false`，再用 `kubectl port-forward` 或 `docker exec` 连接；`jcmd` 不需要它。
 - **包含什么。** 网关过滤器、Redis 快照存储（`cosec-cocache`）、追踪、Kafka 模块、ip2region，以及指标：`cosec-micrometer` 和 Prometheus 注册表，所以 `cosec.authorization`、`cosec.snapshot.*` 和[可观测性](./observability.md#metrics)中的其他指标都存在，并从管理端口的 `/actuator/prometheus` 抓取（见下）。它的默认值在 jar 里（[`application.yaml`](https://github.com/Ahoo-Wang/CoSec/blob/main/platform/gateway-server/src/main/resources/application.yaml)），关闭了 Kafka 审计（`cosec.audit.kafka.enabled: false`）、登录（`cosec.authentication.login.enabled: false`）和 ip2region（`cosec.ip2region.enabled: false`，与 [Kubernetes](#kubernetes) 的 base 一样）：读取 `ext.ip2region.*` 的文档需要 `COSEC_IP2REGION_ENABLED=true`。它没有控制面：文档由 `cosec-migrate` 或同一个 Redis 上的控制面发布，控制面或是[自己的宿主](#the-control-plane-host)，或是你应用内部的一部分。它按出厂配置不能使用 [API key](../integration/authentication.md)：`cosec.api-key.enabled=true` 会因为缺少 `MembershipProvider` Bean 而启动失败，镜像里没有它；基于它派生、带有 `MembershipProvider` Bean（cosec-cocache 的，配上你的 `MembershipLoader`，或你自己的）的镜像可以。
 - **端口。** 网关监听 **8080**，探针是 `/livez` 和 `/readyz`：Spring Boot 存活与就绪分组，由网关自己的端口提供，因此探针证明客户端使用的监听器在应答。它们不是网关路由，所以 CoSec 不对它们决策，并且在任何文档发布之前就会应答（存活 `200`，就绪 `503`）。actuator 在**管理端口 8081** 上，从不在网关的端口上：`/actuator/health`（以及 `/actuator/health/liveness`、`/readiness`）和抓取端点 `/actuator/prometheus`。CoSec 授权的是网关的路由，不是 actuator：把 8081 留在集群或主机内部，只发布给监控网络（`-p 8080:8080` 只发布网关）。8081 上的探针证明 actuator 的服务器在应答，不证明 8080 上的监听器在应答：探测 8080 上的 `/livez`。
 - **指标。** 8081 上的 `/actuator/prometheus` 包含 CoSec、Spring Cloud Gateway、JVM 和 CoCache 的指标。CoSec 的标签都是有界的（决策的 `result`、`source`、`problem`、`cause`；快照的 `kind`、`state`、`result`；监听器名）；租户、主体、路径、令牌都不会成为标签。`disk_*` 指标带有工作目录的路径。
@@ -35,6 +35,41 @@ docker run -d -p 8080:8080 \
   ahoowang/cosec-gateway
 ```
 
+### 外部插件 {#external-plugins}
+
+`cosec-gateway-server` 默认从 `/opt/cosec-gateway-server/plugins`（`$APP_HOME/plugins`）加载外部扩展 jar；镜像已预先建好这个空目录，归 `root` 所有并对 `appuser` 只读（权限 `0755`）。设置 `COSEC_PLUGINS_DIR` 可覆写插件目录。
+
+- **启动脚本级环境变量，不是 Spring 配置项。** `bin/cosec-gateway-server` 在 `exec` 启动 JVM 之前读取并清除（`unset`）`COSEC_PLUGINS_DIR`，因此 Spring Boot 的[未知配置项检查](./configuration.md#unknown-properties)不会看到也不会拒绝它。
+- **保留 AOT 缓存。** 当插件目录不存在或不含 `.jar` 文件时，启动脚本保持 `CLASSPATH` 逐字节不变，镜像自带的 JDK 25 [AOT 缓存](#aot-cache)继续生效。目录中有 `.jar` 文件时，脚本按确定性顺序把它们追加到 `CLASSPATH`；在默认的 `-XX:AOTMode=auto` 下，JVM 会忽略预训练缓存并按常规方式启动，若要在带插件时恢复 AOT 加速，可在派生镜像中[重新训练缓存](#training-your-own-cache)。
+- **自动装配。** 任何在 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 中声明自动配置的 Spring Boot 或 Spring Cloud Gateway 扩展 jar，无需 fork 或重新构建镜像即可自动生效——例如自定义 `ReactorServiceInstanceLoadBalancer`、服务发现 Starter、`MembershipProvider`、`AttributeProvider` 或 `DecisionListener` 审计插件（[扩展 CoSec](../architecture/extending.md)）。自定义网关过滤器与负载均衡器遵循网关[过滤器顺序](../integration/web.md#filter-order)，并按[访问安全上下文](../integration/web.md#accessing-the-security-context)所述读取已校验的安全上下文。
+
+在 Kubernetes 上，可通过 `initContainer` 把插件复制到 `emptyDir` 卷并挂载到 `/opt/cosec-gateway-server/plugins`（兼容只读根文件系统）：
+
+```yaml
+initContainers:
+  - name: install-plugins
+    image: registry.example.com/platform/gateway-plugins:1.0.0
+    command: ["sh", "-c", "cp /plugins/*.jar /target/"]
+    volumeMounts:
+      - name: plugins
+        mountPath: /target
+containers:
+  - name: gateway
+    image: ghcr.io/ahoo-wang/cosec-gateway:<version>
+    volumeMounts:
+      - name: plugins
+        mountPath: /opt/cosec-gateway-server/plugins
+        readOnly: true
+volumes:
+  - name: plugins
+    emptyDir: {}
+```
+
+> [!CAUTION]
+> **Kubernetes 服务发现插件的最小权限 RBAC。** 挂载 Kubernetes 服务发现插件（例如 Spring Cloud Kubernetes Discovery）以支持 `lb://` 路由时，**严禁**向面向公网的网关 `ServiceAccount` 授予 `pods`、`secrets` 或 `configmaps` 的 `get`、`list`、`watch` 权限：边缘 pod 一旦失陷，将暴露集群内 pod 的环境变量与完整拓扑。只读 `Role` / `ClusterRole` 必须严格收口到 `discovery.k8s.io/endpointslices` 与 `services`（`get`、`list`、`watch`）。
+
+- **生产调优。** 镜像在 JDK 25 上启用分代 ZGC（`-XX:+UseZGC`）并使用 Netty 原生 Linux 传输（`netty-all`）；堆与直接内存需协同设定（[内存](#memory)）。若由网关直接终止 TLS（而非由 Ingress 控制器终止），可引入 `netty-tcnative-boringssl-static` 借助原生 OpenSSL/BoringSSL 卸载 TLS 开销。自定义 `GatewayFilter`、`ReactorServiceInstanceLoadBalancer`、`AttributeProvider` 和 `REQUIRED` 监听器应保持非阻塞与本地化（[每个扩展都遵守的规则](../architecture/extending.md#rules-every-extension-follows)），并仅在需要跨实例计数的路由上启用分布式 Redis 限流规则，让热路径授权留在本地快照副本的内存中完成。
+
 ## 网关授权什么 {#what-the-gateway-authorizes}
 
 CoSec 作为 Spring Cloud Gateway 的全局过滤器运行，而全局过滤器只作用于网关的路由。因此每个被路由的请求都会被授权，
@@ -45,12 +80,7 @@ CoSec 作为 Spring Cloud Gateway 的全局过滤器运行，而全局过滤器�
 
 被路由的请求向后端带去：
 
-- **`CoSec-Identity`**，在已认证主体的 Permit 上，发往接收身份的路由：指向已注册服务的路由（`lb://`），或元数据为
-  `cosec-identity: true` 的路由。它带着网关验证过的身份，以及它做决策时的作用域。无论
-  `cosec.pipeline.mode` 或 `cosec.enabled` 怎样设置，网关都会从每个请求中删除客户端发来的 `CoSec-Identity`：先于其他
-  任何过滤器删除一次，在发往后端的请求上再删除一次。匿名的 Permit、指向其他 URI 又没有该元数据的路由，以及元数据为
-  `cosec-identity: false` 的路由，不带身份。用 `cosec.gateway.identity.enabled=false` 关闭转发；其余
-  `cosec.gateway.identity.*` 配置项见[配置](./configuration.md)。
+- **`CoSec-Identity`**，在已认证主体的 Permit 上，发往接收身份的路由（指向已注册服务的路由——`lb://`、`lb:http://`、`lb:https://` 或 `lb:ws://`——或元数据为 `cosec-identity: true` 的路由；见[转发身份](../integration/web.md#forwarding-the-identity)）。它带着网关验证过的身份，以及它做决策时的作用域。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 怎样设置，网关都会从每个请求中删除客户端发来的 `CoSec-Identity`：先于其他任何过滤器删除一次，在发往后端的请求上再删除一次。匿名的 Permit、指向其他 URI 又没有该元数据的路由，以及元数据为 `cosec-identity: false` 的路由，不带身份。用 `cosec.gateway.identity.enabled=false` 关闭转发；其余 `cosec.gateway.identity.*` 配置项见[配置](./configuration.md)。
 - **不带凭证**：不带 `Authorization` 头、API key 头、`authorization` 查询参数和 `authorization` cookie，除非设置
   `cosec.gateway.identity.forward-authorization=true`，即便如此也只发往本会接收身份的路由。只为要再次校验令牌、或需要用用户的令牌
   调用其他 API 的后端打开它。其他 cookie 原样转发。
@@ -560,7 +590,7 @@ JVM 启动时直接映射这个文件，不再重复这些工作。不需要改�
 这是默认的 `-XX:AOTMode=auto` 的行为。**生产环境中绝不要设置 `-XX:AOTMode=on`**：设置后，不匹配的缓存会让 JVM 无法启动。
 要确认缓存是否被使用，在 `JAVA_OPTS` 中加上 `-Xlog:aot`。要关闭缓存，用 `-e JDK_JAVA_OPTIONS=` 启动容器。
 
-修改 `config/application.yaml` 或环境变量不会让缓存失效，因为配置不在类路径上。如果配置开启了更多功能，就会加载训练时没见过的类；重新训练即可覆盖它们。
+修改 `config/application.yaml` 或环境变量不会让缓存失效，因为配置不在类路径上。空目录或不存在的 `plugins/` 目录保持类路径不变，缓存继续生效；挂载外部插件 jar 会改变类路径，JVM 在 `-XX:AOTMode=auto` 下回退到常规启动（[外部插件](#external-plugins)）。如果配置开启了更多功能，就会加载训练时没见过的类；重新训练即可覆盖它们。
 
 ### 训练自己的缓存 {#training-your-own-cache}
 

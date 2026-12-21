@@ -48,8 +48,8 @@ class ProjectListTest {
         private val UNREPORTED =
             setOf("conformance", "architecture", "compat", "e2e", "client-host", "system-test", "system-behind", "system-auth", "system-enforcer", "code-coverage-report", "bom", "dependencies")
 
-        /** No tests to run: the BOMs, the coverage report, and the gateway server, which `docker-deploy` builds. */
-        private val UNTESTED = setOf("bom", "dependencies", "code-coverage-report", "gateway-server")
+        /** No tests to run: the BOMs and the coverage report. */
+        private val UNTESTED = setOf("bom", "dependencies", "code-coverage-report")
 
         /** The projects whose tests write a JaCoCo report: the root build's library projects. */
         private val COVERED: Set<String> = requireNotNull(System.getProperty("cosec.coverage.projects")) {

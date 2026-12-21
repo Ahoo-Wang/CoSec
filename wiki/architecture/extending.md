@@ -76,6 +76,12 @@ when the application defines a bean of the same type, so a bean of your own is t
 `CompositeAuthentication` is `@Primary`, and two would be ambiguous). The control plane's authorization beans are the
 ones that are not replaceable on purpose: startup fails when another exists.
 
+To ship any of these SPI beans—or a Spring Cloud Gateway extension such as a custom `GatewayFilter` or
+`ReactorServiceInstanceLoadBalancer`—into the ready-made `cosec-gateway-server` image without rebuilding it, mount the
+extension jars via [External plugins](../operations/deployment.md#external-plugins). Gateway extensions follow the
+gateway [filter order](../integration/web.md#filter-order) and read the verified `SecurityContext` as described in
+[Accessing the security context](../integration/web.md#accessing-the-security-context).
+
 ## Pipeline outside the adapters
 
 A transport of your own (an internal port, a WebSocket handshake, a custom server) reads the request into `HttpFacts`

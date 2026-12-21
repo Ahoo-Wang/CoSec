@@ -37,6 +37,10 @@ internal object Unbound {
             "in a reactive chain, read the Reactor context: Mono.deferContextual { it.requireSecurityContext() } " +
                 "(ReactiveSecurityContexts)",
         ),
+        ATTRIBUTES(
+            "in these attributes",
+            "where the exchange is at hand, read it directly: ServerWebExchanges.securityContextOrNull(exchange)",
+        ),
     }
 
     private const val NEVER = Long.MIN_VALUE

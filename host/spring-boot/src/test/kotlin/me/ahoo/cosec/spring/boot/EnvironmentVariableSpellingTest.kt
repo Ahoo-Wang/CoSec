@@ -145,8 +145,17 @@ class EnvironmentVariableSpellingTest {
         /** The harness of `test/system-test` and its compose file: `COSEC_SYSTEM_*` are its own, never the host's. */
         const val HARNESS = "COSEC_SYSTEM"
 
-        /** Named in the pages, and no environment variable: constants of the 7.x API the upgrade pages list. */
-        val NOT_PROPERTIES = setOf("COSEC_PREFIX", "COSEC_EXTEND_KEY_PREFIX")
+        /**
+         * Named in the repository and not Spring Boot properties:
+         * - `COSEC_PREFIX`, `COSEC_EXTEND_KEY_PREFIX`: constants of the 7.x API the upgrade pages list.
+         * - `COSEC_PLUGINS_DIR`: read and unset by `cosec-gateway-server`'s start script before `exec`ing Java, so it
+         *   never reaches Spring Boot's [UnknownProperties] check.
+         */
+        val NOT_PROPERTIES = setOf(
+            "COSEC_PREFIX",
+            "COSEC_EXTEND_KEY_PREFIX",
+            "COSEC_PLUGINS_DIR",
+        )
 
         /** The mistakes the configuration page and the troubleshooting page show, each refused by the check. */
         val WRONG_ON_PURPOSE = setOf(

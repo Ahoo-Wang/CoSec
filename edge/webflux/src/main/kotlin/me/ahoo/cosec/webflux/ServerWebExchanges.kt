@@ -46,4 +46,13 @@ object ServerWebExchanges {
     @JvmStatic
     fun ServerWebExchange.requireSecurityContext(): SecurityContext =
         Unbound.required(attributes[SecurityContext.KEY], Unbound.Receiver.EXCHANGE)
+
+    /**
+     * The security context the adapter bound to this attributes map (for example, Spring Cloud LoadBalancer's
+     * `RequestData.attributes`); null when there is none, and for anything else under [SecurityContext.KEY]: only a
+     * context CoSec's pipeline made is an authenticated caller's (`PIP-27`).
+     */
+    @JvmStatic
+    fun Map<String, *>.securityContextOrNull(): SecurityContext? =
+        Unbound.orNull(this[SecurityContext.KEY], Unbound.Receiver.ATTRIBUTES)
 }
