@@ -37,16 +37,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Not tested by CI: the BOMs have no sources, the aggregated coverage report is replaced by the per-job uploads, and
-# docker-deploy.yml builds and smoke-tests the gateway server.
-EXCLUDED = {"bom", "dependencies", "code-coverage-report", "gateway-server"}
+# Not tested by CI: the BOMs have no sources, and the aggregated coverage report is replaced by the per-job uploads.
+EXCLUDED = {"bom", "dependencies", "code-coverage-report"}
 
 # Their tests need Redis on localhost:6379; a job starts it when one of its projects is listed.
 REDIS = {"cocache", "social", "spring-boot", "migrate", "e2e", "compat"}
 
-# Test-only projects (the root build's testOnlyProjects) and the control server, an application with tests of its own,
-# apply no JaCoCo: their tests produce no coverage report.
-UNCOVERED = {"conformance", "architecture", "compat", "e2e", "client-host", "system-test", "system-behind", "system-auth", "system-enforcer", "control-server"}
+# Test-only projects (the root build's testOnlyProjects) and the platform server applications, which have tests of their
+# own, apply no JaCoCo: their tests produce no coverage report.
+UNCOVERED = {
+    "conformance", "architecture", "compat", "e2e", "client-host", "system-test", "system-behind", "system-auth",
+    "system-enforcer", "gateway-server", "control-server",
+}
 
 # Projects run in a job of their own instead of their group's, to even out the jobs' wall time and keep the
 # always-on `test` job free of Redis.

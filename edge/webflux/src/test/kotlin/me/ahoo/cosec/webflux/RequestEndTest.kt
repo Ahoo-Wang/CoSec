@@ -155,22 +155,31 @@ class RequestEndTest {
         val exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"))
         exchange.attributes[SecurityContext.KEY] = foreign
         exchange.securityContextOrNull().assert().isNull()
+        exchange.attributes.securityContextOrNull().assert().isNull()
         exchange.attributes[SecurityContext.KEY] = "not a context"
         exchange.securityContextOrNull().assert().isNull()
+        exchange.attributes.securityContextOrNull().assert().isNull()
 
         val reactor = Context.of(SecurityContext.KEY, foreign)
         reactor.securityContextOrNull().assert().isNull()
         assertThrows<IllegalStateException> { reactor.requireSecurityContext() }
 
-        // The one the adapter binds is read, from both.
-        val seen = AtomicReference<Pair<SecurityContext?, SecurityContext?>>()
+        // The one the adapter binds is read, from the exchange, its attributes map and the Reactor context.
+        val seen = AtomicReference<Triple<SecurityContext?, SecurityContext?, SecurityContext?>>()
         filter.filter(exchange) { authorized ->
             Mono.deferContextual { context ->
-                seen.set(authorized.securityContextOrNull() to context.securityContextOrNull())
+                seen.set(
+                    Triple(
+                        authorized.securityContextOrNull(),
+                        authorized.attributes.securityContextOrNull(),
+                        context.securityContextOrNull(),
+                    ),
+                )
                 Mono.empty()
             }
         }.block(Duration.ofSeconds(5))
         seen.get().first.assert().isNotNull()
         seen.get().second.assert().isSameAs(seen.get().first)
+        seen.get().third.assert().isSameAs(seen.get().first)
     }
 }

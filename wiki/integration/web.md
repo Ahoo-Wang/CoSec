@@ -374,6 +374,23 @@ must treat as "no context", never as "no restriction". The readers are `Reactive
 `ContextView`), `ServerWebExchanges` (an exchange), `ServletRequests` (a servlet request) and `CoSecSecurityContextHolder`
 (the request thread), each `@JvmStatic` for Java: `ServletRequests.requireSecurityContext(request)`.
 
+**Gateway filters and load balancers.** In a custom `WebFilter` or Spring Cloud Gateway `GatewayFilter` running after
+`PipelineGatewayFilter` ([Filter order](#filter-order)), read the verified context with
+`ServerWebExchanges.securityContextOrNull()` or `requireSecurityContext()` (the bound attribute survives
+`exchange.mutate()...build()`). In a Spring Cloud LoadBalancer extension (`ReactorServiceInstanceLoadBalancer`),
+`ReactiveLoadBalancerClientFilter` passes `exchange.attributes` into `RequestData`; read the verified context directly
+in memory with `ServerWebExchanges.securityContextOrNull(requestData.attributes)` (or
+`requestData.attributes.securityContextOrNull()` in Kotlin) instead of a raw
+`requestData.attributes[SecurityContext.KEY] as? SecurityContext` cast. This performs zero header decoding and enforces
+the same `PIP-27` trust check as reading from the exchange, rejecting any forged or hand-crafted `SecurityContext`
+placed under `SecurityContext.KEY`:
+
+```kotlin
+import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
+
+val securityContext = requestData.attributes.securityContextOrNull()
+```
+
 **Spring MVC**: in a handler, declare a `SecurityContext` parameter. The starter registers its resolver
 (`SecurityContextArgumentResolver`), which reads the context from the request, so the parameter is the context of the
 handler's own request in every kind of handler: blocking, `suspend` and async. A nullable parameter is null where CoSec
@@ -688,6 +705,19 @@ HTTP on its application port: `management.server.port` unset, or the same as `se
 - Or list in `cosec.gateway.unprotected-endpoints` the endpoints something else protects on the application port.
   It never accepts `gateway`.
 
+### Filter order
+
+`cosec-gateway` registers three filters with a fixed ordering contract:
+
+| Filter | Kind | Order | Role |
+|---|---|---|---|
+| `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | Unconditionally removes any client-supplied `CoSec-Identity` before any other filter runs, whatever `cosec.pipeline.mode` or `cosec.enabled` say. |
+| `PipelineGatewayFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE + 10` | Authorizes the request strictly before Spring Cloud Gateway's `RouteToRequestUrlFilter` (`10000`) and `ReactiveLoadBalancerClientFilter` (`10150`), strips credentials (unless `forward-authorization=true`) and method-override headers, binds the verified `SecurityContext` ([Accessing the security context](#accessing-the-security-context)), and sets `CoSec-Request-Id` and `CoSec-Identity`. |
+| `IdentityHeadersFilter` | `HttpHeadersFilter` (`REQUEST`) | Last hop (routing filter) | Runs after every global and route filter when Netty or WebSocket builds the outbound request, so the backend receives only the `CoSec-Identity` value forwarded by the pipeline, or none. |
+
+Because `PipelineGatewayFilter` runs ahead of routing and load balancing, unauthenticated (`401`), forbidden (`403`), and
+rate-limited (`429`) requests short-circuit immediately and never reach downstream `GatewayFilter`s or load balancers.
+
 ### Forwarding the identity
 
 On a Permit for an authenticated principal, the gateway tells the downstream service of a route that receives it who
@@ -695,11 +725,12 @@ it verified, in the `CoSec-Identity` header. The service then needs no secret, k
 This is on by default (`cosec.gateway.identity.enabled`).
 
 **Which routes receive it.** A route whose metadata says `cosec-identity: true`, and, without that metadata, a route to
-a registered service (`uri: lb://...` or `lb:ws://...`): whoever runs a service registered for discovery is inside
-your trust boundary. Any other route receives no identity, a route added at run time included, so its backend sees an
-anonymous request: an `http://` or `https://` route to one of your services needs `cosec-identity: true`.
-`cosec-identity: false` keeps the identity from any route, `lb://` included, and any value but `true` reads as
-`false`:
+a registered service whose URI scheme is `lb` (`lb://`, `lb:http://`, `lb:https://`, or `lb:ws://`): whoever runs a
+service registered for discovery is inside your trust boundary. Forwarding is decided from the matched route rather than
+from a target URI rewritten later by a load balancer. Any other route receives no identity, a route added at run time
+included, so its backend sees an anonymous request: an `http://` or `https://` route to one of your services needs
+`cosec-identity: true`. `cosec-identity: false` keeps the identity from any route, `lb://` included, and any value but
+`true` reads as `false`:
 
 ```yaml
 spring:
@@ -721,7 +752,8 @@ spring:
 ```
 
 **A client cannot forge it.** Every gateway host removes any `CoSec-Identity` the client sends before any other
-filter runs (`IdentityStripFilter`), and again at the last hop, after every route filter (`IdentityHeadersFilter`),
+filter runs (`IdentityStripFilter`), and again at the last hop, after every route filter (`IdentityHeadersFilter`;
+[Filter order](#filter-order)),
 which sends only the value the pipeline forwarded. Both run whatever `cosec.pipeline.mode` or `cosec.enabled` say,
 so a route filter that adds the header cannot forward one either. A WebFlux or Spring MVC host that decides with
 policies (`cosec.pipeline.mode=enforce`) removes it too, before your handler sees the request, so a service that
@@ -780,8 +812,9 @@ head of the result goes, since a field value cannot start with it. A header whos
 token behind a `,`, or in which a kept `$Version` pair would come to the head, goes whole, with the cookies read from
 it, since its other pairs would read differently. Set
 `cosec.gateway.identity.forward-authorization=true` only when the services behind it verify the token again or call
-other APIs on the user's behalf: the credentials then go to the routes that would receive the identity (a `lb://`
-route, or one marked `cosec-identity: true`), whether or not `cosec.gateway.identity.enabled` forwards it, and to no
+other APIs on the user's behalf: the credentials then go to the routes that would receive the identity (an `lb://`,
+`lb:http://`, `lb:https://`, or `lb:ws://` route, or one marked `cosec-identity: true`), whether or not
+`cosec.gateway.identity.enabled` forwards it, and to no
 other, and only when the pipeline accepted them: a rejected token (expired, revoked, invalid) stays at the gateway even
 when a public route lets the request through as anonymous, so a service that verifies it again never sees one the
 gateway refused.

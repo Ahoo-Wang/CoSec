@@ -80,4 +80,27 @@ class UnboundReadersTest {
         assertThrows<IllegalStateException> { exchange.requireSecurityContext() }.message.assert()
             .isEqualTo(Unbound.foreign(Unbound.Receiver.EXCHANGE))
     }
+
+    @Test
+    fun `the attributes map reader answers null when absent and rejects forged or arbitrary values with a bounded warning`() {
+        emptyMap<String, Any>().securityContextOrNull().assert().isNull()
+        val foreign = mockk<SecurityContext>()
+        val forgedAttributes = mapOf<String, Any>(SecurityContext.KEY to foreign)
+        val nonContextAttributes = mapOf<String, Any>(SecurityContext.KEY to "not a context")
+        val lines = ListAppender<ILoggingEvent>().apply { start() }
+        val logger = LoggerFactory.getLogger(ReactiveSecurityContexts::class.java) as Logger
+        logger.addAppender(lines)
+        try {
+            Unbound.resetWarnings()
+            repeat(2) {
+                forgedAttributes.securityContextOrNull().assert().isNull()
+                nonContextAttributes.securityContextOrNull().assert().isNull()
+            }
+            lines.list.map { it.formattedMessage }.assert().containsExactly(
+                Unbound.foreign(Unbound.Receiver.ATTRIBUTES),
+            )
+        } finally {
+            logger.detachAppender(lines)
+        }
+    }
 }

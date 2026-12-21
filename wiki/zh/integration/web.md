@@ -235,6 +235,14 @@ val securityContext = exchange.securityContextOrNull()
 
 两个栈上的每个读取入口都有两种形式，名字说明是哪一种（UA-7）：`requireSecurityContext()` 在 CoSec 没有处理该请求时抛出 `IllegalStateException`，说明该怎么做（注册过滤器）以及还能从哪里读取上下文；`securityContextOrNull()` 返回 `null`，调用方必须把它当作“没有上下文”，绝不能当作“没有限制”。读取入口是 `ReactiveSecurityContexts`（Reactor `ContextView`）、`ServerWebExchanges`（exchange）、`ServletRequests`（Servlet 请求）和 `CoSecSecurityContextHolder`（请求线程），都带 `@JvmStatic`，供 Java 调用：`ServletRequests.requireSecurityContext(request)`。
 
+**网关过滤器与负载均衡器。** 在运行于 `PipelineGatewayFilter` 之后的自定义 `WebFilter` 或 Spring Cloud Gateway `GatewayFilter` 中（[过滤器顺序](#filter-order)），使用 `ServerWebExchanges.securityContextOrNull()` 或 `requireSecurityContext()` 读取已校验的安全上下文（绑定的属性在 `exchange.mutate()...build()` 之后仍然保留）。在 Spring Cloud LoadBalancer 扩展（`ReactorServiceInstanceLoadBalancer`）中，`ReactiveLoadBalancerClientFilter` 会把 `exchange.attributes` 传入 `RequestData`；请使用 `ServerWebExchanges.securityContextOrNull(requestData.attributes)`（Kotlin 中为 `requestData.attributes.securityContextOrNull()`）从内存直接读取已校验的安全上下文，而不要使用原始强转 `requestData.attributes[SecurityContext.KEY] as? SecurityContext`。该入口零解码请求头，并强制执行与从 exchange 读取时相同的 `PIP-27` 信任来源校验，拒绝任何被放入 `SecurityContext.KEY` 下的伪造或手工构造的 `SecurityContext`：
+
+```kotlin
+import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
+
+val securityContext = requestData.attributes.securityContextOrNull()
+```
+
 **Spring MVC**：在处理器中声明一个 `SecurityContext` 参数。starter 注册了它的解析器（`SecurityContextArgumentResolver`），它从请求中读取上下文，所以在各种处理器中（阻塞的、`suspend` 的、异步的），这个参数都是处理器自己那个请求的上下文。CoSec 没有处理该请求时，可空的参数为 null。参数的类型就是 `SecurityContext` 本身：你自己的子类型的参数交给你自己的解析器。
 
 ```kotlin
@@ -438,11 +446,23 @@ docker run -p 8080:8080 -e SPRING_DATA_REDIS_URL=redis://redis:6379 -e COSEC_JWT
 - 或者只暴露 `health`（`management.endpoints.web.exposure.include`，也是 Spring Boot 的默认值）。
 - 或者在 `cosec.gateway.unprotected-endpoints` 中列出应用端口上已由其他手段保护的端点。它从不接受 `gateway`。
 
+### 过滤器顺序 {#filter-order}
+
+`cosec-gateway` 注册了三个具有固定顺序契约的过滤器：
+
+| 过滤器 | 类型 | 顺序 | 职责 |
+|---|---|---|---|
+| `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | 先于其他任何过滤器，无条件剥离客户端发来的 `CoSec-Identity`，无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置。 |
+| `PipelineGatewayFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE + 10` | 严格先于 Spring Cloud Gateway 的 `RouteToRequestUrlFilter`（`10000`）和 `ReactiveLoadBalancerClientFilter`（`10150`）授权请求，剥离凭证（除非 `forward-authorization=true`）与方法覆盖头，绑定已校验的 `SecurityContext`（[访问安全上下文](#accessing-the-security-context)），并设置 `CoSec-Request-Id` 与 `CoSec-Identity`。 |
+| `IdentityHeadersFilter` | `HttpHeadersFilter`（`REQUEST`） | 最后一跳（路由过滤器） | 在所有全局与路由过滤器之后、Netty 或 WebSocket 构建出站请求时运行，确保后端只收到管道转发的 `CoSec-Identity` 值，或不带该请求头。 |
+
+由于 `PipelineGatewayFilter` 运行在路由解析与负载均衡之前，未认证（`401`）、被拒绝（`403`）和触发限流（`429`）的请求会在此立即短路，绝不会到达任何下游 `GatewayFilter` 或负载均衡器。
+
 ### 转发身份 {#forwarding-the-identity}
 
 对已认证主体的 Permit，网关在 `CoSec-Identity` 请求头中告诉接收身份的路由的下游服务它校验了谁。这样服务自己不需要密钥、key、文档或 Redis。默认开启（`cosec.gateway.identity.enabled`）。
 
-**哪些路由接收身份。** 元数据为 `cosec-identity: true` 的路由；没有该元数据时，指向已注册服务的路由（`uri: lb://...` 或 `lb:ws://...`）：运行服务发现中注册服务的人在你的信任边界之内。其他路由都不接收身份，运行时新增的路由也一样，其后端看到的是匿名请求：指向你自己服务的 `http://` 或 `https://` 路由需要 `cosec-identity: true`。`cosec-identity: false` 让任何路由都不接收身份，`lb://` 路由也一样；`true` 以外的任何值都按 `false` 处理：
+**哪些路由接收身份。** 元数据为 `cosec-identity: true` 的路由；没有该元数据时，URI scheme 为 `lb` 的已注册服务路由（`lb://`、`lb:http://`、`lb:https://` 或 `lb:ws://`）：运行服务发现中注册服务的人在你的信任边界之内。转发判定基于匹配到的路由，不受下游负载均衡器改写目标 URI 的影响。其他路由都不接收身份，运行时新增的路由也一样，其后端看到的是匿名请求：指向你自己服务的 `http://` 或 `https://` 路由需要 `cosec-identity: true`。`cosec-identity: false` 让任何路由都不接收身份，`lb://` 路由也一样；`true` 以外的任何值都按 `false` 处理：
 
 ```yaml
 spring:
@@ -463,7 +483,7 @@ spring:
                 - Path=/partner/**
 ```
 
-**客户端无法伪造它。** 每个网关宿主都会在任何其他过滤器运行之前移除客户端发送的 `CoSec-Identity`（`IdentityStripFilter`），并在最后一跳、所有路由过滤器之后再移除一次（`IdentityHeadersFilter`），只发送管道转发的值。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置，两者都会运行，因此添加该请求头的路由过滤器也无法转发身份。按策略决策（`cosec.pipeline.mode=enforce`）的 WebFlux 或 Spring MVC 宿主也会在处理器看到请求之前移除它，因此调用网关之后服务的服务无法转递客户端写的身份。读取 `http.header.cosec-identity` 的条件无法编译。
+**客户端无法伪造它。** 每个网关宿主都会在任何其他过滤器运行之前移除客户端发送的 `CoSec-Identity`（`IdentityStripFilter`），并在最后一跳、所有路由过滤器之后再移除一次（`IdentityHeadersFilter`；[过滤器顺序](#filter-order)），只发送管道转发的值。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置，两者都会运行，因此添加该请求头的路由过滤器也无法转发身份。按策略决策（`cosec.pipeline.mode=enforce`）的 WebFlux 或 Spring MVC 宿主也会在处理器看到请求之前移除它，因此调用网关之后服务的服务无法转递客户端写的身份。读取 `http.header.cosec-identity` 的条件无法编译。
 
 **不转发身份的情况**：匿名的 Permit、被拒绝的请求、不接收身份的路由、认证器没有给出凭证的主体（CoSec 的令牌和 API key 认证器总会给出），或设置了 `cosec.gateway.identity.enabled=false`。
 
@@ -490,7 +510,7 @@ spring:
 
 **失败即拒绝。** 以下情况请求返回 `500` `internal-error` 并记录日志，不做任何截断：身份大于 `cosec.gateway.identity.max-size`（6 KB）；列出的某个声明不是字符串、布尔值或上述数字（头不能精确表示的数字、`NaN` 和无穷大都算），或长于 1024 个字符；凭证永不过期（例如没有 `expires-at` 的 [API key](./authentication.md#api-keys)）：服务无法为这样的身份设定边界。
 
-**凭证。** 网关不转发客户端的任何凭证，无论在请求头、查询参数还是 cookie 中：它从转发的每个请求中移除 `Authorization` 请求头、API key 请求头（`cosec.pipeline.api-key-header`，无论它把名称设成什么）、`authorization` 查询参数，以及（无论网关自己是否读取它，见 `cosec.pipeline.allow-cookie-token`）每个 `Cookie` 头中的 `authorization` cookie（名称比较不区分大小写；不再剩下任何 cookie 的头不发送），也从后续过滤器或 `forward:` 路由的处理器读取的 cookie 中移除它。因此被攻破的服务永远看不到可以拿回网关重放的令牌或 key。其他 cookie 原样转发，每个键值对逐字节不变；令牌的键值对连同一个 `;` 一起移除，因此不会留下空的键值对，只剩空键值对的头不发送。结果开头的空白会去掉，因为字段值不能以空白开头。开头的 `$Version` 键值对用 `,` 藏了令牌的头，或保留下来的 `$Version` 键值对会被挪到开头的头，整个移除，连同从它读出的 cookie，因为它的其他键值对会被读成别的样子。只有当后面的服务要再次校验令牌，或要代表用户调用其他 API 时，才设置 `cosec.gateway.identity.forward-authorization=true`：这时凭证发往本会接收身份的路由（`lb://` 路由，或标为 `cosec-identity: true` 的路由），无论 `cosec.gateway.identity.enabled` 是否转发身份，不发往其他路由，并且只在管道接受了它们时：被拒绝的令牌（过期、吊销、无效）即使公开路由以匿名身份放行请求，也留在网关，所以再次校验令牌的服务永远看不到网关拒绝过的令牌。
+**凭证。** 网关不转发客户端的任何凭证，无论在请求头、查询参数还是 cookie 中：它从转发的每个请求中移除 `Authorization` 请求头、API key 请求头（`cosec.pipeline.api-key-header`，无论它把名称设成什么）、`authorization` 查询参数，以及（无论网关自己是否读取它，见 `cosec.pipeline.allow-cookie-token`）每个 `Cookie` 头中的 `authorization` cookie（名称比较不区分大小写；不再剩下任何 cookie 的头不发送），也从后续过滤器或 `forward:` 路由的处理器读取的 cookie 中移除它。因此被攻破的服务永远看不到可以拿回网关重放的令牌或 key。其他 cookie 原样转发，每个键值对逐字节不变；令牌的键值对连同一个 `;` 一起移除，因此不会留下空的键值对，只剩空键值对的头不发送。结果开头的空白会去掉，因为字段值不能以空白开头。开头的 `$Version` 键值对用 `,` 藏了令牌的头，或保留下来的 `$Version` 键值对会被挪到开头的头，整个移除，连同从它读出的 cookie，因为它的其他键值对会被读成别的样子。只有当后面的服务要再次校验令牌，或要代表用户调用其他 API 时，才设置 `cosec.gateway.identity.forward-authorization=true`：这时凭证发往本会接收身份的路由（`lb://`、`lb:http://`、`lb:https://` 或 `lb:ws://` 路由，或标为 `cosec-identity: true` 的路由），无论 `cosec.gateway.identity.enabled` 是否转发身份，不发往其他路由，并且只在管道接受了它们时：被拒绝的令牌（过期、吊销、无效）即使公开路由以匿名身份放行请求，也留在网关，所以再次校验令牌的服务永远看不到网关拒绝过的令牌。
 
 ### 网关之后的服务 {#services-behind-the-gateway}
 

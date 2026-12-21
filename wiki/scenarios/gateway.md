@@ -13,7 +13,7 @@ needs, and shows an app document that serves both. Settings are in [Gateway](../
 
 | | The gateway decides | The gateway and the service decide |
 |---|---|---|
-| Gateway | `cosec-gateway-server`, or `cosec-gateway` with `cosec-cocache` and Redis | The same, with `cosec.gateway.identity.forward-authorization: true`; the credentials still go only to `lb://` routes and routes marked `cosec-identity: true` |
+| Gateway | `cosec-gateway-server`, or `cosec-gateway` with `cosec-cocache` and Redis | The same, with `cosec.gateway.identity.forward-authorization: true`; the credentials still go only to routes that receive the identity ([Forwarding the identity](../integration/web.md#forwarding-the-identity)) |
 | Service | `cosec-webflux` or `cosec-webmvc`, with `cosec.pipeline.mode: gateway` | The full pipeline (`enforce`), with the gateway's `cosec.jwt.secret`, Redis and `cosec.key-prefix`, and its own `cosec.authorization.scope.app-id` |
 | Who authenticates | The gateway; the service reads the identity it forwards | Both |
 | Action names | `http:<METHOD>` on `http:path:<external path>` only | `http:` at the gateway and, with a route map, `service:verb` in the service |

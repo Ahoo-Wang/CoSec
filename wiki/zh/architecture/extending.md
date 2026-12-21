@@ -49,6 +49,8 @@ gate 会成为第二条决策路径。编译器守住这一点：实现 `Request
 
 starter 登录部分的两个 bean 也可以替换，尽管它们不是扩展点：登录路由使用的 `CompositeAuthentication`，以及随后签发令牌对的 `TokenCompositeAuthentication`。应用定义了同类型的 bean 时，它们各自退让，所以你自己的 bean 是唯一的一个（starter 的 `CompositeAuthentication` 带 `@Primary`，两个会产生歧义）。控制面的授权 bean 是有意不可替换的：存在另一个时启动失败。
 
+要把这些 SPI bean，或自定义 `GatewayFilter`、`ReactorServiceInstanceLoadBalancer` 等 Spring Cloud Gateway 扩展挂载到现成的 `cosec-gateway-server` 镜像而无需重新构建镜像，请通过[外部插件](../operations/deployment.md#external-plugins)挂载扩展 jar。网关扩展遵循[过滤器顺序](../integration/web.md#filter-order)，并按[访问安全上下文](../integration/web.md#accessing-the-security-context)所述读取已校验的 `SecurityContext`。
+
 ## 管道在适配器之外 {#pipeline-outside-the-adapters}
 
 自己的传输层（内部端口、WebSocket 握手、自定义服务器）像 Web 适配器那样把请求读成 `HttpFacts`，再调用 `Pipeline.evaluate`，得到一个 `Outcome`。被拒绝的请求有 `status`、用 `ProblemEncoder` 写出的 `problem` 和要设置的 `headers`。被放行的请求（`proceed`）携带该请求的上下文 `Outcome.security?.securityContext`：你的代码读取的 `SecurityContext`，也是 `AuthorizationChecker` 唯一接受的那种（[代码中的权限检查](../integration/checks.md)）：

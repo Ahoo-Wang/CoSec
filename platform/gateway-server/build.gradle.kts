@@ -11,6 +11,10 @@
  * limitations under the License.
  */
 
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.jvm.application.tasks.CreateStartScripts
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
     application
     alias(libs.plugins.kotlin)
@@ -55,6 +59,91 @@ tasks.named<JavaExec>("run") {
     workingDir = file("src/dist")
 }
 
+// External plugin directory loading ($APP_HOME/plugins, overridable via COSEC_PLUGINS_DIR).
+// COSEC_PLUGINS_DIR is read into a local variable and unset before launching Java so Spring Boot's UnknownProperties
+// (SNP-9) never sees it. When the directory is missing or contains no *.jar files, CLASSPATH stays byte-for-byte
+// unchanged so the JDK 25 AOT cache (-XX:AOTCache / -XX:AOTMode=on) continues to match.
+tasks.named<CreateStartScripts>("startScripts") {
+    val unixPluginsSnippet = """
+        plugins_dir=${'$'}{COSEC_PLUGINS_DIR:-"${'$'}APP_HOME/plugins"}
+        unset COSEC_PLUGINS_DIR
+        if [ -d "${'$'}plugins_dir" ] ; then
+            for plugin_jar in "${'$'}{plugins_dir%/}"/*.jar ; do
+                if [ -f "${'$'}plugin_jar" ] ; then
+                    CLASSPATH=${'$'}CLASSPATH:${'$'}plugin_jar
+                fi
+            done
+        fi
+    """.trimIndent()
+    val windowsPluginsSnippet = listOf(
+        """set "PLUGINS_DIR=%COSEC_PLUGINS_DIR%"""",
+        """if "%PLUGINS_DIR%"=="" set "PLUGINS_DIR=%APP_HOME%\plugins"""",
+        """set "COSEC_PLUGINS_DIR="""",
+        """if exist "%PLUGINS_DIR%\*.jar" for %%i in ("%PLUGINS_DIR%\*.jar") do call set "CLASSPATH=%%CLASSPATH%%;%%~fi"""",
+    ).joinToString("\r\n")
+
+    inputs.property("unixPluginsSnippet", unixPluginsSnippet)
+    inputs.property("windowsPluginsSnippet", windowsPluginsSnippet)
+
+    doLast {
+        val unixContent = unixScript.readText()
+        val unixClasspathRegex = Regex("(?m)^CLASSPATH=.*$")
+        val unixMatches = unixClasspathRegex.findAll(unixContent).toList()
+        check(unixMatches.size == 1) {
+            "Expected exactly one CLASSPATH= line in ${unixScript.name}, found ${unixMatches.size}."
+        }
+        val unixMatch = unixMatches.single()
+        val patchedUnix = buildString(unixContent.length + unixPluginsSnippet.length + 2) {
+            append(unixContent, 0, unixMatch.range.last + 1)
+            append("\n\n")
+            append(unixPluginsSnippet)
+            append(unixContent, unixMatch.range.last + 1, unixContent.length)
+        }
+        unixScript.writeText(patchedUnix)
+
+        val windowsContent = windowsScript.readText()
+        val windowsClasspathRegex = Regex("(?m)^set CLASSPATH=[^\\r\\n]*")
+        val windowsMatches = windowsClasspathRegex.findAll(windowsContent).toList()
+        check(windowsMatches.size == 1) {
+            "Expected exactly one 'set CLASSPATH=' line in ${windowsScript.name}, found ${windowsMatches.size}."
+        }
+        val windowsMatch = windowsMatches.single()
+        val withWindowsPlugins = buildString(windowsContent.length + windowsPluginsSnippet.length + 4) {
+            append(windowsContent, 0, windowsMatch.range.last + 1)
+            append("\r\n\r\n")
+            append(windowsPluginsSnippet)
+            append(windowsContent, windowsMatch.range.last + 1, windowsContent.length)
+        }
+        val endlocalAnchor = """endlocal & "%JAVA_EXE%""""
+        val anchorCount = withWindowsPlugins.split(endlocalAnchor).size - 1
+        check(anchorCount == 1) {
+            "Expected exactly one '$endlocalAnchor' anchor in ${windowsScript.name}, found $anchorCount."
+        }
+        val patchedWindows = withWindowsPlugins.replace(
+            endlocalAnchor,
+            """endlocal & setlocal & set "COSEC_PLUGINS_DIR=" & "%JAVA_EXE%""""
+        )
+        windowsScript.writeText(patchedWindows)
+    }
+}
+
+tasks.named<Test>("test") {
+    useJUnitPlatform()
+    testLogging {
+        exceptionFormat = TestExceptionFormat.FULL
+    }
+    dependsOn(tasks.named("installDist"))
+    val installDistDir = layout.buildDirectory.dir("install/${application.applicationName}")
+    inputs.dir(installDistDir)
+        .withPropertyName("gatewayServerInstallDist")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-Dcosec.gateway.dist.dir=${installDistDir.get().asFile.absolutePath}")
+        }
+    )
+}
+
 dependencies {
     implementation(platform(project(":dependencies")))
     implementation("io.netty:netty-all")
@@ -76,5 +165,10 @@ dependencies {
     implementation("org.springframework.cloud:spring-cloud-starter-gateway-server-webflux")
     implementation("org.springframework.cloud:spring-cloud-starter-loadbalancer")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    testImplementation(platform(libs.junit.bom))
+    testImplementation("me.ahoo.test:fluent-assert-core")
+    testImplementation("org.junit.jupiter:junit-jupiter-api")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testImplementation("io.projectreactor:reactor-test")
 }

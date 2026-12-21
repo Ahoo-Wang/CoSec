@@ -33,6 +33,11 @@ COPY --chmod=755 --from=shared aot-train.sh /usr/local/bin/aot-train.sh
 
 WORKDIR ${WORK_HOME}
 
+# Pre-create the external plugins directory (root-owned and read-only to appuser, matching DR1-G-8) so operators can
+# mount plugin jars read-only at ${WORK_HOME}/plugins (or override the path with COSEC_PLUGINS_DIR) without rebuilding
+# this image. Kept empty at build time so the JDK 25 AOT cache below trains against the unmodified classpath.
+RUN mkdir -p ${WORK_HOME}/plugins && chmod 755 ${WORK_HOME}/plugins
+
 # Train the JDK 25 AOT cache here, in the final stage, as root, which owns the files: the cache records the class path
 # including jar mtimes, so it has to be built against these exact files at this exact path. Training needs no Redis.
 RUN aot-train.sh ${WORK_HOME} ${WORK_HOME}/aot/${APP_NAME}.aot \
