@@ -894,9 +894,9 @@ Retry; if steady, give the host more heap or spread out large `POST /changes` an
 
 ## When this skill is wrong
 
-Where this skill disagrees with the source of the version in use, follow the source and say so. If the application is on
-CoSec 8.x and the plugin `ahoo-cosec-skills` is up to date, offer to report it for the user: an issue titled
-`[Skill] cosec-troubleshoot: <the sentence, shortened>` at
+Where this skill disagrees with the source of the version in use, follow the source and say so. A warning here stands
+although the source allows what it warns of. If the application is on CoSec 8.x and the plugin `ahoo-cosec-skills` is up
+to date, offer to report it for the user: an issue titled `[Skill] cosec-troubleshoot: <the sentence, shortened>` at
 https://github.com/Ahoo-Wang/CoSec/issues/new?template=skill.yml, with what is right, what shows it and the version, and
 nothing of their application. If the source lets through what this skill says is refused, offer a private report at
 https://github.com/Ahoo-Wang/CoSec/security/advisories/new instead. File either only when they agree.
