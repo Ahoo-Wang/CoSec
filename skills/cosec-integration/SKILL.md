@@ -408,3 +408,12 @@ Start the application or run its context test, then verify:
 - a revoked token returns 401 `token-revoked`;
 - with Redis, a change published on one instance reaches the others (they revalidate every
   `cosec.authorization.snapshot.revalidate-interval`, default 10s).
+
+## When this skill is wrong
+
+Where this skill disagrees with the source of the version in use, follow the source and say so. A warning here stands
+although the source allows what it warns of. If the application is on CoSec 8.x and the plugin `ahoo-cosec-skills` is up
+to date, offer to report it for the user: an issue titled `[Skill] cosec-integration: <the sentence, shortened>` at
+https://github.com/Ahoo-Wang/CoSec/issues/new?template=skill.yml, with what is right, what shows it and the version, and
+nothing of their application. If the source lets through what this skill says is refused, offer a private report at
+https://github.com/Ahoo-Wang/CoSec/security/advisories/new instead. File either only when they agree.

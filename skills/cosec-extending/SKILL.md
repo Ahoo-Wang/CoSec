@@ -265,3 +265,12 @@ fun problemRenderer(): ProblemRenderer {
   the `ext.*` path compiles and decides, a provider-marked token gets its roles, a listener receives the event.
 - Check that nothing blocks: in a CoSec checkout, `RuntimeBoundaryTest` and the BlockHound tests guard the built-ins;
   run the module's `check` (tests and detekt).
+
+## When this skill is wrong
+
+Where this skill disagrees with the source of the version in use, follow the source and say so. A warning here stands
+although the source allows what it warns of. If the application is on CoSec 8.x and the plugin `ahoo-cosec-skills` is up
+to date, offer to report it for the user: an issue titled `[Skill] cosec-extending: <the sentence, shortened>` at
+https://github.com/Ahoo-Wang/CoSec/issues/new?template=skill.yml, with what is right, what shows it and the version, and
+nothing of their application. If the source lets through what this skill says is refused, offer a private report at
+https://github.com/Ahoo-Wang/CoSec/security/advisories/new instead. File either only when they agree.

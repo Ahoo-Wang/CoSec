@@ -891,3 +891,12 @@ configuration, and `$cosec-client` to change confirmed-bad client wiring. For di
 When a control call is `503` with `Retry-After: 1` and `cosec.control.work.refused` counts, it is not the store: the
 control plane's work budget (an eighth of the heap) was full of large documents parsed or compiled at once (`CTL-85`).
 Retry; if steady, give the host more heap or spread out large `POST /changes` and `:apply` calls.
+
+## When this skill is wrong
+
+Where this skill disagrees with the source of the version in use, follow the source and say so. A warning here stands
+although the source allows what it warns of. If the application is on CoSec 8.x and the plugin `ahoo-cosec-skills` is up
+to date, offer to report it for the user: an issue titled `[Skill] cosec-troubleshoot: <the sentence, shortened>` at
+https://github.com/Ahoo-Wang/CoSec/issues/new?template=skill.yml, with what is right, what shows it and the version, and
+nothing of their application. If the source lets through what this skill says is refused, offer a private report at
+https://github.com/Ahoo-Wang/CoSec/security/advisories/new instead. File either only when they agree.
