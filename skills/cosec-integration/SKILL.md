@@ -405,7 +405,9 @@ Start the application or run its context test, then verify:
   gateway;
 - an unmatched anonymous request returns 401 `application/problem+json`, an authenticated denied one 403;
 - a request over a rate limit rule returns 429 with `Retry-After` and `RateLimit-*` headers;
-- a revoked token returns 401 `token-revoked`;
+- a revoked token returns 401 `token-revoked` on a route that needs authentication, while the revocations can be read.
+  While they cannot (Redis is down), it is accepted until it expires, or the request is 503 with
+  `cosec.authentication.revocation.fail-closed: true`;
 - with Redis, a change published on one instance reaches the others (they revalidate every
   `cosec.authorization.snapshot.revalidate-interval`, default 10s).
 
