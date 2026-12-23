@@ -3,6 +3,9 @@
 - **`CoSec does not read <n> cosec.* properties, which would do nothing:`** followed by the keys: a typo or a key a
   release renamed or removed (for example `cosec.authentication.enabled`, now `cosec.authentication.login.enabled`).
   Rename or remove the key; the table is at https://cosec.ahoo.me/operations/upgrading#removed-and-renamed-properties.
+  For the older `key-prefix` properties (`cosec.authorization.snapshot.key-prefix`,
+  `cosec.authorization.cache.key-prefix`, `cosec.api-key.key-prefix`), do not only rename them — copy the Redis keys
+  first (see [startup-redis.md](startup-redis.md)).
   No property turns the check off. On Kubernetes, keys such as `cosec.gateway.service.host` or
   `cosec.gateway.port` (`does not read 8 cosec.* properties`, a crash loop) are service links
   (`COSEC_GATEWAY_SERVICE_HOST`, `COSEC_GATEWAY_PORT_80_TCP_ADDR`, ... for a Service named `cosec` or `cosec-*` in the

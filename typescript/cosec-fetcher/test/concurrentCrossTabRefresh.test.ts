@@ -41,6 +41,7 @@ describe('concurrent cross-tab refresh completion', () => {
       const backing = new InMemoryStorage();
       // Tabs share the browser's localStorage, so their default buses broadcast.
       vi.stubGlobal('window', { localStorage: backing });
+      vi.stubGlobal('document', {});
       const first = new TokenStorage({ key, storage: backing });
       first.signIn(token('A'));
       await new Promise(resolve => setTimeout(resolve, 0));

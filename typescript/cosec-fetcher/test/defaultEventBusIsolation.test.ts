@@ -42,6 +42,7 @@ const track = <T extends { destroy(): void }>(value: T): T => {
 };
 afterEach(() => {
   destroyables.splice(0).forEach(value => value.destroy());
+  vi.unstubAllGlobals();
 });
 
 // #1999: in Node every default TokenStorage has its own InMemoryStorage, so
@@ -148,6 +149,7 @@ describe('default storages on the browser localStorage', () => {
   it('still syncs tabs sharing localStorage', async () => {
     const localStorage = new InMemoryStorage();
     vi.stubGlobal('window', { localStorage });
+    vi.stubGlobal('document', {});
     const key = `tabs-${crypto.randomUUID()}`;
     const first = track(new TokenStorage({ key }));
     const second = track(new TokenStorage({ key }));
@@ -161,6 +163,7 @@ describe('default storages on the browser localStorage', () => {
 
   it('does not sync a non-localStorage backend', async () => {
     vi.stubGlobal('window', { localStorage: new InMemoryStorage() });
+    vi.stubGlobal('document', {});
     const key = `session-${crypto.randomUUID()}`;
     const first = track(
       new TokenStorage({ key, storage: new InMemoryStorage() }),
