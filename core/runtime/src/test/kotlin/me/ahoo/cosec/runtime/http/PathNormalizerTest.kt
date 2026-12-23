@@ -108,6 +108,38 @@ class PathNormalizerTest {
         PathNormalizer.normalize(path).assert().isNull()
     }
 
+    /**
+     * PIP-14: inside a path parameter too. The parameter is no part of the path decided, but a gateway forwards it, and a
+     * backend that decodes before it reads `;` serves the path the separator makes. A separator encoded twice is text.
+     */
+    @Test
+    fun separatorsInsideAPathParameterAreRejected() {
+        for (separator in listOf("%2F", "%2f", "%5C", "%5c", "\\")) {
+            val paths = listOf(
+                "/public;a$separator..${separator}admin/secret.txt",
+                "/public;$separator..${separator}admin",
+                "/public/x;v=1$separator..$separator..${separator}admin",
+                "/a;b$separator",
+                "/a/b;x=${separator}c/d;y",
+                "/a;x;y=$separator",
+            )
+            for (path in paths) {
+                PathNormalizer.normalize(path).assert().describedAs(path).isNull()
+                PathNormalizer.rejection(path).assert().describedAs(path).isEqualTo("path")
+            }
+        }
+        PathNormalizer.normalize("/a;x=%252F..%255Cb/c").assert().isEqualTo("/a/c")
+        PathNormalizer.normalize("/a;x=%20%41,b=.;c=../d").assert().isEqualTo("/a/d")
+    }
+
+    /** PIP-5: an escape that does not decode is no more readable inside a path parameter than outside one. */
+    @ParameterizedTest
+    @ValueSource(strings = ["/a;x=%zz/b", "/a;x=%2/b", "/a;x=%", "/public;a%u002f..%u002fadmin", "/a;b/%zz"])
+    fun malformedEscapesInsideAPathParameterAreRejected(path: String) {
+        PathNormalizer.normalize(path).assert().isNull()
+        PathNormalizer.rejection(path).assert().isEqualTo("path")
+    }
+
     /** PIP-14: a trailing separator is not an empty segment before the end, and a double-encoded one decodes to text. */
     @ParameterizedTest
     @CsvSource(

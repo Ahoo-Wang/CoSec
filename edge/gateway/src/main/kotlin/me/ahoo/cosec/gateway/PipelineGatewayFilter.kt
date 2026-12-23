@@ -107,12 +107,14 @@ class PipelineGatewayFilter @InternalCoSecApi constructor(
     }
 
     override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mono<Void> {
+        PermittedExchange.revoke(exchange)
+        val received = exchange.withTheBodyRead()
         // Whatever identity the client claims is gone before anything reads the request. IdentityStripFilter, first of
         // all filters, has removed it where it runs: a request without it is not copied again (R2B-9).
-        val stripped = if (exchange.request.headers.containsHeader(IDENTITY_HEADER)) {
-            exchange.mutate().request { it.headers { headers -> headers.remove(IDENTITY_HEADER) } }.build()
+        val stripped = if (received.request.headers.containsHeader(IDENTITY_HEADER)) {
+            received.mutate().request { it.headers { headers -> headers.remove(IDENTITY_HEADER) } }.build()
         } else {
-            exchange
+            received
         }
         return filterInternal(stripped) { authorized, outcome ->
             val request = authorized.request
@@ -135,9 +137,9 @@ class PipelineGatewayFilter @InternalCoSecApi constructor(
                     if (!keepsCredentials) credentials.strip(headers, cookies)
                 }
             if (!keepsCredentials) credentials.withoutQueryToken(request.uri)?.let(downstream::uri)
-            // The last hop ([IdentityHeadersFilter]) forwards this value, and only this, whatever later filters do.
-            outcome.forward[IdentityCodec.HEADER]?.let { authorized.attributes[IdentityHeadersFilter.FORWARDED_ATTRIBUTE] = it }
-            chain.filter(authorized.mutate().request(credentials.handedOn(downstream.build(), cookies)).build())
+            // The last hop ([IdentityHeadersFilter]) forwards this identity, and only this, whatever later filters do.
+            val handedOn = credentials.handedOn(downstream.build(), cookies)
+            chain.filter(PermittedExchange.permit(authorized, handedOn, outcome))
         }
     }
 
@@ -161,7 +163,7 @@ class PipelineGatewayFilter @InternalCoSecApi constructor(
          * written in lower case, which is the form the headers map looks keys up by: a lookup of another form first makes
          * the lower-case copy of the name, an allocation on every request.
          */
-        private val METHOD_OVERRIDE_HEADERS = arrayOf("x-http-method-override", "x-http-method", "x-method-override")
+        internal val METHOD_OVERRIDE_HEADERS = arrayOf("x-http-method-override", "x-http-method", "x-method-override")
 
         /** `CoSec-Identity` in lower case, the form the headers map looks names up by: no copy of it per request. */
         private val IDENTITY_HEADER = IdentityCodec.HEADER.lowercase(Locale.ROOT)

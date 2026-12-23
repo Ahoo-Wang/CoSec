@@ -1,0 +1,17 @@
+# Rule: IDN-8
+# Mutant: the body a ReadBody predicate read is not taken from the kept request, so an empty one goes to the backend
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.ReadBodyGatewayTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/KeptRequest.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/KeptRequest.kt
+index 0075303..d2fa26f 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/KeptRequest.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/KeptRequest.kt
+@@ -28,7 +28,7 @@ import reactor.core.publisher.Flux
+ internal fun ServerWebExchange.withTheBodyRead(): ServerWebExchange {
+     val kept = attributes.remove(CACHED_SERVER_HTTP_REQUEST_DECORATOR_ATTR) as? ServerHttpRequest ?: return this
+     val received = object : ServerHttpRequestDecorator(request) {
+-        override fun getBody(): Flux<DataBuffer> = kept.body
++        override fun getBody(): Flux<DataBuffer> = if (kept === request) kept.body else super.getBody()
+     }
+     return mutate().request(received).build()
+ }

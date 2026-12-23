@@ -1,0 +1,16 @@
+# Rule: IDN-7
+# Mutant: the identity forwarded to a route stays on the exchange, so a fallback route that receives none is sent it
+# Tests: :gateway:test --tests me.ahoo.cosec.gateway.SecondRouteIdentityTest :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.SecondRouteGatewayTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+index 1e1123a..2cc246a 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+@@ -84,7 +84,6 @@ internal class PermittedExchange private constructor(
+         fun revoke(exchange: ServerWebExchange) {
+             val latest = exchange.attributes[LATEST_ATTRIBUTE]
+             if (latest is PermittedExchange) exchange.attributes[LATEST_ATTRIBUTE] = Revoked(latest)
+-            exchange.attributes.remove(IdentityHeadersFilter.FORWARDED_ATTRIBUTE)
+         }
+ 
+         /** [request] is permitted for the route of [exchange], as [outcome] says. */

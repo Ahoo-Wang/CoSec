@@ -96,7 +96,7 @@ CoSec 授权的路径是应用内的请求路径：
 - **去掉 `;` 路径参数**，与 Spring 的路由方式一致：`/orders;jsessionid=1/42` 按 `/orders/42` 授权；
 - **不解码**：未映射请求的资源就是收到的路径，包括百分号转义。模式如何匹配编码后的路径，见[策略语言](../policies/language.md)；
 - **在认证之前以 `400` `invalid-request` 拒绝**的情况：去掉路径参数并解码一次之后，含有 `.` 或 `..` 段（包括编码后的 `;`）；含有格式错误的百分号转义；按收到时（百分号编码后）的长度超过 2048 个字符；或某一段解码后超过 256 个字符（按 UTF-16 单元计，即匹配器看到的样子）。因此 Servlet 容器会解析成 `/admin` 的 `/public/..;/admin` 会被拒绝，而 29 个汉字组成的段（编码后 261 个字符）不会：段的上限在任何文字下都相同，而路径的上限按收到的内容计，所以单个由汉字组成的段最多 227 个字符。`decodeAndParseSegments: false` 的模式按收到的原文读取各段，所以它不匹配任何按收到时含有超过 256 个字符的段的路径；
-- **同样被拒绝**的情况：结尾之前含有空段（`//admin`、`/admin//x`，或去掉路径参数后变成 `//admin` 的 `/;x/admin`），含有编码后的分隔符（`%2F` 或 `%2f`），或者含有反斜杠（`\`、`%5C` 或 `%5c`）。模式把它们读成单独的段或某一段的一部分，所以 `/admin` 之下的 `DENY` 匹配不到它们，而会合并斜杠、解码分隔符或把 `\` 当作 `/` 的后端却按 `/admin/...` 提供服务。编码两次的分隔符（`%252F`、`%255C`）只解码一次，成为文本，照常决定；
+- **同样被拒绝**的情况：结尾之前含有空段（`//admin`、`/admin//x`，或去掉路径参数后变成 `//admin` 的 `/;x/admin`），含有编码后的分隔符（`%2F` 或 `%2f`），或者含有反斜杠（`\`、`%5C` 或 `%5c`）。模式把它们读成单独的段或某一段的一部分，所以 `/admin` 之下的 `DENY` 匹配不到它们，而会合并斜杠、解码分隔符或把 `\` 当作 `/` 的后端却按 `/admin/...` 提供服务。路径参数里的也一样（`/public;a%2F..%2Fadmin`）：它不属于被判定的路径，网关却仍会转发它；所以矩阵参数不能带编码后的 `/`，请编码两次，或放进查询串。编码两次的分隔符（`%252F`、`%255C`）只解码一次，成为文本，照常决定；
 - **同样被拒绝**的情况：含有编码后的 `;`（`%3B`）或编码后的控制字符（`%00` 到 `%1F`、`%7F`），十六进制数字大小写均可，出现在路径任何位置，包括路径参数之内（`PIP-30`）。CoSec 把它们读成某一段里的文本，但网关之后先解码、再去掉路径参数的后端会把 `/admin%3Bx/users` 当作 `/admin/users` 提供服务，在 NUL 处截断或丢掉控制字符之后内容的后端又会提供另一个路径。`%25` 是段里的数据：`%253B` 只解码一次，成为文本 `%3B`，照常决定；结尾的 `.` 或空格也一样。未编码的控制字符同样被拒绝，尽管 CoSec 运行的服务器已经会在任何过滤器之前拒绝它。有的服务器自己也会拒绝其中一部分编码写法：Jetty 拒绝所有编码后的控制字符（以及 `%25`），Tomcat 拒绝 `%00`；
 - **保留末尾的 `/`**：对 ALLOW 而言，`/admin/` 是一条独立的路径，与 Spring 的路由一致：写成 `/admin` 的模式不放行它，`/admin/**` 放行它。在拒绝方向上末尾的一个 `/` 不算数（`PIP-35`）：写在 `/orders/{id}` 上的 DENY 或限流规则也覆盖 `/orders/123/`，写在 `/orders/` 上的也覆盖 `/orders`，因为后端可能把两种写法当作同一条路径服务（非 strict 路由的 Express、Rails、ASP.NET Core、开启 `useTrailingSlashMatch` 的 Spring 5）。在有路由映射的宿主上，映射不上、换成另一种写法后能映射的路径（路由 `/orders/{id}` 时的 `/orders/123/`，或路由 `/orders/` 时的 `/orders`），在认证之前以 `400` `invalid-request` 拒绝：把它放在 `http` 命名空间里决策会绕过该路由的 DENY，而映射它又会放宽它的 ALLOW。以 `/` 结尾的路由照常加载。
 
@@ -454,7 +454,7 @@ docker run -p 8080:8080 -e SPRING_DATA_REDIS_URL=redis://redis:6379 -e COSEC_JWT
 |---|---|---|---|
 | `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | 先于其他任何过滤器，无条件剥离客户端发来的 `CoSec-Identity`，无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置。 |
 | `PipelineGatewayFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE + 10` | 严格先于 Spring Cloud Gateway 的 `RouteToRequestUrlFilter`（`10000`）和 `ReactiveLoadBalancerClientFilter`（`10150`）授权请求，剥离凭证（除非 `forward-authorization=true`）与方法覆盖头，绑定已校验的 `SecurityContext`（[访问安全上下文](#accessing-the-security-context)），并设置 `CoSec-Request-Id` 与 `CoSec-Identity`。 |
-| `IdentityHeadersFilter` | `HttpHeadersFilter`（`REQUEST`） | 最后一跳（路由过滤器） | 在所有全局与路由过滤器之后、Netty 或 WebSocket 构建出站请求时运行，确保后端只收到管道转发的 `CoSec-Identity` 值，或不带该请求头。 |
+| `IdentityHeadersFilter` | `HttpHeadersFilter`（`REQUEST`） | 最后一跳（路由过滤器） | 在所有全局与路由过滤器之后、Netty 或 WebSocket 构建出站请求时运行，确保后端只收到管道转发的 `CoSec-Identity` 值，或不带该请求头；网关负责的请求头的其他写法（`CoSec_Identity`）也不会发出去。 |
 
 由于 `PipelineGatewayFilter` 运行在路由解析与负载均衡之前，未认证（`401`）、被拒绝（`403`）和触发限流（`429`）的请求会在此立即短路，绝不会到达任何下游 `GatewayFilter` 或负载均衡器。
 
@@ -483,11 +483,23 @@ spring:
                 - Path=/partner/**
 ```
 
-**客户端无法伪造它。** 每个网关宿主都会在任何其他过滤器运行之前移除客户端发送的 `CoSec-Identity`（`IdentityStripFilter`），并在最后一跳、所有路由过滤器之后再移除一次（`IdentityHeadersFilter`；[过滤器顺序](#filter-order)），只发送管道转发的值。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置，两者都会运行，因此添加该请求头的路由过滤器也无法转发身份。按策略决策（`cosec.pipeline.mode=enforce`）的 WebFlux 或 Spring MVC 宿主也会在处理器看到请求之前移除它，因此调用网关之后服务的服务无法转递客户端写的身份。读取 `http.header.cosec-identity` 的条件无法编译。
+**客户端无法伪造它。** 每个网关宿主都会在任何其他过滤器运行之前移除客户端发送的 `CoSec-Identity`（`IdentityStripFilter`），并在最后一跳、所有路由过滤器之后再移除一次（`IdentityHeadersFilter`；[过滤器顺序](#filter-order)），只发送管道为这条路由转发的值。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置，两者都会运行，因此添加该请求头的路由过滤器也无法转发身份。按策略决策（`cosec.pipeline.mode=enforce`）的 WebFlux 或 Spring MVC 宿主也会在处理器看到请求之前移除它，因此调用网关之后服务的服务无法转递客户端写的身份。读取 `http.header.cosec-identity` 的条件无法编译。
 
 **不转发身份的情况**：匿名的 Permit、被拒绝的请求、不接收身份的路由、认证器没有给出凭证的主体（CoSec 的令牌和 API key 认证器总会给出），或设置了 `cosec.gateway.identity.enabled=false`。
 
 **由路由决定，而不是最终的 URL。** 请求是否接收身份，按它的路由来读：路由的元数据，或它的 `lb://` URI。之后改写 URL 的路由过滤器（Spring Cloud Gateway 的 `RequestHeaderToRequestUri`，其 URL 来自客户端的头；`SetRequestUri`；或你自己的过滤器）会把身份、以及开启 `forward-authorization` 时的凭证，发往 URL 现在指向的任何地方。不要把这类过滤器与接收身份的路由一起使用。
+
+**第二条路由单独判定**（`IDN-7`、`PIP-31`）。熔断器的 `fallbackUri: forward:/...`，以及 URI 为 `forward:` 的路由，会让 Spring Cloud Gateway 把请求再送过第二条路由。这条路由会重新判定，绝不会收到第一条路由的身份。此时网关已经移除了调用方的凭证，所以请求在那里是匿名的，`lb://` 的降级路由也收不到 `CoSec-Identity`。有两种例外：第一条路由接收身份且打开了 `forward-authorization`；或者第一条路由的过滤器自己设置了凭证，第二条路由就按这个凭证的主人判定。
+
+第二条路由接手之后，网关不再发送第一条路由的请求：重复发送会到第二条路由，哪怕 CoSec 已经拒绝了它。所以：
+
+- **`Retry` 写在 URI 为 `forward:` 的路由上**，重试时以 `500` 结束。请把它写在被转发到的那条路由上。
+- **`Retry` 写在 `CircuitBreaker` 前面**，降级之后的重试不会再到第一个后端：熔断器多记一次失败，再降级一次，并重新判定。请把 `CircuitBreaker` 写在 `Retry` 前面。`Retry` 是第一个默认过滤器时，它会排在每个熔断器之前：请把它移到各条路由里。
+- **有两种情形不在保护之内：** `fn:` 和 `stream:` 路由，它们不运行 `HttpHeadersFilter`；以及把自己的 `ServerWebExchange` 类型传下去的过滤器。请用 `exchange.mutate()`，或继承 `ServerWebExchangeDecorator`。
+
+**这些请求头的其他写法不会发出去**（`PIP-31`）。把请求头转成 CGI 变量的服务器（Puma 上的 Rack、uWSGI、一些 PHP 和 Python 服务器）会把 `CoSec_Identity` 读成 `CoSec-Identity`。所以 `CoSec-Identity`、`CoSec-Request-Id`、`CoSec-Space-Id`、`CoSec-Device-Id`、API key 头和方法覆盖头，只要有 `-` 换成了别的字符，最后一跳就会移除它，不论是谁写的：路由的 `AddRequestHeader=X_API_Key, ...` 到不了后端，`X-API-Key` 可以。`cosec.enabled=false` 时只对 `CoSec-Identity` 这样做。CoSec 不动其他请求头，包括 `X-Forwarded-For` 和你自己的：会折叠名字的后端同样不能信任它们。其他库的自动配置带来的、没有指定顺序的 `HttpHeadersFilter` 可能在它之后运行，并以那个过滤器的结果为准。
+
+**缓存的响应只属于它的调用方**（`IDN-8`）。Spring Cloud Gateway 的 `LocalResponseCache` 靠 `Authorization` 请求头和 cookie 区分调用方，而 CoSec 在那之前已经移除了它们。所以 CoSec 把它判定的调用方加进缓存键：租户、主体、凭证、应用、空间和角色；每条路由都如此，不论它是否接收身份；在第二条路由上，还会加上第一条路由的调用方。匿名调用方共用一份响应。认证器没有给出凭证的主体不与任何请求共用。缓存作答之前，CoSec 仍会判定每个请求，但响应头是缓存里那一份的，包括生成它的那个请求的 `CoSec-Request-Id` 和 `RateLimit-*`。如果你自己构造 `ResponseCacheManagerFactory`，请把 `CacheKeyGenerator` bean 交给它，不要新建一个。
 
 **参数里的方法覆盖会到达后端。** 网关按请求行的方法判定，并去掉方法覆盖头（`PIP-31`），但 `_method` 查询参数或表单参数会被放过：`POST /orders/1?_method=DELETE` 按 `http:POST` 判定，而运行 Spring hidden-method 过滤器的后端会把它当作 `DELETE` 来处理。网关之后的 CoSec 服务在启动时拒绝这个过滤器（`STA-6`）；在其他后端里请关掉它（`spring.mvc.hiddenmethod.filter.enabled=false`，默认就是关的）。
 

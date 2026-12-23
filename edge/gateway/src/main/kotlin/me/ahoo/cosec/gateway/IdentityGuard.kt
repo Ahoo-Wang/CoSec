@@ -32,10 +32,13 @@ import reactor.core.publisher.Mono
  */
 class IdentityStripFilter @InternalCoSecApi constructor() : GlobalFilter, Ordered {
     override fun filter(exchange: ServerWebExchange, chain: GatewayFilterChain): Mono<Void> {
-        if (!exchange.request.headers.containsHeader(IdentityCodec.HEADER)) {
-            return chain.filter(exchange)
+        // Here as well as in the pipeline filter: a filter between the two may answer the request itself.
+        PermittedExchange.revoke(exchange)
+        val received = exchange.withTheBodyRead()
+        if (!received.request.headers.containsHeader(IdentityCodec.HEADER)) {
+            return chain.filter(received)
         }
-        val stripped = exchange.mutate().request {
+        val stripped = received.mutate().request {
             it.headers { headers ->
                 headers.remove(
                     IdentityCodec.HEADER

@@ -1,0 +1,17 @@
+# Rule: PIP-5
+# Mutant: an escape that does not decode is accepted inside a path parameter, and forwarded
+# Tests: :runtime:test --tests me.ahoo.cosec.runtime.http.PathNormalizerTest
+
+diff --git a/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/http/PathNormalizer.kt b/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/http/PathNormalizer.kt
+index f6248c8..19cdc1b 100644
+--- a/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/http/PathNormalizer.kt
++++ b/core/runtime/src/main/kotlin/me/ahoo/cosec/runtime/http/PathNormalizer.kt
+@@ -190,7 +190,7 @@ object PathNormalizer {
+      */
+     private fun hasAmbiguousParameter(path: String): Boolean = PARAMETER in path && path.indices.any { index ->
+         val char = path[index]
+-        char == '\\' || (char == '%' && escaped(path, index).let { it == SLASH || it == BACKSLASH || it < 0 })
++        char == '\\' || (char == '%' && escaped(path, index).let { it == SLASH || it == BACKSLASH })
+     }
+ 
+     private fun withoutPathParameters(path: String): String {

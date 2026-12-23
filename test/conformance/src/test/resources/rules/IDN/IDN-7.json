@@ -6,6 +6,8 @@
   "pending": null,
   "guards": [
     "gateway:PipelineGatewayFilterTest#only a load-balanced route, or one marked true, receives the identity",
-    "runtime:IdentityForwardingTest#a request no route marks as receiving the identity forwards none"
+    "runtime:IdentityForwardingTest#a request no route marks as receiving the identity forwards none",
+    "gateway:SecondRouteIdentityTest#a fallback route that does not receive the identity gets none",
+    "spring-boot:SecondRouteGatewayTest"
   ]
 }

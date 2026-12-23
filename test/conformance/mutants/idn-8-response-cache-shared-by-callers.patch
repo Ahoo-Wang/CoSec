@@ -1,0 +1,15 @@
+# Rule: IDN-8
+# Mutant: the key of a cached response does not name the caller, so one caller is answered with the response of another
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.ResponseCacheGatewayTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/CallerCacheKeyGenerator.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/CallerCacheKeyGenerator.kt
+index ee58869..23fa83e 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/CallerCacheKeyGenerator.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/CallerCacheKeyGenerator.kt
+@@ -37,5 +37,5 @@ class CallerCacheKeyGenerator(private val delegate: CacheKeyGenerator) : CacheKe
+         delegate.generateKey(exchange, varyHeaders).of(exchange)
+ 
+     private fun String.of(exchange: ServerWebExchange): String =
+-        PermittedExchange.callersOf(exchange)?.let { "$it $this" } ?: this
++        PermittedExchange.callersOf(exchange)?.let { this } ?: this
+ }

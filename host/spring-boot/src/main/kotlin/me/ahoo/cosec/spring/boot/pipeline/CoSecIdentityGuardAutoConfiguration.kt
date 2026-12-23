@@ -16,17 +16,24 @@
 package me.ahoo.cosec.spring.boot.pipeline
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.gateway.CallerCacheKeyGenerator
 import me.ahoo.cosec.gateway.IdentityHeadersFilter
 import me.ahoo.cosec.gateway.IdentityStripFilter
+import me.ahoo.cosec.runtime.Pipeline
 import me.ahoo.cosec.spring.boot.StartupTask
 import me.ahoo.cosec.spring.boot.StartupTaskExclusion
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.cloud.gateway.filter.factory.cache.keygenerator.CacheKeyGenerator
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
+import org.springframework.core.Ordered
+import org.springframework.core.PriorityOrdered
 import org.springframework.util.ClassUtils
 
 /**
@@ -38,6 +45,7 @@ import org.springframework.util.ClassUtils
  * - On a gateway host, the client's `CoSec-Identity` is stripped from every request ([IdentityStripFilter]) and the
  *   routing filters send only what the pipeline forwarded ([IdentityHeadersFilter]): stripping a reserved header is
  *   never wrong, and without these a gateway with the pipeline off would pass a client's identity to every backend.
+ *   Where a pipeline decides, other spellings of the headers it answers for are removed as well.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(PipelineProperties::class)
@@ -63,6 +71,35 @@ internal class CoSecIdentityGuardAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        fun cosecIdentityHeadersFilter(): IdentityHeadersFilter = IdentityHeadersFilter()
+        fun cosecIdentityHeadersFilter(pipelines: ObjectProvider<Pipeline>): IdentityHeadersFilter {
+            // The pipeline's own answer: an application's Pipeline bean need not take the header from the property.
+            val read = pipelines.map { it.credentialHeaders }
+            return IdentityHeadersFilter(if (read.isEmpty()) null else read.flatten().toSet())
+        }
+
+        companion object {
+            /**
+             * Static, as a post-processor's must be, and declared as what it is: Spring reads its order from the type before
+             * it makes one.
+             */
+            @Bean
+            @JvmStatic
+            fun cosecCacheKeyGenerators(): CallerCacheKeys = CallerCacheKeys()
+        }
+
+        /**
+         * Spring Cloud Gateway makes its key generator whatever the application declares, so the bean is wrapped. Among the
+         * first post-processors, so that no other one has the generator made before this one is there to wrap it.
+         */
+        class CallerCacheKeys : BeanPostProcessor, PriorityOrdered {
+            override fun getOrder(): Int = Ordered.HIGHEST_PRECEDENCE
+
+            override fun postProcessAfterInitialization(bean: Any, beanName: String): Any =
+                when (bean) {
+                    is CallerCacheKeyGenerator -> bean
+                    is CacheKeyGenerator -> CallerCacheKeyGenerator(bean)
+                    else -> bean
+                }
+        }
     }
 }

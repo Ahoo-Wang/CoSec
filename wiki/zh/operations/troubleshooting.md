@@ -205,6 +205,8 @@ CoSec 决定放行之后，网关没能连到路由的目标。响应是一个 `
 
 CoSec 自己的拒绝很容易区分：它们总是 `application/problem+json`，`type` 以 `https://cosec.ahoo.me/problems/` 开头（[Web 集成](../integration/web.md)）。没有这个 `type` 的 `5xx` 来自网关或目标，不是 CoSec 的任何决策造成的：不必去查文档。修正路由的 `uri`，或创建它指向的 Service 或 DNS 名称。
 
+如果日志里是 `IllegalStateException: Not sent: since CoSec permitted this request`，问题不在目标：`Retry` 重复了一个已被另一条路由接手的请求，网关拒绝把它发到那里（[第二条路由单独判定](../integration/web.md#forwarding-the-identity)）。请把 `Retry` 写在被转发到的那条路由上。
+
 ## 请求被意外放行 {#request-allowed-unexpectedly}
 
 1. **查看做出决定的语句**：审计事件或 explain 结果中的 `source.policy`、`binding` 和 `breakGlass`。

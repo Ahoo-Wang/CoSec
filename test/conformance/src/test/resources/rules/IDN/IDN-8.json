@@ -1,7 +1,7 @@
 {
   "id": "IDN-8",
   "source": "RFC 0006 §7.3 (RC1-5)",
-  "statement": "A gateway forwards none of the caller's credentials downstream unless cosec.gateway.identity.forward-authorization is on, and then only to a route that receives the identity (IDN-7) and only for a request whose credential the pipeline accepted (a rejected one stays at the gateway even when the route permits the anonymous request, R1A-7): not the Authorization header, not the API key header under the name cosec.pipeline.api-key-header gives it, not the authorization query parameter, however its name is encoded or cased, and not the authorization cookie, however its name is cased or spaced, in any Cookie header: each is rewritten without it, the token's pair going with one ';' and the other pairs byte for byte, so no empty pair is made and only the whitespace at the head of the result goes, since a field value cannot start with it (a header whose leading $Version pair hides it behind a ',', or in which a kept $Version pair would come to the head, goes whole), and one left with only empty pairs, of whitespace and ',', is not sent; the cookies the request handed on reports (to a later filter, or a forward: route's handler) agree, a header that went whole taking its cookies with it.",
+  "statement": "A gateway forwards none of the caller's credentials downstream unless cosec.gateway.identity.forward-authorization is on, and then only to a route that receives the identity (IDN-7) and only for a request whose credential the pipeline accepted (a rejected one stays at the gateway even when the route permits the anonymous request, R1A-7): not the Authorization header, not the API key header under the name cosec.pipeline.api-key-header gives it, not the authorization query parameter, however its name is encoded or cased, and not the authorization cookie, however its name is cased or spaced, in any Cookie header: each is rewritten without it, the token's pair going with one ';' and the other pairs byte for byte, so no empty pair is made and only the whitespace at the head of the result goes, since a field value cannot start with it (a header whose leading $Version pair hides it behind a ',', or in which a kept $Version pair would come to the head, goes whole), and one left with only empty pairs, of whitespace and ',', is not sent; the cookies the request handed on reports (to a later filter, or a forward: route's handler) agree, a header that went whole taking its cookies with it. What was removed does not come back: of the request a `ReadBody` route predicate kept, whether it matched or not, only the body is used. And a response the gateway caches (`LocalResponseCache`) is kept for the caller CoSec decided on (tenant, principal, credential, app, space and roles), on every dispatch the request went through, since the credentials the cache would tell callers apart by are gone; anonymous callers share one, and a principal without a credential shares none.",
   "level": "pipeline",
   "pending": null,
   "properties": [
@@ -14,6 +14,15 @@
     "runtime:CookieHeadersTest#kept pairs go on as they came",
     "runtime:CookieHeadersTest#no empty pair is made",
     "runtime:CookieHeadersTest#names reads a header in linear time",
-    "gateway:PipelineGatewayFilterTest#the cookies a later filter reads agree with the headers handed on"
+    "gateway:PipelineGatewayFilterTest#the cookies a later filter reads agree with the headers handed on",
+    "spring-boot:IdentityGuardAutoConfigurationTest#another spelling of the configured API key header does not leave the gateway",
+    "spring-boot:ResponseCacheGatewayTest#a response cached for one caller never answers another",
+    "spring-boot:ResponseCacheGatewayTest#another credential or another space of the same caller has a response of its own",
+    "spring-boot:ResponseCacheGatewayTest#a route that receives no identity caches per caller too",
+    "spring-boot:ResponseCacheGatewayTest#anonymous callers share a response",
+    "spring-boot:ReadBodyGatewayTest#a body predicate does not bring back what CoSec removed, whether it matched or not",
+    "spring-boot:ResponseCacheGatewayTest#a second route caches for the caller of the first one",
+    "spring-boot:ResponseCacheGatewayTest#a principal without a credential shares no response",
+    "spring-boot:ResponseCacheGatewayTest#a cache made early is told apart by caller too"
   ]
 }

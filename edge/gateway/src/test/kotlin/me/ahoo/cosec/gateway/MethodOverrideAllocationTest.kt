@@ -47,4 +47,20 @@ class MethodOverrideAllocationTest {
         // After the warm-up: a million lookups, and the thread allocated under a byte per lookup on average.
         allocated(headers, 1_000_000).assert().isLessThan(1_000_000L)
     }
+
+    /** The last hop reads every header name of every request it sends: an iterator each time, and no copy of the names. */
+    @Test
+    fun `looking for another spelling of an owned header copies no names`() {
+        val owned = OwnedHeaders(setOf("X-API-Key"))
+        val headers = HttpHeaders().apply { repeat(20) { set("X-Header-$it", "v") } }
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        fun bytesPerRequest(rounds: Int): Long {
+            val before = threads.currentThreadAllocatedBytes
+            repeat(rounds) { check(owned.otherSpellings(headers) == null) }
+            return (threads.currentThreadAllocatedBytes - before) / rounds
+        }
+        bytesPerRequest(50_000)
+        // A map of the twenty names, which HttpHeaders.headerNames() makes, is over 4,000.
+        bytesPerRequest(200_000).assert().isLessThan(256L)
+    }
 }

@@ -3,15 +3,15 @@
 # Tests: :gateway:test --tests me.ahoo.cosec.gateway.PipelineGatewayFilterTest :conformance:test
 
 diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PipelineGatewayFilter.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PipelineGatewayFilter.kt
-index 234444981..a9012a44c 100644
+index 7c0a828..bba3644 100644
 --- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PipelineGatewayFilter.kt
 +++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PipelineGatewayFilter.kt
-@@ -132,7 +132,7 @@ class PipelineGatewayFilter @InternalCoSecApi constructor(
+@@ -136,7 +136,7 @@ class PipelineGatewayFilter @InternalCoSecApi constructor(
                      }
                      if (!keepsCredentials) credentials.strip(headers, cookies)
                  }
 -            if (!keepsCredentials) credentials.withoutQueryToken(request.uri)?.let(downstream::uri)
 +            if (false) credentials.withoutQueryToken(request.uri)?.let(downstream::uri)
-             // The last hop ([IdentityHeadersFilter]) forwards this value, and only this, whatever later filters do.
-             outcome.forward[IdentityCodec.HEADER]?.let { authorized.attributes[IdentityHeadersFilter.FORWARDED_ATTRIBUTE] = it }
-             chain.filter(authorized.mutate().request(credentials.handedOn(downstream.build(), cookies)).build())
+             // The last hop ([IdentityHeadersFilter]) forwards this identity, and only this, whatever later filters do.
+             val handedOn = credentials.handedOn(downstream.build(), cookies)
+             chain.filter(PermittedExchange.permit(authorized, handedOn, outcome))

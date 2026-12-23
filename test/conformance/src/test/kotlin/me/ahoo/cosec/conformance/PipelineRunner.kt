@@ -386,7 +386,7 @@ class PipelineRunner(private val compiler: SnapshotCompiler = DocumentSnapshotCo
 
     /**
      * `"gateway": { "route": { "uri": "lb://backend", "identity": false, "app": "billing" }, "forwardAuthorization": true }`
-     * (`"reportHeaders": true` adds the `X-` headers the backend receives to the outcome, `PIP-31`):
+     * (`"reportHeaders": true` adds the `X-` headers the backend receives to the outcome, in any spelling, `PIP-31`):
      * the request goes through a Spring Cloud Gateway host's own filters, the identity strip, the pipeline's gateway
      * filter, and the last hop, and the outcome's `identity` is what the backend would receive, and its `credentials`
      * which of the caller's credentials reach it ([forwardedCredentials]). The route goes to `uri` (`http://backend`
@@ -419,7 +419,7 @@ class PipelineRunner(private val compiler: SnapshotCompiler = DocumentSnapshotCo
         var sentQuery: String? = null
         IdentityStripFilter().filter(exchange) { stripped ->
             filter.filter(stripped) { routed ->
-                sent = HttpHeadersFilter.filterRequest(listOf(IdentityHeadersFilter()), routed)
+                sent = HttpHeadersFilter.filterRequest(listOf(IdentityHeadersFilter(setOf(apiKeyHeader))), routed)
                 sentQuery = routed.request.uri.rawQuery
                 Mono.empty()
             }
@@ -1059,9 +1059,18 @@ private fun keysWithoutProvider(authentication: JsonNode): MembershipProvider? =
         MembershipProvider { _, _ -> throw IllegalStateException("The scenario names no membershipProvider.") }
     }
 
-/** The `X-` headers of [headers], lowercased and sorted: what a scenario that asks for them (`reportHeaders`) compares. */
+/**
+ * The `X-` headers of [headers], lowercased and sorted: what a scenario that asks for them (`reportHeaders`) compares.
+ * Whatever separates the `X` from the rest (`X_Trace`, `x.trace`), and with them any `CoSec` header spelled otherwise
+ * than CoSec spells its own (`CoSec_Identity`): one that is forwarded is seen, or a scenario could not refuse it.
+ */
 private fun xHeadersOf(headers: HttpHeaders): List<String> =
-    headers.headerNames().map { it.lowercase() }.filter { it.startsWith("x-") }.sorted()
+    headers.headerNames().map {
+        it.lowercase()
+    }.filter { X_HEADER.containsMatchIn(it) || OTHER_COSEC.containsMatchIn(it) }.sorted()
+
+private val X_HEADER = Regex("^x[^a-z0-9]")
+private val OTHER_COSEC = Regex("^cosec(?!-[a-z0-9]+(-[a-z0-9]+)*$)")
 
 /** A forwarded `CoSec-Identity` as the scenarios state it, outside the runner, which is large enough. */
 private fun forwardedIdentity(header: String): JsonNode {

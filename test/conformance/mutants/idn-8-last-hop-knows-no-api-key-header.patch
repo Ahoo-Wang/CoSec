@@ -1,0 +1,17 @@
+# Rule: IDN-8
+# Mutant: the starter does not tell the last hop the name of the API key header, so another spelling of it goes out
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.IdentityGuardAutoConfigurationTest
+
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
+index 451afb3..9a3af4e 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
+@@ -74,7 +74,7 @@ internal class CoSecIdentityGuardAutoConfiguration {
+         fun cosecIdentityHeadersFilter(pipelines: ObjectProvider<Pipeline>): IdentityHeadersFilter {
+             // The pipeline's own answer: an application's Pipeline bean need not take the header from the property.
+             val read = pipelines.map { it.credentialHeaders }
+-            return IdentityHeadersFilter(if (read.isEmpty()) null else read.flatten().toSet())
++            return IdentityHeadersFilter(if (read.isEmpty()) null else emptySet())
+         }
+ 
+         companion object {

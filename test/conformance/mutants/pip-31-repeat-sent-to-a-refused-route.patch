@@ -1,0 +1,17 @@
+# Rule: PIP-31
+# Mutant: a dispatch CoSec refuses leaves the earlier permit standing, so a Retry sends the request to the refused route
+# Tests: :gateway:test --tests me.ahoo.cosec.gateway.SecondRouteIdentityTest :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.SecondRouteGatewayTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+index 1e1123a..d9d6e9d 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+@@ -83,7 +83,7 @@ internal class PermittedExchange private constructor(
+         /** A dispatch of [exchange] begins: what an earlier one was permitted, and the identity it was given, end here. */
+         fun revoke(exchange: ServerWebExchange) {
+             val latest = exchange.attributes[LATEST_ATTRIBUTE]
+-            if (latest is PermittedExchange) exchange.attributes[LATEST_ATTRIBUTE] = Revoked(latest)
++            if (latest is Revoked) exchange.attributes[LATEST_ATTRIBUTE] = latest
+             exchange.attributes.remove(IdentityHeadersFilter.FORWARDED_ATTRIBUTE)
+         }
+ 

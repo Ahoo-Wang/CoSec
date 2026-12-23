@@ -1,0 +1,17 @@
+# Rule: PIP-28
+# Mutant: an anonymous second dispatch keeps the principal CoSec set for the first one
+# Tests: :gateway:test --tests me.ahoo.cosec.gateway.SecondRouteIdentityTest
+
+diff --git a/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt b/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt
+index 6029258..753acc0 100644
+--- a/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt
++++ b/edge/webflux/src/main/kotlin/me/ahoo/cosec/webflux/ReactivePipelineBridge.kt
+@@ -99,7 +99,7 @@ abstract class ReactivePipelineBridge(
+         val authorized = when {
+             principal.authenticated -> exchange.mutate().principal(principal.toMono()).build()
+             before != null -> {
+-                val others = exchange.getPrincipal<Principal>().filter { it !is CoSecPrincipal }
++                val others = exchange.getPrincipal<Principal>().filter { it !is CoSecPrincipal || true }
+                 exchange.mutate().principal(others).build()
+             }
+             else -> exchange

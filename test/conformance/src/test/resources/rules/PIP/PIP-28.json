@@ -1,7 +1,7 @@
 {
   "id": "PIP-28",
   "source": "RFC 0006 §7.6; usability review UA-8 (maintainer's decisions, 2026-11-19)",
-  "statement": "The request's `java.security.Principal` is CoSec's if and only if CoSec authenticated the request, on every web stack (WebFlux, the gateway, Spring MVC): a request CoSec authenticated carries CoSec's principal, the same object on all three (`exchange.getPrincipal()`; `getUserPrincipal()`, with `getRemoteUser()` its id), replacing whatever the container or a filter in front had set; a request CoSec treats as anonymous carries none of CoSec's, and what it already had (another layer's principal) is left as it was. On Spring MVC, where CoSec sets the principal `isUserInRole` answers false and `getAuthType()` null, since CoSec answers no container role and the wrapped request's belong to another principal; where it sets none both are the wrapped request's. The principal holds on an async request's ASYNC dispatch; the ERROR dispatch, which the filter does not take, carries none of CoSec's.",
+  "statement": "The request's `java.security.Principal` is CoSec's if and only if CoSec authenticated the request, on every web stack (WebFlux, the gateway, Spring MVC): a request CoSec authenticated carries CoSec's principal, the same object on all three (`exchange.getPrincipal()`; `getUserPrincipal()`, with `getRemoteUser()` its id), replacing whatever the container or a filter in front had set; a request CoSec treats as anonymous carries none of CoSec's, not that of an earlier dispatch of the same exchange either (a gateway's `forward:` route), and what it already had (another layer's principal) is left as it was. On Spring MVC, where CoSec sets the principal `isUserInRole` answers false and `getAuthType()` null, since CoSec answers no container role and the wrapped request's belong to another principal; where it sets none both are the wrapped request's. The principal holds on an async request's ASYNC dispatch; the ERROR dispatch, which the filter does not take, carries none of CoSec's.",
   "level": "build",
   "pending": null,
   "guards": [
@@ -10,6 +10,8 @@
     "webmvc:RequestPrincipalTest#a request CoSec authenticated carries CoSec's principal",
     "webmvc:RequestPrincipalTest#CoSec's principal replaces another layer's, and answers none of its roles",
     "webmvc:RequestPrincipalTest#an anonymous request carries none of CoSec's, and keeps another layer's as it was",
-    "spring-boot:RealServerParityTest#an anonymous request has no request principal, on every server"
+    "spring-boot:RealServerParityTest#an anonymous request has no request principal, on every server",
+    "gateway:SecondRouteIdentityTest#the second route does not see the first one's caller as its principal",
+    "gateway:SecondRouteIdentityTest#the second route sees another layer's principal, as it was"
   ]
 }

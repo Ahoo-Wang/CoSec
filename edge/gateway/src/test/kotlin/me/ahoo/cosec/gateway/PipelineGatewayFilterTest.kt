@@ -354,8 +354,8 @@ class PipelineGatewayFilterTest {
         raw.rawQuery.assert().isEqualTo("x=%E4%B8%AD&y=中")
         raw.rawFragment.assert().isEqualTo("frag")
         // An encoded separator (PIP-14), `;` or control character (PIP-30) is not an escape a backend may read either
-        // way: 400, and nothing is forwarded.
-        for (path in listOf("/a%2Fb", "/a%3Bb", "/a%00b")) {
+        // way: 400, and nothing is forwarded. In a path parameter as well, which is forwarded and not decided.
+        for (path in listOf("/a%2Fb", "/a%3Bb", "/a%00b", "/a;x%2F..%2Fb/c", "/a;x%5Cb/c", "/a;x=%3B/c")) {
             val refused = MockServerWebExchange.from(get("$path?authorization=t"))
             refused.attributes[GATEWAY_ROUTE_ATTR] = lb
             var forwarded = false

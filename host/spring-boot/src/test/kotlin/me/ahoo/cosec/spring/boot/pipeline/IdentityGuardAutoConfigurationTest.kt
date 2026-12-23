@@ -11,21 +11,41 @@
  * limitations under the License.
  */
 
+@file:OptIn(InternalCoSecApi::class)
+
 package me.ahoo.cosec.spring.boot.pipeline
 
+import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.engine.SnapshotView
 import me.ahoo.cosec.gateway.IdentityHeadersFilter
 import me.ahoo.cosec.gateway.IdentityStripFilter
+import me.ahoo.cosec.runtime.Pipeline
+import me.ahoo.cosec.runtime.snapshot.SnapshotViews
+import me.ahoo.cosec.runtime.snapshot.SuspendingSnapshotSource
+import me.ahoo.cosec.runtime.snapshot.ViewKey
+import me.ahoo.cosec.spi.authn.Authenticator
+import me.ahoo.cosec.spi.authn.AuthnResult
 import me.ahoo.cosec.spring.boot.lazily
 import me.ahoo.test.asserts.assert
 import org.junit.jupiter.api.Test
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.FilteredClassLoader
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.http.HttpHeaders
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest
+import org.springframework.mock.web.server.MockServerWebExchange
+import java.util.concurrent.CompletableFuture
 
 /** Review of #1124: the mode is checked on every host, and a gateway strips identities whatever else is configured. */
 class IdentityGuardAutoConfigurationTest {
     private val runner = ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(CoSecIdentityGuardAutoConfiguration::class.java))
+
+    private object NoViews : SnapshotViews {
+        override fun peek(key: ViewKey): SnapshotView? = null
+
+        override fun load(key: ViewKey): CompletableFuture<SnapshotView> = CompletableFuture()
+    }
 
     private fun Throwable.messages() = generateSequence(this) { it.cause }.joinToString(" | ") { it.message.orEmpty() }
 
@@ -75,6 +95,35 @@ class IdentityGuardAutoConfigurationTest {
         runner.withClassLoader(FilteredClassLoader(GATEWAY_GLOBAL_FILTER)).run { context ->
             context.getBeansOfType(IdentityStripFilter::class.java).assert().isEmpty()
         }
+    }
+
+    /** `IDN-8`, `PIP-31`: the last hop knows the API key header by the name the pipeline reads it from. */
+    @Test
+    fun `another spelling of the configured API key header does not leave the gateway`() {
+        fun sent(host: ApplicationContextRunner): List<String> {
+            var names = emptyList<String>()
+            host.run { context ->
+                val headers = HttpHeaders().apply {
+                    listOf("CoSec_Identity", "X_API_Key", "X_HTTP_Method", "X_Partner_Key").forEach { set(it, "v") }
+                }
+                val exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"))
+                names = context.getBean(IdentityHeadersFilter::class.java).filter(headers, exchange).headerNames().toList()
+            }
+            return names
+        }
+
+        fun host(apiKeyHeader: String): ApplicationContextRunner = runner.withBean(
+            Pipeline::class.java,
+            {
+                Pipeline.builder(Authenticator { AuthnResult.Anonymous }, SuspendingSnapshotSource(NoViews))
+                    .options { this.apiKeyHeader = apiKeyHeader }
+                    .build()
+            }
+        )
+        sent(host("X-API-Key")).assert().isEqualTo(listOf("X_Partner_Key"))
+        sent(host("X-Partner-Key")).assert().isEqualTo(listOf("X_API_Key"))
+        // No pipeline decides: the gateway answers for the identity alone, and an operator's own header goes on.
+        sent(runner).assert().isEqualTo(listOf("X_API_Key", "X_HTTP_Method", "X_Partner_Key"))
     }
 
     /** `STA-3`: under lazy initialization the mode is checked all the same; the gateway would otherwise check nothing. */

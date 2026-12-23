@@ -7,7 +7,8 @@ not a CoSec problem. The gateway log has `500 Server Error for HTTP GET "<path>"
 `AbstractErrorWebExceptionHandler`, followed by `java.net.UnknownHostException: Failed to resolve '<host>'`: the host of
 the route's `uri` does not resolve (a Kubernetes Service missing from the gateway's namespace; the demo route
 `cosec-auth` of `k8s/` points at one it does not create). CoSec permitted the request, so nothing in the documents caused
-it: fix the route's `uri`, or create the Service or the DNS name.
+it: fix the route's `uri`, or create the Service or the DNS name. With `Not sent: since CoSec permitted this request` in
+the log instead, a `Retry` repeated a request that a `forward:` had handed to another route: put the `Retry` on that route.
 https://cosec.ahoo.me/operations/troubleshooting#a-permitted-request-answers-500-with-the-gateways-own-error-body
 
 ## Service behind a gateway (`cosec.pipeline.mode=gateway`)

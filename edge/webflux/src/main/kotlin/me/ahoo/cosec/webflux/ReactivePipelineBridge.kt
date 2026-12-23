@@ -18,6 +18,7 @@ package me.ahoo.cosec.webflux
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.reactor.mono
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.api.principal.CoSecPrincipal
 import me.ahoo.cosec.model.scope.HostScope
 import me.ahoo.cosec.runtime.call.ResumeDispatcher
 import me.ahoo.cosec.runtime.event.BridgeContextContributor
@@ -27,11 +28,13 @@ import me.ahoo.cosec.runtime.http.ProblemBodies
 import me.ahoo.cosec.runtime.http.RemoteIpResolver
 import me.ahoo.cosec.runtime.http.RequestGate
 import me.ahoo.cosec.webflux.ReactiveSecurityContexts.writeSecurityContext
+import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
 import me.ahoo.cosec.webflux.ServerWebExchanges.setSecurityContext
 import org.springframework.http.HttpStatusCode
 import org.springframework.web.server.ServerWebExchange
 import reactor.core.publisher.Mono
 import reactor.kotlin.core.publisher.toMono
+import java.security.Principal
 
 /**
  * The bridge of the reactive hosts to the coroutine pipeline (RFC 0006 §7.3), shared by [PipelineWebFilter] and the
@@ -86,13 +89,21 @@ abstract class ReactivePipelineBridge(
         }
         val security = checkNotNull(outcome.security) { "A proceeding outcome carries its security." }
         val securityContext = security.securityContext
+        val before = exchange.securityContextOrNull()
         exchange.setSecurityContext(securityContext)
         // The request's Principal is set for an authenticated caller only, as the servlet containers set theirs: Spring's
         // idiom "a principal is present, so someone signed in" must not count every anonymous caller as one user (UA-8).
-        // The anonymous principal stays in the security context.
+        // The anonymous principal stays in the security context. An exchange a gateway dispatches again (`forward:`) may
+        // still have the principal CoSec set for an earlier dispatch, who is not this one's caller; another layer's stays.
         val principal = securityContext.principal
-        val authorized =
-            if (principal.authenticated) exchange.mutate().principal(principal.toMono()).build() else exchange
+        val authorized = when {
+            principal.authenticated -> exchange.mutate().principal(principal.toMono()).build()
+            before != null -> {
+                val others = exchange.getPrincipal<Principal>().filter { it !is CoSecPrincipal }
+                exchange.mutate().principal(others).build()
+            }
+            else -> exchange
+        }
         // The request ends when the chain's Mono terminates: after a streamed body's last element is written, on an
         // error, or when the client goes away. From then on no check permits as it (PIP-26). Ended before the signal
         // goes on, so whoever sees the chain complete sees the request ended: `doOnTerminate` runs before passing on

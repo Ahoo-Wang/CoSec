@@ -1,0 +1,17 @@
+# Rule: PIP-31
+# Mutant: what the first route repeats after a permitted fallback is sent, to the second route
+# Tests: :gateway:test --tests me.ahoo.cosec.gateway.SecondRouteIdentityTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+index 1e1123a..e5d8820 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+@@ -116,7 +116,7 @@ internal class PermittedExchange private constructor(
+             val latest = exchange.attributes[LATEST_ATTRIBUTE] ?: return true
+             if (latest is Revoked) return false
+             val own = dispatchOf(exchange) ?: return true
+-            return own === latest
++            return own === latest || latest is PermittedExchange
+         }
+ 
+         /** The dispatch that handed [exchange] on, the nearest one; null when a filter wrapped it in a type of its own. */

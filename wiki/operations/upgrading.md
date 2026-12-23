@@ -117,6 +117,30 @@ administrator:
 6. **Look at what the rights were used for**: removing a grant does not undo it. Read the changes its holder approved, and
    what your own services let it make, such as API keys, users and role assignments.
 
+### An upgrade to 8.1.2 {#an-upgrade-to-8-1-2}
+
+The first item concerns every host, the others a gateway.
+
+- **An encoded separator inside a path parameter is `400`**, as anywhere else in a path. Look in the access logs for paths
+  with a `;` and `%2F` or `%5C` after it: a client that sends `/items;path=a%2Fb` must encode the separator twice or send
+  the value in the query.
+- **Another spelling of a header the gateway answers for does not reach a backend**: `X_API_Key`, `CoSec_Space_Id`,
+  `X_HTTP_Method_Override` ([Forwarding the identity](../integration/web.md#forwarding-the-identity)). That holds for one a
+  route filter adds too: a backend that wants `X_API_Key` from the gateway no longer gets it.
+- **A route that a request is forwarded to gets no identity from the first one.** A service behind
+  `fallbackUri: forward:/...` now sees an anonymous request, also on `lb://`. Before, it was sent the identity decided for
+  the first route, whatever its own route said: check which of your fallback routes lead to a host that should not have
+  had it.
+- **`Retry` on a route whose URI is `forward:`** ends in a `500` when it repeats. Put it on the route that is forwarded to.
+- **A `ReadBody` predicate no longer makes the gateway send the caller's credentials on.** Before, the backend received the
+  token, the API key and the method-override headers, whatever `forward-authorization` said, on the route with the predicate
+  and **on any route a request matched after such a predicate had read its body**. If one of these leads to a host that
+  should not have them, revoke the tokens and replace the API keys it was sent.
+- **`LocalResponseCache` keeps a response per caller.** Before, a response made for one caller could answer another, unless
+  the backend marked it `private` or `no-store`. Restarting the gateway empties the cache. Expect fewer hits on routes that
+  answer every signed-in caller alike. If you declare a `CacheKeyGenerator` of your own type, inject it as
+  `CacheKeyGenerator`: CoSec wraps the bean.
+
 ### What is not supported {#what-is-not-supported}
 
 Each of these fails closed: an instance refuses what it must understand and does not, and never permits for want of it.

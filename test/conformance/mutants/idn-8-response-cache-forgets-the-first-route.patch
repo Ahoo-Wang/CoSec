@@ -1,0 +1,17 @@
+# Rule: IDN-8
+# Mutant: a response cached on a second route is kept for the caller of that route only, who is anonymous
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.ResponseCacheGatewayTest
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+index 1e1123a..ec800c9 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/PermittedExchange.kt
+@@ -55,7 +55,7 @@ internal class PermittedExchange private constructor(
+      * filter of the first route set. Equal for two requests only when all of that is. Read by a cache only, so made when
+      * first asked for.
+      */
+-    private fun callers(): String = callers ?: generateSequence(this) { it.earlier }.joinToString("") { it.caller() }
++    private fun callers(): String = callers ?: generateSequence(this) { it.earlier.takeIf { false } }.joinToString("") { it.caller() }
+         .let { HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }
+         .also { callers = it }
+ 

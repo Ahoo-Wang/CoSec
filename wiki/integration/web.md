@@ -152,7 +152,9 @@ Before anything else, `PathNormalizer` checks it. On every adapter the path is:
 - **rejected the same way** when it has an empty segment before its end (`//admin`, `/admin//x`, or `/;x/admin`, which
   removing the path parameter makes `//admin`), an encoded separator (`%2F` or `%2f`), or a backslash (`\`, `%5C` or
   `%5c`). A pattern reads these as segments of their own or as part of one, so a `DENY` under `/admin` would not match
-  them, while a backend that merges slashes, decodes separators or reads `\` as `/` serves them as `/admin/...`. A
+  them, while a backend that merges slashes, decodes separators or reads `\` as `/` serves them as `/admin/...`. The
+  same holds inside a path parameter (`/public;a%2F..%2Fadmin`), which is no part of the path decided and which a
+  gateway still forwards, so a matrix parameter cannot carry an encoded `/`: encode it twice or send it in the query. A
   separator encoded twice (`%252F`, `%255C`) decodes once, to text, and is decided;
 - **rejected the same way** when it holds an encoded `;` (`%3B`) or an encoded control character (`%00` to `%1F`,
   `%7F`), in either case of the hex digits and anywhere in the path, path parameters included (`PIP-30`). CoSec reads
@@ -718,7 +720,7 @@ HTTP on its application port: `management.server.port` unset, or the same as `se
 |---|---|---|---|
 | `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | Unconditionally removes any client-supplied `CoSec-Identity` before any other filter runs, whatever `cosec.pipeline.mode` or `cosec.enabled` say. |
 | `PipelineGatewayFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE + 10` | Authorizes the request strictly before Spring Cloud Gateway's `RouteToRequestUrlFilter` (`10000`) and `ReactiveLoadBalancerClientFilter` (`10150`), strips credentials (unless `forward-authorization=true`) and method-override headers, binds the verified `SecurityContext` ([Accessing the security context](#accessing-the-security-context)), and sets `CoSec-Request-Id` and `CoSec-Identity`. |
-| `IdentityHeadersFilter` | `HttpHeadersFilter` (`REQUEST`) | Last hop (routing filter) | Runs after every global and route filter when Netty or WebSocket builds the outbound request, so the backend receives only the `CoSec-Identity` value forwarded by the pipeline, or none. |
+| `IdentityHeadersFilter` | `HttpHeadersFilter` (`REQUEST`) | Last hop (routing filter) | Runs after every global and route filter when Netty or WebSocket builds the outbound request, so the backend receives only the `CoSec-Identity` value forwarded by the pipeline, or none, and no other spelling of a header the gateway answers for (`CoSec_Identity`). |
 
 Because `PipelineGatewayFilter` runs ahead of routing and load balancing, unauthenticated (`401`), forbidden (`403`), and
 rate-limited (`429`) requests short-circuit immediately and never reach downstream `GatewayFilter`s or load balancers.
@@ -759,7 +761,7 @@ spring:
 **A client cannot forge it.** Every gateway host removes any `CoSec-Identity` the client sends before any other
 filter runs (`IdentityStripFilter`), and again at the last hop, after every route filter (`IdentityHeadersFilter`;
 [Filter order](#filter-order)),
-which sends only the value the pipeline forwarded. Both run whatever `cosec.pipeline.mode` or `cosec.enabled` say,
+which sends only the value the pipeline forwarded for this route. Both run whatever `cosec.pipeline.mode` or `cosec.enabled` say,
 so a route filter that adds the header cannot forward one either. A WebFlux or Spring MVC host that decides with
 policies (`cosec.pipeline.mode=enforce`) removes it too, before your handler sees the request, so a service that
 calls on to services behind a gateway cannot relay one a client wrote. A condition on `http.header.cosec-identity`
@@ -774,6 +776,41 @@ metadata, or its `lb://` URI. A route filter that rewrites the URL afterwards (S
 `RequestHeaderToRequestUri`, whose URL comes from a client header, `SetRequestUri`, or one of your own) sends the
 identity, and the credentials when `forward-authorization` is on, wherever the URL now points. Do not combine such a
 filter with a route that receives the identity.
+
+**A second route is decided on its own** (`IDN-7`, `PIP-31`). Spring Cloud Gateway sends a request through a second route
+for a circuit breaker's `fallbackUri: forward:/...` and for a route whose URI is `forward:`. That route is decided again
+and never receives the identity of the first. By then the gateway has removed the caller's credentials, so the request
+is anonymous there, and an `lb://` fallback gets no `CoSec-Identity` either. Two things change that: the first route
+receives the identity and `forward-authorization` is on, or a filter of the first route sets a credential of its own,
+whose owner the second route is then decided for.
+
+Once a second route has taken the request over, the gateway no longer sends the request of the first one: a repeat would
+go to the second route, even one CoSec refused. So:
+
+- **`Retry` on a route whose URI is `forward:`** ends in a `500` when it repeats. Put it on the route that is forwarded to.
+- **`Retry` before `CircuitBreaker`** does not reach the first backend again after a fallback: the breaker counts one more
+  failure and falls back again, and that is decided anew. List `CircuitBreaker` before `Retry`. A `Retry` that is the first
+  of the default filters comes before every breaker: move it to the routes.
+- **Two cases are not covered:** `fn:` and `stream:` routes, which run no `HttpHeadersFilter`, and a filter that hands on a
+  `ServerWebExchange` type of its own. Use `exchange.mutate()` or extend `ServerWebExchangeDecorator`.
+
+**Other spellings of these headers do not go out** (`PIP-31`). A server that hands headers on as CGI variables (Rack on
+Puma, uWSGI, some of PHP's and Python's) reads `CoSec_Identity` as `CoSec-Identity`. So the last hop removes
+`CoSec-Identity`, `CoSec-Request-Id`, `CoSec-Space-Id`, `CoSec-Device-Id`, the API key header and the method-override
+headers wherever another character stands in the place of a `-`, whoever wrote it: a route's
+`AddRequestHeader=X_API_Key, ...` does not arrive, `X-API-Key` does. With `cosec.enabled=false` it does so for
+`CoSec-Identity` only. CoSec leaves every other header alone,
+`X-Forwarded-For` and your own among them: a backend that folds names must not trust those either. An
+`HttpHeadersFilter` without an order, from another library's auto-configuration, may run after this one and has the last
+word.
+
+**A cached response stays with its caller** (`IDN-8`). Spring Cloud Gateway's `LocalResponseCache` tells callers apart by
+the `Authorization` header and the cookies, which CoSec has removed by then. So CoSec adds the caller it decided on to the
+cache's key: tenant, principal, credential, app, space and roles, on every route, whether or not it receives the identity,
+and on a second route the first one's caller as well. Anonymous callers share a response. A principal whose authenticator
+names no credential shares none. CoSec still decides every request before the cache answers it, but the answer then has the
+headers of the cached response, the `CoSec-Request-Id` and `RateLimit-*` of the request it was made for among them. If you
+build a `ResponseCacheManagerFactory` yourself, give it the `CacheKeyGenerator` bean, not a new one.
 
 **Method overrides in parameters reach the backend.** The gateway decides the request line's method and removes the
 method-override headers (`PIP-31`), but a `_method` query or form parameter goes through: `POST /orders/1?_method=DELETE`

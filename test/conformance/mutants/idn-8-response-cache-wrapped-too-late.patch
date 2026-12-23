@@ -1,0 +1,19 @@
+# Rule: IDN-8
+# Mutant: a cache made by an early post-processor keeps the generator that knows no caller
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.ResponseCacheGatewayTest
+
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
+index 451afb3..049a696 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/CoSecIdentityGuardAutoConfiguration.kt
+@@ -91,8 +91,8 @@ internal class CoSecIdentityGuardAutoConfiguration {
+          * Spring Cloud Gateway makes its key generator whatever the application declares, so the bean is wrapped. Among the
+          * first post-processors, so that no other one has the generator made before this one is there to wrap it.
+          */
+-        class CallerCacheKeys : BeanPostProcessor, PriorityOrdered {
+-            override fun getOrder(): Int = Ordered.HIGHEST_PRECEDENCE
++        class CallerCacheKeys : BeanPostProcessor {
++            fun order(): Int = listOf(Ordered.HIGHEST_PRECEDENCE, PriorityOrdered::class.java.hashCode()).first()
+ 
+             override fun postProcessAfterInitialization(bean: Any, beanName: String): Any =
+                 when (bean) {

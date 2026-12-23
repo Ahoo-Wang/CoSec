@@ -1,12 +1,17 @@
 {
   "id": "PIP-10",
   "source": "RFC 0006 §7.3 (identity propagation)",
-  "statement": "A gateway never forwards an identity a client sent: CoSec-Identity is stripped from every request before anything reads it, whatever the mode or cosec.enabled, and the routing filters send only the identity the pipeline verified on a permit for an authenticated principal (to a route that receives it, IDN-7), so no route or global filter can add one.",
+  "statement": "A gateway never forwards an identity a client sent: CoSec-Identity is stripped from every request before anything reads it, whatever the mode or cosec.enabled, and the routing filters send only the identity the pipeline verified on a permit for an authenticated principal (to a route that receives it, IDN-7), so no route or global filter can add one, in another spelling of the name either (PIP-31). It is decided for each route the exchange is dispatched through: what the pipeline forwarded to the first is not sent to a second (a circuit breaker's fallback).",
   "level": "pipeline",
   "guards": [
     "runtime:IdentityForwardingTest",
     "gateway:PipelineGatewayFilterTest",
-    "gateway:IdentityGuardTest"
+    "gateway:IdentityGuardTest",
+    "gateway:HeaderSpellingTest#a client's identity written with underscores never reaches a backend",
+    "gateway:HeaderSpellingTest#a spelling a route filter added goes too, and the verified identity stays",
+    "gateway:SecondRouteIdentityTest#a fallback route keeps no identity the exchange carries from the first one",
+    "gateway:SecondRouteIdentityTest#a fallback route decided for an anonymous caller forwards no identity",
+    "spring-boot:ReadBodyGatewayTest#a body predicate does not bring back a client's identity where no pipeline decides"
   ],
   "pending": null
 }

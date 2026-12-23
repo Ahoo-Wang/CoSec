@@ -274,6 +274,11 @@ CoSec's own refusals tell apart: they are always `application/problem+json`, and
 or the target's, and no decision of CoSec's caused it: do not look in the documents. Fix the route's `uri`, or create
 the Service or the DNS name it names.
 
+If the log has `IllegalStateException: Not sent: since CoSec permitted this request` instead, the target is not at fault: a
+`Retry` repeated a request that another route had taken over, and the gateway refuses to send it there
+([a second route is decided on its own](../integration/web.md#forwarding-the-identity)). Put the `Retry` on the route that is
+forwarded to.
+
 ## Request allowed unexpectedly
 
 1. **Read the deciding statement** in the audit event or the explanation: `source.policy`, `binding` and

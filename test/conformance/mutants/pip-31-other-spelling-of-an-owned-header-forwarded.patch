@@ -1,0 +1,17 @@
+# Rule: PIP-31
+# Mutant: the last hop looks owned headers up by their exact name only, so X_HTTP_Method_Override and CoSec_Identity go out
+# Tests: :gateway:test --tests me.ahoo.cosec.gateway.HeaderSpellingTest :conformance:test
+
+diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
+index 4efb241..53cabfa 100644
+--- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
++++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
+@@ -45,7 +45,7 @@ class IdentityHeadersFilter @InternalCoSecApi constructor(
+         val present = input[IDENTITY_HEADER]
+         // Already exactly what goes (the pipeline filter set it, and nothing after it changed it): no copy (R2B-9).
+         val exact = if (forwarded == null) present == null else present?.size == 1 && present[0] == forwarded
+-        val others = owned.otherSpellings(input)
++        val others = owned.otherSpellings(HttpHeaders())
+         if (exact && others == null) {
+             return input
+         }

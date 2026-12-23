@@ -32,7 +32,9 @@ import me.ahoo.cosec.engine.pattern.HttpPath
  *   not match `//admin/1`, `/admin%2F1` or `/admin\1`, which a backend that merges slashes, decodes separators or reads
  *   `\` as `/` (as some containers and every browser do) serves as `/admin/1`. A trailing `/` is kept: it is one more
  *   thing a pattern says or does not, and no merging turns it into another path. A double-encoded separator (`%252F`,
- *   `%255C`) decodes to text and is kept, as `%252e` is.
+ *   `%255C`) decodes to text and is kept, as `%252e` is. An encoded separator, a `\` and a malformed escape are rejected inside a path
+ *   parameter too, which is not part of the path decided but is part of what a gateway forwards: a backend that decodes
+ *   before it reads `;` (nginx, a static file server) serves `/public;a%2F..%2Fadmin` as `/admin`.
  * - An encoded `;` (`%3B`) or an encoded control character (`%00` to `%1F`, `%7F`), in either case of the hex digits
  *   and anywhere in the path, path parameters included, is rejected (`PIP-30`). CoSec and Spring read them as text in
  *   a segment, but a backend that decodes before it strips path parameters serves `/admin%3Bx/users` as `/admin/users`,
@@ -76,13 +78,16 @@ object PathNormalizer {
     private const val ENCODED_SEPARATOR = "%2F"
     private const val PATH = "path"
     private const val HEX = 16
+    private const val PARAMETER = ';'
     private const val SEMICOLON = 0x3B
+    private const val SLASH = 0x2F
+    private const val BACKSLASH = 0x5C
     private const val FIRST_PRINTABLE = 0x20
     private const val DELETE = 0x7F
 
     /** The path to authorize, still encoded; null when [rawPath] cannot be interpreted without ambiguity. */
     fun normalize(rawPath: String): String? {
-        if (rawPath.length > MAX_PATH_LENGTH || hazardAt(rawPath) >= 0) {
+        if (rawPath.length > MAX_PATH_LENGTH || hazardAt(rawPath) >= 0 || hasAmbiguousParameter(rawPath)) {
             return null
         }
         val path = withoutPathParameters(rawPath)
@@ -179,11 +184,20 @@ object PathNormalizer {
     private fun decodedLength(path: String, start: Int, end: Int): Int =
         PercentDecoder.decode(path.substring(start, end), plusIsSpace = false)?.length ?: Int.MAX_VALUE
 
+    /**
+     * Whether [path] has path parameters and, anywhere, an encoded separator, a `\` or a malformed escape: read before
+     * the parameters are removed, since [isAmbiguous] sees only what is left. Outside a parameter it rejects each too.
+     */
+    private fun hasAmbiguousParameter(path: String): Boolean = PARAMETER in path && path.indices.any { index ->
+        val char = path[index]
+        char == '\\' || (char == '%' && escaped(path, index).let { it == SLASH || it == BACKSLASH || it < 0 })
+    }
+
     private fun withoutPathParameters(path: String): String {
-        if (';' !in path) {
+        if (PARAMETER !in path) {
             return path
         }
-        return path.split('/').joinToString("/") { it.substringBefore(';') }
+        return path.split('/').joinToString("/") { it.substringBefore(PARAMETER) }
     }
 
     private fun isAmbiguous(path: String): Boolean {

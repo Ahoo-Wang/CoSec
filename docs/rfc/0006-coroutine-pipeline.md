@@ -211,7 +211,7 @@ class HttpFacts(
     `/public` 下的通配符会匹配 `/public/../admin`（`PIP-5`）。
   - 路径末尾之前的空段（`//`，以及去掉路径参数后留下的）、编码后的分隔符（`%2F`、`%2f`）和反斜杠（`\`、`%5C`、`%5c`）一律拒绝，不合并、不解码、
     不当作 `/`：模式把它们读成段的一部分或单独的段，`/admin` 之下的 DENY 匹配不到，而合并斜杠或解码分隔符的后端按 `/admin/...` 服务；CoSec
-    无法知道后端怎么读（`PIP-14`）。末尾的 `/` 按原样读取。没有开关：开关会为打开它的部署带回这条绕过。
+    无法知道后端怎么读（`PIP-14`）。路径参数之内的编码分隔符、反斜杠与无法解码的转义同样拒绝：它们不属于被判定的路径，网关却会转发。末尾的 `/` 按原样读取。没有开关：开关会为打开它的部署带回这条绕过。
   - 任何位置（包括路径参数之内）编码后的 `;`（`%3B`）与控制字符（编码的 `%00`–`%1F`、`%7F`，十六进制大小写均可，以及未编码的）同样拒绝，与前面是
     哪种服务器无关：先解码再去掉路径参数、在 NUL 处截断或丢掉控制字符的后端会提供另一个路径（`PIP-30`）。
   - 二次编码（`%252F`、`%253B`、`%2500`）不拒绝：解码一次后是段内的文本，对引擎和只解码一次的后端都是。`%25`、结尾的点与空格不拒绝，查询串不检查。
@@ -686,14 +686,17 @@ override fun doFilter(request: ServletRequest, response: ServletResponse, chain:
 **网关的身份与凭据**：
 
 - **客户端发来的身份从不转发**（`PIP-10`）：`CoSec-Identity` 在任何东西读到它之前从每个请求剥离，不论模式与 `cosec.enabled`；路由过滤器只发送
-  pipeline 在放行已认证主体时验证过的身份。
+  pipeline 在放行已认证主体时验证过的身份。它按路由逐次决定：同一个 exchange 被 `forward:` 分派到第二条路由时，不带第一条路由的身份或 `Principal`；第二条路由接手后，第一条路由的过滤器链再重复（`Retry` 在 `CircuitBreaker` 之外）也不再发送（`PIP-31`）。
 - **身份按路由选择加入**（`IDN-7`）：元数据 `cosec-identity` 恰为 `true` 的路由，或者没有这条元数据、URI 是注册的服务（`lb://`、`lb:ws://`）的路由，
   接收经验证的 `CoSec-Identity`；元数据为 `false` 或任何别的值，以及没有路由标记的请求，都不接收。
 - **凭据不下行**（`IDN-8`）：`cosec.gateway.identity.forward-authorization`（默认关）关闭时，网关从每个转发的请求去掉 `Authorization` 头、API Key 头
   （按 `cosec.pipeline.api-key-header` 给它的名字）、`authorization` 查询参数（不论编码与大小写）与 `authorization` cookie（名字不分大小写）；打开时，
   它们只留给接收身份、且凭据被接受的请求的路由。cookie 头改写时去掉那一对和一个相邻的 `;`，其余逐字节保留。凭据剥离只做一次，由它自己的类负责。
+  剥离之后不会恢复：`ReadBody` 路由谓词保存的原始请求只取回它的请求体。网关缓存的响应（`LocalResponseCache`）按 CoSec 判定的调用方（租户、主体、凭据、应用、
+  空间与角色）区分，请求经过的每次分派都算在内，因为缓存原本用来区分调用方的凭据已被剥离；匿名调用方共用一份，没有凭据的主体不与任何请求共用。
 - **方法覆盖头**（`PIP-31`）：`PipelineGatewayFilter` 从它转发的每个请求移除 `X-HTTP-Method-Override`、`X-HTTP-Method`、`X-Method-Override`
-  （任何大小写），在每条路由上，不可配置：后端永远不会把请求当作网关所判定的方法之外的方法执行。
+  （任何大小写），在每条路由上，不可配置：后端永远不会把请求当作网关所判定的方法之外的方法执行。网关负责的请求头（这三个、身份、请求 id、空间、设备与
+  API key 头）的其他写法，即把分隔符 `-` 换成别的字符的名字（`X_HTTP_Method_Override`），由最后一跳移除：按 CGI 变量读请求头的后端会把它们读成同一个头。
 - **宿主自己的处理器**（`STA-13`）：Spring Cloud Gateway 宿主在 `mode=enforce` 时只决定网关路由，而应用自己的控制器、函数式路由与它自己的 `HandlerMapping`（WebSocket 端点的也算，DR2-G-1）在网关的路由之外被服务：
   应用有这样的处理器、又没有按 bean 名列在 `cosec.gateway.unprotected-handlers` 里时，启动失败，并点出每个处理器、这个属性与文档页。
   带 `*` 的名字被拒绝，匹配不到处理器的名字被忽略（与 `cosec.gateway.unprotected-endpoints` 一样，`STA-2`），列出的处理器在启动时的一行 INFO 里点名。
@@ -762,7 +765,7 @@ override fun doFilter(request: ServletRequest, response: ServletResponse, chain:
   请求与 `CoSecSecurityContextHolder`，处理器参数）只返回 pipeline 造出的上下文；`SecurityContext.KEY` 下的任何别的对象读作没有上下文，不读作匿名上下文：
   匿名意味着"CoSec 处理过这个请求"，而这不是事实。
 - **`java.security.Principal`**（`PIP-28`）：当且仅当 CoSec 认证了请求时，请求的 principal 才是 CoSec 的；三种 Web 栈都如此，且是同一个对象。CoSec 视为匿名的
-  请求不带 CoSec 的 principal，保留它原有的。CoSec 设置了 principal 的地方，servlet 适配器不回答任何容器角色（`isUserInRole` 为 false，`getAuthType()` 为 null）。
+  请求不带 CoSec 的 principal（同一 exchange 前一次分派的也不带），保留它原有的。CoSec 设置了 principal 的地方，servlet 适配器不回答任何容器角色（`isUserInRole` 为 false，`getAuthType()` 为 null）。
 - **`AuthorizationChecker`**：`suspend fun check(security, action, resource): Boolean`；`cosec-webflux` 提供 `Mono<Boolean>` 扩展，`cosec-webmvc` 提供阻塞扩展。
   它走 Pipeline 的后半段（快照视图 → 计划 → 引擎），**不**执行义务、不通知监听器，所以既不限流也不审计；只由 break-glass 得到的 Permit 在检查里不是 Permit。
   - 检查与执行读同一条路径（`PIP-15`）：`http` 资源经 `PathNormalizer` 规范化，执行会以 400 拒绝的路径答 `Deny(null)`；其余资源受同样的长度上限；`http`

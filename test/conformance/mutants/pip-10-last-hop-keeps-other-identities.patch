@@ -3,14 +3,14 @@
 # Tests: :gateway:test --tests me.ahoo.cosec.gateway.IdentityGuardTest
 
 diff --git a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
-index 3339e926..0e54ac82 100644
+index 4933c23..4a19617 100644
 --- a/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
 +++ b/edge/gateway/src/main/kotlin/me/ahoo/cosec/gateway/IdentityHeadersFilter.kt
-@@ -35,7 +35,6 @@ class IdentityHeadersFilter : HttpHeadersFilter {
+@@ -45,7 +45,6 @@ class IdentityHeadersFilter @InternalCoSecApi constructor(
          }
          val headers = HttpHeaders()
          headers.putAll(input)
 -        headers.remove(IdentityCodec.HEADER)
+         others?.forEach(headers::remove)
          forwarded?.let { headers.set(IdentityCodec.HEADER, it) }
          return headers
-     }
