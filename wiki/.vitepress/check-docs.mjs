@@ -1,5 +1,6 @@
 // Checks what the VitePress build does not:
 // - every internal link's #anchor exists on the target page;
+// - every relative link of a skill's files (SKILL.md links what is under references/) names a file;
 // - every English page has a Chinese twin under zh/ with the same set of heading anchors
 //   (Chinese headings declare explicit `{#english-slug}` anchors);
 // - the en and zh sidebars in config/{en,zh}.ts list the same pages in the same order, every link
@@ -101,14 +102,11 @@ for (const page of pages) {
 
 // What the repository says outside the wiki about the wiki: llms.txt (served by the build), the skills, the READMEs.
 const repoRoot = join(wikiDir, '..')
+const skillFiles = walk(join(repoRoot, 'skills'))
 const outside = [
   join(repoRoot, 'llms.txt'),
   ...readdirSync(repoRoot).filter((f) => /^README.*\.md$/.test(f)).map((f) => join(repoRoot, f)),
-  ...(existsSync(join(repoRoot, 'skills'))
-    ? readdirSync(join(repoRoot, 'skills'))
-        .map((d) => join(repoRoot, 'skills', d, 'SKILL.md'))
-        .filter((f) => existsSync(f))
-    : []),
+  ...skillFiles,
 ]
 for (const file of outside) {
   const relative_ = relative(repoRoot, file)
@@ -133,6 +131,12 @@ for (const file of [...pages, ...outside]) {
     if (!/^[0-9]+\.[0-9]+(\/[a-z-]+\.schema\.json|\/?)$/.test(target) || !existsSync(join(repoRoot, 'schema', target))) {
       problems.push(`${relative(repoRoot, file)}: link ${m[0]} names no file of schema/ (the site serves schema/<line>/<file>)`)
     }
+  }
+}
+for (const file of skillFiles) {
+  for (const [, link] of stripCode(readFileSync(file, 'utf-8')).matchAll(/\]\((?!https?:|mailto:|#)([^)#\s]+)/g)) {
+    checked++
+    if (!existsSync(join(dirname(file), link))) problems.push(`${relative(repoRoot, file)}: broken link ${link}`)
   }
 }
 // An agent tool finds a skill by its frontmatter; one that cannot read it as YAML may load the skill without its name and
