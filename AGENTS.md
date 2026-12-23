@@ -11,8 +11,8 @@ compile. When unsure, deny, and ask.
 
 ## Invariants
 
-Each invariant is test-guarded. **Never** weaken a test to pass, or raise a recorded ledger/structure limit without
-review.
+**Only** the repository's owner changes, loosens or drops an invariant: ask before you open the pull request. Each is
+test-guarded. **Never** weaken a test to pass, or raise a recorded ledger/structure limit without review.
 
 | Invariant | Guard |
 |---|---|
