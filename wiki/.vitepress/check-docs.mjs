@@ -11,6 +11,7 @@
 // - a JSON block that README*.md or a skill copies from an example carries the marker
 //   `<!-- sample: wiki/examples/<dir>/documents/<file>.json -->` on the line before its fence, and must equal that file
 //   (the example is compiled and run by DocumentationExamplesTest, so the copy cannot drift from what CoSec accepts).
+// - the frontmatter of every skill is YAML, names its directory, and has a description the agent tools take whole.
 // AGENTS.md is skipped.
 // Usage: node .vitepress/check-docs.mjs   (from the wiki directory or via its path)
 import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
@@ -133,6 +134,33 @@ for (const file of [...pages, ...outside]) {
       problems.push(`${relative(repoRoot, file)}: link ${m[0]} names no file of schema/ (the site serves schema/<line>/<file>)`)
     }
   }
+}
+// An agent tool finds a skill by its frontmatter; one that cannot read it as YAML may load the skill without its name and
+// description. No YAML parser is at hand here, so each line has a form that is YAML beyond doubt: `key: value` with a
+// JSON string, or with a value that holds nothing YAML reads as its own (an indicator first, `: `, ` #`).
+function frontmatterValue(text) {
+  if (!text.startsWith('"')) return /^[-?:,[\]{}#&*!|>'%@`]|:(\s|$)|\s#/.test(text) ? undefined : text
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+for (const name of readdirSync(join(repoRoot, 'skills'))) {
+  const file = join(repoRoot, 'skills', name, 'SKILL.md')
+  if (!existsSync(file)) continue
+  checked++
+  const where = relative(repoRoot, file)
+  const lines = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, 'utf-8'))?.[1].split('\n') ?? []
+  const fields = {}
+  for (const line of lines) {
+    const [, key, text] = /^([a-z][a-z-]*): +(\S.*?)\s*$/.exec(line) ?? []
+    fields[key] = key && frontmatterValue(text)
+    if (fields[key] === undefined) problems.push(`${where}: "${line.slice(0, 40)}" in the frontmatter may not be YAML; write key: "value" on one line`)
+  }
+  if (fields.name !== name) problems.push(`${where}: the frontmatter does not say name: ${name}`)
+  if (!('description' in fields)) problems.push(`${where}: the frontmatter has no description`)
+  else if (fields.description?.length > 1024) problems.push(`${where}: the description is over 1,024 characters`)
 }
 const samplePattern = /<!--\s*sample:\s*(\S+)\s*-->\s*\n```json\n([\s\S]*?)\n```/g
 for (const file of outside) {

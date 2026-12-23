@@ -1,6 +1,6 @@
 ---
 name: cosec-troubleshoot
-description: Diagnose CoSec 8.0 failures - startup failures (unknown cosec.* keys, pipeline mode, Redis eviction check, missing TokenStore or revocation reader, route maps, actuator endpoints on a gateway), instances that stay not ready, services behind a gateway that refuse the forwarded identity, unexpected 400/401/403/429/503 problem responses, Indeterminate decisions, documents that do not compile or lag, rate limits, control-plane errors, and what a browser client sees (@ahoo-wang/cosec-fetcher, @ahoo-wang/cosec-react: the npm placeholder, refreshes that end the session, refused tenant switches, CORS) - and explain which statement decided. Do not change behavior unless the user asks for a fix.
+description: "Diagnose CoSec 8.0 failures - startup failures (unknown cosec.* keys, pipeline mode, Redis eviction check, missing TokenStore or revocation reader, route maps, actuator endpoints on a gateway), instances that stay not ready, services behind a gateway that refuse the forwarded identity, unexpected 400/401/403/429/503 problem responses, Indeterminate decisions, documents that do not compile or lag, rate limits, control-plane errors, and what a browser client sees (@ahoo-wang/cosec-fetcher, @ahoo-wang/cosec-react: the npm placeholder, refreshes that end the session, refused tenant switches, CORS) - and explain which statement decided. Do not change behavior unless the user asks for a fix."
 ---
 
 # CoSec Troubleshooting
