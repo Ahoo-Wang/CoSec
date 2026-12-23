@@ -319,7 +319,7 @@ interface SnapshotDocumentStore {
 
 `SnapshotSource`（`cosec-runtime`，`@InternalCoSecApi`）持有编译后的文档：`peek` 只看内存、不做 I/O、命中时不分配；`load`/`loadAll` 加载缺少的文档；
 `prewarm` 预热；`revalidate`、`recompile`、`reload` 是维护调用。每个族按自己的上限持有文档，存储里没有的文档的条目另有上限（`SNP-7`，§4.3）。管道经 `SuspendingSnapshotSource` 挂起等待它（RFC 0006 §5.5.1），
-应用经 `Pipeline.builder` 给出一个 `SnapshotDocumentStore` 即可（AGENTS.md）。它的内部按 RFC 0013 §5.4 改写过（每个 key 一个所有者、单线程推进的状态机），
+应用经 `Pipeline.builder` 给出一个 `SnapshotDocumentStore` 即可（`core/runtime/AGENTS.md`）。它的内部按 RFC 0013 §5.4 改写过（每个 key 一个所有者、单线程推进的状态机），
 本节与 §4.3–§4.5 的保证不变。
 
 与 RFC 0001 §3.4 的区别（§2 I3、I8）：编译和持有不在 SPI 里；SPI 返回 `CompletableFuture` 而不是 `suspend`；变更通知是监听器而不是 `Flow`。

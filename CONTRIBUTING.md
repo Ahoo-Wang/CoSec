@@ -27,7 +27,7 @@ CoSec uses trunk-based development, with maintenance branches for earlier major 
 
 | Branch | Line | Takes |
 |---|---|---|
-| `main` | The next major version (8.0) | All changes; always releasable |
+| `main` | The 8.x line | All changes; always releasable |
 | `7.x` | 7.x, cut at `v7.0.0` | Security and critical fixes only, until 2027-05-26 (6 months after 8.0.0, released 2026-11-26) |
 | `release/6.1.x` | 6.1.x | Security fixes only |
 
@@ -95,12 +95,12 @@ laptop (the stress, mutation and full benchmark runs). The documentation has its
 ./gradlew :code-coverage-report:codeCoverageReport
 ```
 
-- **Unit tests**: JUnit 5, MockK and FluentAssert, next to the code they cover.
+- **Unit tests**: JUnit 6 (Jupiter), MockK and FluentAssert, next to the code they cover.
 - **Dependencies** resolve from Maven Central only, so that your build and CI's resolve the same jars. To test CoSec
   against a library you published to `~/.m2` (a local CoCache or CosId, say), pass `-Pcosec.mavenLocal` or set it in
   `~/.gradle/gradle.properties`: then `mavenLocal()` comes first, and whoever sets it knows the local jar wins.
-- **Integration tests** run against real infrastructure. The Redis-backed modules (`cosec-cocache`,
-  `cosec-spring-boot`) expect Redis on `localhost:6379`:
+- **Integration tests** run against real infrastructure. The Redis-backed modules (`REDIS` in `scripts/ci/plan.py`:
+  `cocache`, `social`, `spring-boot`, `migrate`, `e2e`, `compat`) expect Redis on `localhost:6379`:
   `docker run -d --name cosec-redis -p 6379:6379 redis:7`.
 - **Coverage gates** (Codecov): changed lines need **≥ 80 %** coverage, and overall project coverage
   must not drop by more than 1 %.
@@ -113,8 +113,8 @@ laptop (the stress, mutation and full benchmark runs). The documentation has its
 ## 6. Pull requests and code review
 
 - Fill in the pull request template: linked issue, what changed, and how it was tested.
-- All CI checks must pass: `CI` (tests and detekt for every project group, and the workflow lint), Codecov, CodeQL,
-  and the semantic title check.
+- All CI checks must pass: `CI` (affected project groups' tests and detekt, workflow lint, docs, Kubernetes manifests,
+  and TypeScript workspace/host checks, selected by `scripts/ci/plan.py`), Codecov, CodeQL, and the semantic title check.
 - Approving reviews are not required: only maintainers can merge, and [CODEOWNERS](.github/CODEOWNERS) are
   requested as reviewers automatically. Review conversations must be resolved before merging.
 - Reviewers check correctness (including fail-closed behavior for security decisions), tests, public API
@@ -130,13 +130,14 @@ CoSec follows [Semantic Versioning](https://semver.org/):
 - **PATCH**: backwards-compatible fixes.
 
 To release, bump `version` in [gradle.properties](gradle.properties) via a pull request on the branch of that
-line (`main` for 8.0, `7.x` for 7.x patches), then publish a GitHub release tagged `vX.Y.Z` from that branch.
+line (`main` for 8.x, `7.x` for 7.x patches), then publish a GitHub release tagged `vX.Y.Z` from that branch.
 On `main`, the same pull request sets `newTag` in [k8s/base/kustomization.yaml](k8s/base/kustomization.yaml) and in
 [k8s/control/kustomization.yaml](k8s/control/kustomization.yaml) to the new version: the gateway and the control images are
 tagged with release versions, never with a `-SNAPSHOT` one (`ControlManifestsTest` holds the two tags equal).
 Release candidates (`vX.Y.Z-rc.n`) are released the same way, and only with the maintainer's confirmation. A pre-release is spelled in lowercase, `-alpha.n`, `-beta.n` or `-rc.n`: semantic versioning orders pre-release identifiers in ASCII, so an uppercase `-RC1` would sort below `-beta.9` for npm, whose packages carry the same version (`TypeScriptWorkspaceTest` holds the spelling). Publishing the release triggers the
 [Packages Deploy](.github/workflows/package-deploy.yml) workflow (Maven Central and GitHub Packages).
 Publishing the release also publishes the TypeScript packages (`@ahoo-wang/cosec-fetcher`, `@ahoo-wang/cosec-react`) to npm under the same version: the `npm-publish` job of that workflow fails before it builds anything unless the tag, `gradle.properties` and both `package.json` files agree, and a pre-release goes to the `alpha`, `beta` or `rc` dist-tag, never `latest` ([`typescript/AGENTS.md`](typescript/AGENTS.md#releasing)).
+Then move `cosec-previous` to the release ([`test/compat/AGENTS.md`](test/compat/AGENTS.md#rules)).
 Release notes are generated from pull request labels ([.github/release.yml](.github/release.yml)).
 
 ## 8. License

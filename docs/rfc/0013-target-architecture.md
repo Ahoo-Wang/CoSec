@@ -161,7 +161,7 @@ A1 移动了这些（三个 PR：#1369、#1370、#1372）：
 
 ### 4.2 结构
 
-顺序固定，写在一处，读起来就是 AGENTS.md 的“请求路径”一段。不是插件链：义务只在许可之后运行，身份只在决定之后转发，REQUIRED 的监听器先于 BEST_EFFORT，这些顺序是安全性质。
+顺序固定，写在一处，读起来就是 `wiki/architecture/overview.md` 的“Request path”一节。不是插件链：义务只在许可之后运行，身份只在决定之后转发，REQUIRED 的监听器先于 BEST_EFFORT，这些顺序是安全性质。
 
 ```kotlin
 // Pipeline.runStages：StageOrderTest 从源码读这条链并按名字断言
@@ -443,7 +443,7 @@ A3（2026-11-15，#1388、#1398）改了冻结后改不了的名字：
 - **`SourceSizeTest`**：主代码文件不超过 **400 行**（`SourceSizeLedger.LIMIT`），例外列在 `SourceSizeLedger` 里，每个带上限与去向。超过上限失败；文件比上限小 10 % 以上（`SLACK`）也失败，所以每次缩小都会被记下来。
   今天清单上是三个，都写明留下的理由（§2）。
 - **detekt 的三条结构规则**（`config/detekt/detekt.yml`，只查主代码）：`TooManyFunctions` 类、对象、接口 20，文件 25；`LongParameterList` 函数 8、构造器 14，`@Bean` 方法除外（参数是容器注入的）；
-  `NestedBlockDepth` 4。阈值按 detekt 自己的语义，达到即报告，所以读作“少于 20 个函数”“少于 8 个参数”；RFC、配置、AGENTS.md 用同一个数。
+  `NestedBlockDepth` 4。阈值按 detekt 自己的语义，达到即报告，所以读作“少于 20 个函数”“少于 8 个参数”；RFC 与配置用同一个数。
   现有违规在声明处 `@Suppress`，上一行写 `// B<n>:`（哪个批次去掉它）或 `// stays:`（理由）；没有理由的抑制不通过评审。**`DetektSuppressionTest`** 数主代码里每条规则的抑制，
   只能与 `RECORDED` 相等：今天 `TooManyFunctions` 8、`NestedBlockDepth` 3、`LongParameterList` 9。不用基线文件：它把债藏在读代码的人看不到的地方，并且按签名定位，一移动就失效。
 - **`TypesPerFileTest`**：一个文件一个非私有的顶层类型，或一个“族”；例外全部进 `TypeLedger`，只有一种机制，不做“封闭类型族”的自动识别。今天清单上 104 个，都是留下的：

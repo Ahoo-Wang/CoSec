@@ -7,8 +7,8 @@
 > `cosec-opentelemetry`、`cosec-micrometer`、`cosec-kafka`、`cosec-ip2region`、`cosec-spring-boot`
 >
 > **2026-11-23 合订**：此前的修订说明（文首十七段，2026-10-26 至 2026-11-22；正文中约三十段带日期的修订说明、实现说明与删除线）已并入它们所修订的章节，
-> 被取代的说法已删去。正文现在陈述今天的请求路径（`core/runtime`），与根 `AGENTS.md` 的 "Request path"、RFC 0001 §3.5 和
-> `wiki/architecture/overview.md` 一致。章节号、章节标题（§7.8 除外，原标题"JDK 17"是被取代的说法，经协调者准许改名）与 K1–K19、L1–L2、T1–T3、R1–R3、X1–X8、P9′、P13–P16、Q1–Q27、PR-1–PR-10 的编号不变；
+> 被取代的说法已删去。正文现在陈述今天的请求路径（`core/runtime`），与 RFC 0001 §3.5 和
+> `wiki/architecture/overview.md` 的 "Request path" 一致。章节号、章节标题（§7.8 除外，原标题"JDK 17"是被取代的说法，经协调者准许改名）与 K1–K19、L1–L2、T1–T3、R1–R3、X1–X8、P9′、P13–P16、Q1–Q27、PR-1–PR-10 的编号不变；
 > §3 的表只改了一个栏名（它记录的是与合订前的 RFC 0001 的对照），并去掉了指向已删除的 7.x 文件的链接（名字留着）；§3.1 加了一句说明。合订前的全文见 git 历史：`git show 35731ad7:docs/rfc/0006-coroutine-pipeline.md`；
 > §2、§4、§15 与附录 B 的原文见 `git show 3cd4dca9:docs/rfc/0006-coroutine-pipeline.md`。修订沿革见文末。
 
@@ -1058,7 +1058,7 @@ RFC 0001 §3.7、RFC 0004 I9：break-glass 的每一次使用都要写入 REQUIR
 | P15 **义务只随 Permit** | 随机快照与请求，`Decision` 不是 Permit 时没有义务、`RateLimiter` 调用次数为 0（`RateLimitObligationTest`，`OBL-1`） |
 | P16 **响应体只含允许的成员与取值**（§6.2） | `ProblemBodyPropertyTest`：随机生成每一种不放行的 `Outcome`（§6.1 的每一行；`Cause`、策略 id、语句名、绑定 id、异常信息与原因链里放入随机的标记串），随机的 `requestId` 与有无 `traceId`，用通用 JSON 解析器解析编码结果：成员集合是 `{type, title, status, code, requestId}` 或再加 `traceId`；`(type, title, status, code)` 是 §6.1 中的一行，`status` 等于 `Outcome.status`；`requestId` 等于响应头的值；标记串不出现在字节中 |
 
-根 `AGENTS.md` 的 Invariants 表与 Mental model 的 "Request path" 一段写的就是本节与 §5.2。
+根 `AGENTS.md` 的 Invariants 表与 `wiki/architecture/overview.md` 的 "Request path" 一节写的就是本节与 §5.2。
 
 ---
 
