@@ -17,6 +17,7 @@ Every change is traceable to an issue that states the requirement:
 - **Bugs**: use the *Bug report* form: version, expected vs. actual behavior, and steps to reproduce.
 - **Features**: use the *Feature request* form: the problem, the proposed behavior, and **acceptance
   criteria** that the change must satisfy.
+- **Skills**: use the *A skill is wrong* form when an installed agent skill says something wrong or was not loaded.
 - **Security vulnerabilities**: do **not** open a public issue. Follow [SECURITY.md](SECURITY.md).
 
 Small fixes (typos, docs) may go straight to a pull request.
