@@ -1318,7 +1318,7 @@ class ChangeEvent(
 | （新）**break-glass 双人且有期限** | §8 | `BreakGlassControlTest`；`BRK-*` 场景 |
 | （新）**观察不改变决策**（RFC 0006） | 影子候选来源的任何故障只影响影子 | `ListenerIsolationTest` |
 
-`AGENTS.md` 的 Mental model 写了控制面一层，Invariants 表与 "Where a change has to land" 带着控制面的各行。
+`wiki/architecture/overview.md` 的 "Control plane" 一节写了控制面一层，`AGENTS.md` 的 Invariants 表与 "Where a change has to land" 带着控制面的各行。
 
 ---
 

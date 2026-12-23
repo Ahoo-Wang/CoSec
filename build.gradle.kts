@@ -559,7 +559,7 @@ fun Project.coverageReport() {
     }
 }
 
-/** The JMH conventions (AGENTS.md "Feedback loop"): `-PjmhIncludes`, `-PjmhFork`, `-PjmhJavaVersion`, ... */
+/** JMH conventions (wiki/architecture/overview.md#measuring): `-PjmhIncludes`, `-PjmhFork`, `-PjmhJavaVersion`, ... */
 fun Project.jmhBenchmarks() {
     apply<me.champeau.jmh.JMHPlugin>()
     // A contract change must not leave benchmarks that no longer compile: `check` is the only gate that runs everywhere.

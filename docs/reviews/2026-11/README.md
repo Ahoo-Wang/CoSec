@@ -1,7 +1,7 @@
 # Designs and measurements of November 2026
 
 What is kept here is what something still points at: a rule of `test/conformance/src/test/resources/rules/` names it as
-its source, a measurement harness in the test sources names it as its report, or a workflow and `AGENTS.md` cite it.
+its source, a measurement harness in the test sources names it as its report, or a workflow or a script cites it.
 Each file is a record of a moment: it names the commit it read, and the code has moved since.
 
 Nothing here is normative. The rules are in `test/conformance/src/test/resources/rules/`, the designs that were decided

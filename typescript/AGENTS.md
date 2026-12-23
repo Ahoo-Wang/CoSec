@@ -1,175 +1,156 @@
 # AGENTS.md: TypeScript packages
 
-These rules apply under `typescript/`. The root `AGENTS.md` still governs Kotlin, Gradle, the wiki and everything else.
+These rules apply under `typescript/`. Root [`AGENTS.md`](../AGENTS.md) governs Kotlin, Gradle, the wiki and
+everything else.
 
-CoSec's TypeScript packages are the client of a CoSec application and its React hooks. They move here from the
-[fetcher](https://github.com/Ahoo-Wang/fetcher) repository (`@ahoo-wang/fetcher-cosec` and the CoSec hooks of
-`@ahoo-wang/fetcher-react`); this directory is the workspace they land in. What a client may rely on is
+CoSec's TypeScript packages are the client of a CoSec application and its React hooks. What a client may rely on is
 [`wiki/integration/clients.md`](../wiki/integration/clients.md), and CoSec owns it.
 
 ## Packages
 
-| Directory        | Package                    | Published | Built on                                                             |
-| ---------------- | -------------------------- | --------- | -------------------------------------------------------------------- |
-| `cosec-fetcher/` | `@ahoo-wang/cosec-fetcher` | yes       | `@ahoo-wang/fetcher` and its eventbus and storage packages, from npm |
-| `cosec-react/`   | `@ahoo-wang/cosec-react`   | yes       | `cosec-fetcher` and React                                            |
+| Directory        | Package                    | Built on                                                       |
+| ---------------- | -------------------------- | -------------------------------------------------------------- |
+| `cosec-fetcher/` | `@ahoo-wang/cosec-fetcher` | `@ahoo-wang/fetcher`, eventbus and storage packages (from npm) |
+| `cosec-react/`   | `@ahoo-wang/cosec-react`   | `cosec-fetcher` and React                                      |
 
-A package is added here, to the workspace's members (`cosec-*`), and to `TypeScriptWorkspaceTest` in `:architecture`.
+Both are published. A new package is a `cosec-*` directory (the glob in `pnpm-workspace.yaml` takes it). Add it here, to
+`published` in `TypeScriptWorkspaceTest` (`:architecture`), the labeler, the bug report template (with
+`ProjectListTest`) and `llms.txt`, and to `PUBLISH_ORDER` in `scripts/release.mjs` and the pack loops of
+`package-deploy.yml` and `ci.yml`, or a release leaves it out silently. Create its npm trusted publisher just before the
+first release: unused for two days, it lapses.
 
 ## Workspace
 
-A pnpm workspace of its own, apart from `wiki/` (whose lockfile and toolchain stay as they are):
+A pnpm workspace of its own, apart from `wiki/` (whose lockfile and toolchain stay separate):
 
-| File                                                    | Role                                                                     |
-| ------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `package.json`                                          | Private root: scripts and shared dev tooling only; pins `packageManager` |
-| `pnpm-workspace.yaml`                                   | Members, the dependency catalog, `allowBuilds`, `minimumReleaseAge`      |
-| `pnpm-lock.yaml`                                        | The only JavaScript lockfile of this workspace                           |
-| `tsconfig.base.json`, `eslint.config.js`, `.prettierrc` | What the packages extend or follow                                       |
+- `package.json`: private root (scripts and shared dev tooling only; pins `packageManager`).
+- `pnpm-workspace.yaml`: members, dependency catalog, `allowBuilds`, `minimumReleaseAge`.
+- `pnpm-lock.yaml`: the only JavaScript lockfile in this workspace.
+- `tsconfig.base.json`, `eslint.config.js`, `.prettierrc`: shared configs.
 
 ```bash
 cd typescript
 pnpm install              # CI runs pnpm install --frozen-lockfile
 pnpm build                # packages import each other through dist
 pnpm lint                 # eslint --max-warnings 0, then inside each package
+pnpm format:check         # prettier --check . (includes .md files)
 pnpm typecheck
 pnpm test
+pnpm check:package        # publint + packed tarball resolution
 ```
 
-- Add an external dependency to the `catalog` in `pnpm-workspace.yaml` and reference it with `catalog:`. Packages of this
-  workspace reference each other with `workspace:`.
+- External dependencies go in `catalog` (`pnpm-workspace.yaml`) via `catalog:`; sibling packages use `workspace:`.
 - Never add another lockfile, a nested `pnpm-workspace.yaml` or `shamefully-hoist`. A package declares what it uses.
-- A dependency's install script runs only when `allowBuilds` names it. A version npm published less than a day ago is
-  not installed (`minimumReleaseAge`).
+- A dependency's install script runs only when `allowBuilds` names it. Versions published to npm less than a day ago
+  are refused (`minimumReleaseAge`).
 
 ## Dependency direction
 
-- CoSec's packages depend on fetcher's, never the other way. Every `@ahoo-wang/fetcher*` package comes from npm, through
-  the catalog, as a peer dependency of the published packages. Nothing here depends on `@ahoo-wang/fetcher-cosec`, the
-  name these packages replace.
-- The fetcher packages' peer range takes two majors, 6.1.x and 8.x (`^6.1.1 || ^8.0.0-rc.1` in `catalogs.peers`): fetcher 8
-  is 6.1 without its CoSec package. The workspace develops on the lockfile's fetcher 6; CI runs every step of both
-  TypeScript jobs once more on the newest fetcher 8 (`scripts/fetcher-line.mjs`, which reads the range), and
-  `TypeScriptWorkspaceTest` holds the range and the legs.
-- `minimumReleaseAge` has one exemption: on the fetcher 8 legs, and there only, the three fetcher packages at the exact
-  versions the script picks (`minimumReleaseAgeExclude`, written into the leg's checkout, with
-  `minimumReleaseAgeStrict`: a younger dependency they bring still fails the install, named). They are the
-  maintainer's own packages, published by fetcher's release workflow from reviewed commits with provenance, and the
-  legs hold no secret and no write permission: the attack the guard is for, a poisoned third-party package installed at
-  once, hardly applies, and holding them to the day would make CoSec wait a day after each fetcher release to test on
-  it. The committed workspace sets no exemption, and the fetcher 6 legs install the lockfile as it is.
-- Packages of this workspace depend on each other as peers (`workspace:~`, which becomes `~x.y.z` on publish).
+- CoSec's packages depend on fetcher's, never the other way. Every `@ahoo-wang/fetcher*` package comes from npm via
+  the catalog as a peer dependency of published packages. Nothing here depends on `@ahoo-wang/fetcher-cosec`.
+- Fetcher peer range accepts 6.1.x and 8.x (`^6.1.1 || ^8.0.0-rc.1` in `catalogs.peers`). The workspace develops on
+  the lockfile's fetcher 6; CI runs every step of both TypeScript jobs again on the newest fetcher 8
+  (`scripts/fetcher-line.mjs`), enforced by `TypeScriptWorkspaceTest`.
+- `minimumReleaseAge` has one exemption: on the fetcher 8 CI legs only, the three fetcher packages at the exact
+  versions `scripts/fetcher-line.mjs` picks (`minimumReleaseAgeExclude` written into that checkout with
+  `minimumReleaseAgeStrict`, so younger transitive dependencies still fail). The committed workspace sets no exemption,
+  and fetcher 6 legs install the lockfile as-is.
+- Workspace siblings depend on each other as peers (`workspace:~`, rewritten to `~x.y.z` on publish).
 
 ## Versions
 
-- One version source: `version` in the root `gradle.properties`. The packages take it; `TypeScriptWorkspaceTest` fails
-  when a `package.json` differs. Maven and npm release together under one tag.
-- Peer ranges of the published packages are a contract: they are widened by hand or by Renovate, never narrowed.
+- One version source: `version` in root `gradle.properties`. Every `package.json` must match it
+  (`TypeScriptWorkspaceTest` fails on mismatch). Maven and npm release together under one tag.
+- Peer ranges of published packages are a contract: widened by hand or Renovate, never narrowed.
 
 ## Code
 
-- Strict TypeScript, ES modules, type-only imports (`consistent-type-imports`), `eslint --max-warnings 0` over each
-  package's sources and tests alike (every package's `lint` is exactly that, and no ESLint config ignores a test file:
-  `TypeScriptWorkspaceTest`), the Apache 2.0 header on every source file. The Kotlin structure rules (400 lines a file, one type a file) do not apply here.
-- **A public API report per package** (`test/api/<package>.api.md`, api-extractor) is to a package what
-  `api/<project>.api` is to a Kotlin module: a changed line is a public change, and a removed or changed one is a
-  breaking change (`!` in the PR title). `pnpm test:api` checks it against the build; `pnpm test:api -u` rewrites it, and the change is committed on purpose.
-- A package's unit tests may use its own model of CoSec (a fake server and a fake clock) for what needs a controlled
-  clock or a controlled failure: a 30-second leeway and a lost response cannot be staged against a real host.
-  **Whatever the model asserts about CoSec's answers is also asserted against the application of `test/client-host`**,
-  and where the two disagree the host is right and the model is fixed. The bodies of `wiki/integration/clients.md` are
-  the ones CoSec writes.
+- Every package's `lint` script must be `eslint --max-warnings 0 .` over sources and tests alike, and no ESLint config
+  may ignore a test file (`TypeScriptWorkspaceTest`). Source files carry the Apache 2.0 header; `pnpm format:check`
+  checks Prettier across the workspace (including Markdown). Kotlin structure rules (400 lines/file, one type/file) do
+  not apply here.
+- **Public API report per package** (`test/api/<package>.api.md`, api-extractor): like `api/<project>.api` in Kotlin,
+  any changed line is a public change and a removed or changed one is breaking (`!` in the PR title). `pnpm test:api`
+  checks it against the build; `pnpm test:api -u` rewrites it, committed on purpose.
+- Unit tests may use a fake server and clock for controlled-clock or controlled-failure cases (30s leeway, lost
+  response). **Whatever the model asserts about CoSec's answers must also be asserted against `test/client-host`**;
+  where they disagree, the host is right and the model is fixed (`wiki/integration/clients.md` defines CoSec's bodies).
 
 ## Tests against a real host
 
-`test/client-host` (a Gradle project, test sources only) is a real CoSec 8 application: the starter over WebFlux with
-CoCache in memory (no Redis), one platform document, a login, the refresh and logout routes the starter serves
-(`cosec.authentication.login.refresh.path`, `logout.path`: the answers of `wiki/integration/clients.md`), and `/test`
-routes that count what reached it, echo the headers it received, end a session, sign in with an access token that has
-already expired, take the revocations down until they are brought back up (the refresh answers `503`), and make the
-refresh fail with an error (`500`). It listens on the loopback interface only (127.0.0.1: it signs in whoever names itself), and the trust
-cases use `localhost` as the other origin. Never an example of a production host.
+`test/client-host` (Gradle project, test sources only) is a real CoSec 8 WebFlux app with in-memory CoCache (no
+Redis), serving login, refresh (`cosec.authentication.login.refresh.path`), logout (`logout.path`), and `/test`
+switches (counters, header echo, session end, expired login, `503` revocation outage, `500` refresh error). It listens
+on `127.0.0.1` only (`localhost` is used as the other origin for trust cases). Never an example of a production host.
 
 ```bash
-pnpm test:host     # builds the host with Gradle, starts it, runs every package's host tests, stops it
+pnpm test:host     # builds test/client-host with Gradle, starts it, runs every package's host tests, stops it
 ```
 
-- The host tests of a package are `test-host/*.host.ts(x)` with a `vitest.host.config.ts`; what they ask of the host over
-  plain HTTP (login, counters, the `/test` switches) is `typescript/test-host/hostApi.ts`, shared by relative import, so
-  no package depends on the other's tests or exports it. They are apart from `pnpm test`: they
-  need the JVM and Gradle. The `typescript-host` job of CI runs them on every pull request.
-- `scripts/with-host.mjs` owns the host process: it prints `READY <port>`, the script sets `COSEC_HOST_URL` for the
-  command, and the host stops when the script closes its standard input, whatever became of the run. On a shared machine,
-  `GRADLE_ARGS="--no-daemon --max-workers=2" pnpm test:host`.
-- **No case waits for a token, and none races its lifetime.** `/test/login-expired` issues a pair whose access token expired
-  a minute ago (`TokenConverter.toToken` with explicit validities) and whose session and refresh token are live. A client
-  that reads the expiry refreshes before it sends; a client whose clock is behind (the test sets only `Date` back:
-  `vi.useFakeTimers({ toFake: ['Date'] })`) sends it and is refused `401 token-expired`. Which path a case took is asserted
-  from the wire (`recordWire`: `<path> <status>` in order) and the host's counters, never from timing, and there is no
-  `earlyPeriod` trick.
-- Add a case here when a package's unit test asserts what CoSec answers; `:client-host:check` keeps the host itself
-  answering as the tests assume.
+- Host tests are `test-host/*.host.ts(x)` with `vitest.host.config.ts`; shared HTTP helpers are in
+  `test-host/hostApi.ts` via relative import (no package depends on another's tests or exports it). Apart from
+  `pnpm test` (need JVM/Gradle). CI's `typescript-host` job in `.github/workflows/ci.yml` runs them when selected by
+  `scripts/ci/plan.py` (`run_typescript_host == 'true'`: PRs changing `typescript/`, `contract/`, or anything
+  `client-host` depends on, plus non-PR/fallback runs).
+- `scripts/with-host.mjs` owns the host process (`READY <port>`, sets `COSEC_HOST_URL`, stops host when stdin closes).
+  On a shared machine: `GRADLE_ARGS="--no-daemon --max-workers=2" pnpm test:host`.
+- **No case waits for a token, and none races its lifetime.** `/test/login-expired` issues an already-expired access
+  token with live session and refresh tokens; behind-clock tests fake only `Date`
+  (`vi.useFakeTimers({ toFake: ['Date'] })`). Assert paths from the wire (`recordWire`: `<path> <status>` in order) and
+  host counters, never from timing; no `earlyPeriod` trick.
+- Add a host case whenever a unit test asserts what CoSec answers; `:client-host:check` guards the host.
 
 ## Tests against a deployed CoSec
 
-The system test (`test/system-test`, [its README](../test/system-test/README.md)) runs CoSec as a deployment: the gateway
-image built from the commit, services behind it and Redis, under Docker Compose. `cosec-fetcher` is one of its scenarios:
-the client through the gateway, to a service behind it, with the login and refresh and logout routes served by a host
-behind the gateway.
+The system test (`test/system-test`, [README](../test/system-test/README.md)) runs CoSec as a Docker Compose
+deployment (gateway image, backend services, Redis), with `cosec-fetcher` as one scenario.
 
 ```bash
-COSEC_SYSTEM_GATEWAY_URL=http://127.0.0.1:8080 pnpm test:system   # a stack of test/system-test is already running
+COSEC_SYSTEM_GATEWAY_URL=http://127.0.0.1:8080 pnpm test:system   # stack already running
 ```
 
-- The cases are `cosec-fetcher/test-system/*.system.ts` with a `vitest.system.config.ts`. They reuse `test-host/support.ts`
-  (the client's configuration, `recordWire`) and `test-host/hostApi.ts`: `COSEC_HOST_URL` names the gateway, which
-  `scripts/with-system.mjs` takes from `COSEC_SYSTEM_GATEWAY_URL`, so one client setup serves both kinds of test.
-- `pnpm test:system` starts nothing: the `system-test` workflow (`.github/workflows/system-test.yml`) starts the stack and runs
-  it after the Kotlin scenarios, and only that workflow does. Neither `typescript` nor `typescript-host` of CI runs it.
-- The same rules as the host tests: the wire says which path a case took, never timing; a token that has already expired comes
-  from the login's `accessSeconds`, so no case waits.
+- Cases live in `cosec-fetcher/test-system/*.system.ts` with `vitest.system.config.ts`, reusing
+  `cosec-fetcher/test-host/support.ts` and `test-host/hostApi.ts` via `scripts/with-system.mjs`.
+- `pnpm test:system` starts nothing: only `.github/workflows/system-test.yml` starts the stack and runs it after the
+  Kotlin scenarios. Neither `typescript` nor `typescript-host` in `ci.yml` runs it.
+- Same rules as host tests: assert paths from the wire, never timing; use login's `accessSeconds` for expired tokens
+  so no case waits.
 
 ## Releasing
 
-Publishing the GitHub release `vX.Y.Z` publishes the packages to npm, from the `npm-publish` job of
-`.github/workflows/package-deploy.yml`, in this order:
+Publishing GitHub release `vX.Y.Z` publishes to npm from `npm-publish` in `.github/workflows/package-deploy.yml`:
 
-1. The Node and npm it runs on are printed and asserted (Node 22.14 and npm 11.5.1 or later: trusted publishing).
-2. The release tag, `gradle.properties` and every `package.json` must carry one version, or the job fails, printing all of
-   them, before anything is built (`node scripts/release.mjs check <tag>`).
-3. Frozen install, build, tests; `pnpm pack` writes the tarballs (`workspace:` and `catalog:` become versions; the
-   publish refuses a package.json that still has one), `scripts/package-check.mjs --tarballs` checks them, and **those
-   tarballs** are published: `@ahoo-wang/cosec-fetcher`, then `@ahoo-wang/cosec-react`.
-4. The dist-tag follows the version: `-alpha.n` is `alpha`, `-beta.n` is `beta`, `-rc.n` is `rc`, none is `latest`. A
-   pre-release never gets `latest`, and a pre-release this table does not know fails, an uppercase one (`-RC1`) among them:
-   semver orders it below every lowercase one, so `8.0.0-RC1` would come before `8.0.0-beta.9`. Install one with
-   `pnpm add @ahoo-wang/cosec-fetcher@beta`.
-5. A version already on npm is skipped with a message, so re-running the job after a partial failure goes on with the
-   next package. "Already on npm" needs positive evidence: `npm view <name>@<version> version` printing exactly that
-   version; an `E404` means "not published", and anything else (an error, exit 0 with other or no output) fails the job.
-   After each package the log shows `npm view <name> dist-tags` (not asserted: the registry can lag), so the run records
-   the tag the version got and that `latest` did not move.
+1. Prints and asserts Node >= 22.14 and npm >= 11.5.1 (trusted publishing).
+2. Asserts the release tag, `gradle.properties`, and every `package.json` carry one version before building
+   (`node scripts/release.mjs check <tag>`).
+3. Frozen install, build, tests; `pnpm pack` writes tarballs (publish refuses any remaining `workspace:` or
+   `catalog:`), `scripts/package-check.mjs --tarballs` checks them, and **those tarballs** are published in order:
+   `@ahoo-wang/cosec-fetcher`, then `@ahoo-wang/cosec-react`.
+4. Dist-tag follows the version: `-alpha.n` -> `alpha`, `-beta.n` -> `beta`, `-rc.n` -> `rc`, none -> `latest`. A
+   pre-release never gets `latest`, and unknown or uppercase pre-releases (e.g. `-RC1`, which sorts below `-beta.9`)
+   fail.
+5. A version already on npm is skipped only with positive evidence (`npm view <name>@<version> version` prints that
+   exact version); `E404` means unpublished; anything else fails the job. `npm view <name> dist-tags` is logged
+   afterward (not asserted: the registry can lag).
 
-There is no npm token: each package has a **trusted publisher** on npm, bound to this repository, to the file name
-`package-deploy.yml` and to the environment `npm-publish`, and npm writes the provenance. Renaming the file or the
-environment means changing them on npm first. A trusted publisher that has not published within two days of its creation
-lapses: the maintainer creates it again just before the first release. `repository.url` of each package is exactly
-`git+https://github.com/Ahoo-Wang/CoSec.git` (the repository of the workflow, with GitHub's own case) and `directory` is
-`typescript/<package>`: `TypeScriptWorkspaceTest` holds both, and the publish checks the url against `GITHUB_REPOSITORY`.
+No npm token is used: each package has an npm **trusted publisher** bound to this repository, `package-deploy.yml`,
+and the `npm-publish` environment, with provenance. Renaming the file or environment requires updating npm first.
+`scripts/release.mjs` checks each package's `repository.url` (`git+https://github.com/Ahoo-Wang/CoSec.git`, matching
+`GITHUB_REPOSITORY` with GitHub's case) and `repository.directory` (`typescript/<package>`).
 
-Every pull request rehearses it: the `typescript` job of `ci.yml` packs both packages, checks the tarballs and runs
-`npm publish --dry-run` on them with the dist-tag and in the order a release would use (`scripts/release.mjs`), so the
-first real publish is not the first time the command runs. Between a release and the next release PR the workspace
-carries the published version: the rehearsal still checks the tarballs, and skips the dry run of a version already on
-npm, which npm refuses for the version that is `latest`.
+When `scripts/ci/plan.py` sets `run_typescript == 'true'` (PRs changing `typescript/` or `contract/`, plus non-PR and
+fallback runs), `ci.yml`'s `typescript` job rehearses publishing: packs both packages, checks the tarballs, and runs
+`npm publish --dry-run` via `scripts/release.mjs` (skipping dry-run if the version is already on npm, while still
+checking the tarballs).
 
 ## Supply chain
 
-The CI job has `contents: read`, no secrets, a frozen lockfile and actions pinned by commit SHA. Nothing is published but
-by a release the maintainer creates, in a job with the `npm-publish` environment and OIDC (no npm token), from the
-tarballs that job packed and checked itself ([Releasing](#releasing)).
+CI jobs use `contents: read`, no secrets, frozen lockfile, and actions pinned by commit SHA. Nothing is published
+except by a maintainer-created release in `npm-publish` via OIDC from tarballs that job packed and checked itself
+([Releasing](#releasing)).
 
-Code scanning covers this workspace too: the `Analyze (javascript-typescript)` job of `.github/workflows/codeql.yml`
-(`.github/codeql/codeql-javascript.yml`) runs CodeQL's `security-and-quality` queries over `typescript/`, without a
-build, on every pull request and on main. It is a required check of `main`, as is `CodeQL`, which fails while a
-pull request's merge ref has an open alert. An alert it raises is fixed in the code, not dismissed.
+`Analyze (javascript-typescript)` in `.github/workflows/codeql.yml` (`.github/codeql/codeql-javascript.yml`) runs
+CodeQL's `security-and-quality` queries over `typescript/` without a build. On PRs it is gated by
+`scripts/ci/codeql_needed.py --language javascript-typescript` (runs when `typescript/` or CodeQL files change, or
+when `java-kotlin` skips so the required `CodeQL` check still reports); on `main` and scheduled runs it always runs.
+Both it and `CodeQL` are required checks on `main`. Fix alerts in code; never dismiss them.
