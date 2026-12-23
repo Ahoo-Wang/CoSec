@@ -78,6 +78,7 @@ it('keeps independent early periods for separate default buses on the same chann
   const key = randomUUID();
   const storage = new InMemoryStorage();
   vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('document', {});
   const first = new TokenStorage({ key, storage, earlyPeriod: 0 });
   const second = new TokenStorage({ key, storage, earlyPeriod: 60 });
   try {
@@ -94,5 +95,6 @@ it('keeps independent early periods for separate default buses on the same chann
     second.destroy();
     first.eventBus.destroy();
     second.eventBus.destroy();
+    vi.unstubAllGlobals();
   }
 });
