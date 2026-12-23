@@ -77,6 +77,46 @@ repairs for last:
 change that is checked like any other ([Revisions, history and rollback](./storage.md#revisions-history-and-rollback)).
 After a downgrade of the control plane or of `cosec-migrate`, run `repair-references` and `verify-chain` again.
 
+### After an upgrade from 8.0.0, 8.0.1 or 8.1.0 {#after-an-upgrade-from-8-1-0}
+
+For a deployment that runs the control plane. Two checks of 8.0.0, 8.0.1 and 8.1.0 could be passed by who should not
+have passed them: the grant analysis (`CTL-50`), by someone who writes and publishes a tenant's document, and the port a
+control request arrived on (`CTL-58`, `CTL-69`), by whoever reaches the service or management port of a host that takes
+its caller from `CoSec-Identity`. A later version refuses both, but **what was published through them stays
+published**: a change is analyzed when it is published, not again after an upgrade. So, once, as a platform
+administrator:
+
+1. **Upgrade every control-plane instance, and start only when the last old one has stopped**: until then it still
+   publishes with the old checks. `GET /instances` shows the release each process runs ([the readers of the
+   store](../policies/testing.md#instances)). If you cannot upgrade at once, set
+   `server.request.header.forwarded.strategy=none` on the control plane, which closes the second, and take `cosec:write`
+   on tenant documents away from tenant administrators, which closes the first.
+2. **Do it soon, and save what you find.** By default a document keeps its 50 latest revisions, and older ones for 7
+   days. Where a document was published more often than that, finding nothing proves nothing: read what its current
+   policies allow.
+3. **Read the conditions of every tenant document, `tenant:(platform)` included, and of its kept revisions**
+   (`GET /documents?kind=tenant`, `GET /documents/tenant:<id>/revisions`, then each revision). A condition with a literal
+   or an attribute name that contains `)` followed by `,` may have been written to pass for another one. It need not be
+   where the grant is: compare that policy with the revisions after it (`GET /documents/tenant:<id>/diff?from=&to=`) and
+   read what it grants now. `provenance.publishedBy` of a revision says who published it.
+4. **Where the control plane ran with the web server handling forwarded headers**, read what reaches the control plane
+   and where it came from. That is Kubernetes and every other cloud platform Spring Boot detects, or
+   `server.request.header.forwarded.strategy=web-server` (formerly `server.forward-headers-strategy=native`).
+   - Every binding, in the platform document and in `tenant:(platform)`, where `cosec-migrate bootstrap` puts the
+     administrators: `cosec:platform-admin`, `cosec:tenant-admin`, `cosec:root`, and policies of your own that allow
+     `cosec:*` or `*`. Each name should be one you know.
+   - Every revision of a platform, app or tenant document. **The author and the approval it records prove nothing here**:
+     the caller stated both. `origin.peer` is the address the request came from, which no header changes: in
+     `GET /changes/<id>`, the id being the revision's `provenance.change`, and in each step of the
+     [change log](./observability.md#control-plane-change-log). It should be your gateway's, or on the service port one of
+     the services you admitted.
+5. **Remove what should not be there with ordinary changes: first the rights of whoever put it there, then what they put
+   there.** Rolling the whole document back also undoes what others published since. Then abandon the open changes of
+   those people, and the changes approved before the upgrade where step 4 applied: a change is analyzed against what its
+   author holds when it is published, and an approval already given still counts.
+6. **Look at what the rights were used for**: removing a grant does not undo it. Read the changes its holder approved, and
+   what your own services let it make, such as API keys, users and role assignments.
+
 ### What is not supported {#what-is-not-supported}
 
 Each of these fails closed: an instance refuses what it must understand and does not, and never permits for want of it.

@@ -16,6 +16,7 @@
 package me.ahoo.cosec.spring.boot.control
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.spring.boot.pipeline.ConnectionPort
 import org.springframework.core.Ordered
 import org.springframework.http.HttpStatus
 import org.springframework.web.server.ServerWebExchange
@@ -33,8 +34,9 @@ internal class ServicePortFilter(
     private val basePath: String,
 ) : WebFilter, Ordered {
     override fun filter(exchange: ServerWebExchange, chain: WebFilterChain): Mono<Void> {
-        val local = exchange.request.localAddress?.port
-        if (local == null || local != listener.boundPort) {
+        val port = ConnectionPort.of(exchange)
+        // A connection that does not say where it arrived may be the service port's: nothing of the application for it.
+        if (port != listener.boundPort && port != ConnectionPort.UNKNOWN) {
             return chain.filter(exchange)
         }
         val path = CoSecControlRoutesAutoConfiguration.normalizedControlPath(exchange)

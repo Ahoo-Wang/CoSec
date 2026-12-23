@@ -27,6 +27,8 @@ dependencies {
     compileOnly(project(":webflux"))
     // The control plane's service port is a second Reactor Netty server (CTL-58); the application brings its own.
     compileOnly(libs.spring.boot.reactor.netty)
+    // The port a request arrived on is read from the server's own request (CTL-69), on reactive Jetty too.
+    compileOnly("org.eclipse.jetty:jetty-server")
     testImplementation(project(":webflux"))
     compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")

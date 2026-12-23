@@ -1,0 +1,30 @@
+# Rule: CTL-58
+# Mutant: on a host with a service port, a request whose connection does not say where it arrived is taken for one on the application's port
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.pipeline.ConnectionPortTest
+
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortFilter.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortFilter.kt
+index 6b4317f..fe4d8b3 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortFilter.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortFilter.kt
+@@ -36,7 +36,7 @@ internal class ServicePortFilter(
+     override fun filter(exchange: ServerWebExchange, chain: WebFilterChain): Mono<Void> {
+         val port = ConnectionPort.of(exchange)
+         // A connection that does not say where it arrived may be the service port's: nothing of the application for it.
+-        if (port != listener.boundPort && port != ConnectionPort.UNKNOWN) {
++        if (port != listener.boundPort) {
+             return chain.filter(exchange)
+         }
+         val path = CoSecControlRoutesAutoConfiguration.normalizedControlPath(exchange)
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortRoutes.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortRoutes.kt
+index 872132d..1561dfe 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortRoutes.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/ServicePortRoutes.kt
+@@ -49,7 +49,7 @@ internal class ServicePortRoutes(
+ 
+     override fun filter(exchange: ServerWebExchange, chain: WebFilterChain): Mono<Void> {
+         val port = ConnectionPort.of(exchange)
+-        if (port != servicePort() && port != ConnectionPort.UNKNOWN) {
++        if (port != servicePort()) {
+             return chain.filter(exchange)
+         }
+         val request = ServerRequest.create(exchange, strategies.messageReaders())

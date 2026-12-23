@@ -34,6 +34,7 @@ import me.ahoo.cosec.runtime.http.RequestSecurity
 import me.ahoo.cosec.spring.boot.ConditionalOnCoSecEnabled
 import me.ahoo.cosec.spring.boot.pipeline.ApplicationPort
 import me.ahoo.cosec.spring.boot.pipeline.CoSecPipelineWebAutoConfiguration
+import me.ahoo.cosec.spring.boot.pipeline.ConnectionPort
 import me.ahoo.cosec.spring.boot.pipeline.GATEWAY_GLOBAL_FILTER
 import me.ahoo.cosec.spring.boot.pipeline.ReactiveClientIp
 import me.ahoo.cosec.spring.boot.pipeline.RuntimeAuthorizationProperties
@@ -154,10 +155,10 @@ internal class CoSecControlRoutesAutoConfiguration {
             // service profile), and on no other port the host listens on, the management port included (CTL-69): a 404
             // there, before the control plane is asked.
             val served = applicationPort.predicate().or { request ->
-                listener != null && request.exchange().request.localAddress?.port == listener.boundPort
+                listener != null && ConnectionPort.of(request.exchange()) == listener.boundPort
             }
             return ReactiveRouterFunctions.route(ReactivePredicates.path("$base/**").and(served)) { request ->
-                val onServicePort = listener != null && request.exchange().request.localAddress?.port == listener.boundPort
+                val onServicePort = listener != null && ConnectionPort.of(request.exchange()) == listener.boundPort
                 val http = if (onServicePort) services!! else operators
                 val security = RequestSecurity.of(request.exchange().securityContextOrNull())
                 // Nothing is read for a request no permitted principal stands behind, an anonymous permit included:

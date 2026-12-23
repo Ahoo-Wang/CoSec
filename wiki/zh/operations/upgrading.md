@@ -49,6 +49,19 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 
 **回滚**一个次版本按相反的顺序：先文档，再控制面和 `cosec-migrate`，最后数据面。使用了只有较新版本读得懂的内容的文档，要先回滚：`POST /documents/<doc>:rollback` 把文档恢复成较早的修订，它是一次与其他变更一样要经过检查的变更（[修订、历史与回滚](./storage.md#revisions-history-and-rollback)）。降级控制面或 `cosec-migrate` 之后，再次运行 `repair-references` 和 `verify-chain`。
 
+### 从 8.0.0、8.0.1 或 8.1.0 升级之后 {#after-an-upgrade-from-8-1-0}
+
+面向运行控制面的部署。8.0.0、8.0.1 和 8.1.0 的两项检查，能被不该通过的人通过：授出分析（`CTL-50`），被能写入并发布某个租户文档的人；控制请求到达的端口（`CTL-58`、`CTL-69`），被任何能访问“从 `CoSec-Identity` 取调用方”的宿主的服务端口或管理端口的人。之后的版本两者都会拒绝，但**已经借此发布的内容仍然有效**：变更在发布时分析，升级之后不会再分析一次。所以请以平台管理员的身份做一次以下检查：
+
+1. **升级每个控制面实例，并等最后一个旧实例停止后再开始检查**：在那之前，它仍按旧的检查发布。`GET /instances` 显示每个进程运行的版本（[存储的读方](../policies/testing.md#instances)）。不能马上升级时，给控制面设 `server.request.header.forwarded.strategy=none` 可以堵住第二项；收回租户管理员对租户文档的 `cosec:write` 可以堵住第一项。
+2. **尽早做，并保存查到的内容。** 默认情况下，一份文档保留最近的 50 个修订，更早的保留 7 天。发布得比这更频繁的文档，什么都没查到不说明任何问题：请读它现在的策略允许了什么。
+3. **读每份租户文档（包括 `tenant:(platform)`）以及它仍保留的修订里的条件**（`GET /documents?kind=tenant`、`GET /documents/tenant:<id>/revisions`，再读每个修订）。条件的字面量或属性名里有 `)` 后面跟着 `,` 的，可能是写来冒充另一个条件的。授出不一定就在那里：把那条策略与它之后的修订比较（`GET /documents/tenant:<id>/diff?from=&to=`），看它现在授出了什么。修订的 `provenance.publishedBy` 写明是谁发布的。
+4. **控制面曾在 Web 服务器处理转发头的情况下运行的**，要看什么能到达控制面、从哪里来。这包括 Kubernetes 和 Spring Boot 能识别的其他每个云平台，以及设过 `server.request.header.forwarded.strategy=web-server`（旧写法是 `server.forward-headers-strategy=native`）的部署。
+   - 平台文档和 `tenant:(platform)` 里的每个绑定，`cosec-migrate bootstrap` 把管理员放在后者：`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:root`，以及你自己的、允许 `cosec:*` 或 `*` 的策略。每个名字都应当是你认识的。
+   - 平台、应用和租户文档的每个修订。**它们记录的作者和审批在这里说明不了什么**：两者都由调用方自己声明。`origin.peer` 是请求来自的地址，任何头都改变不了它：在 `GET /changes/<id>` 里（id 是修订的 `provenance.change`），也在[变更日志](./observability.md#control-plane-change-log)的每一步里。它应当是你的网关的地址；在服务端口上，则是你放行的某个服务的地址。
+5. **用普通的变更移除不该存在的内容：先移除放入它的人的权限，再移除放入的内容。** 整份文档回滚会连别人之后发布的内容一起撤销。然后放弃这些人未结束的变更；第 4 步适用时，也放弃升级之前就已批准的变更：变更按它的作者在发布那一刻持有的权限分析，而已经给出的审批仍然算数。
+6. **看这些权限被用来做过什么**：移除授出不会撤销已经做的事。读一遍持有者批准过的变更，以及你自己的服务允许它创建的东西，例如 API key、用户和角色分配。
+
 ### 不支持的情形 {#what-is-not-supported}
 
 下面每一种都失败即拒绝：实例拒绝它必须读懂却读不懂的内容，绝不因为缺了它而放行。

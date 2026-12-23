@@ -667,10 +667,15 @@ With one port, or `management.server.port` equal to the application's, every row
   too, so use a `tcpSocket` probe on the application port.
 - **A management port is not only the actuator.** On WebFlux, Spring Boot's management server also serves the
   application's own `RouterFunction`s, behind CoSec's pipeline (`STA-4`). That is Spring Boot's behaviour, not CoSec's to
-  change: an application that must not answer a route there checks the port itself. CoSec's own routes answer on the
+  change: an application that must not answer a route there checks the port itself, and never by
+  `ServerHttpRequest.localAddress`: forwarded headers rewrite it to what the caller sends (`X-Forwarded-Port` on Reactor
+  Netty, on Kubernetes without any setting; `Forwarded: by=` under Spring's `ForwardedHeaderTransformer`). Read the
+  server's own request, on Reactor Netty `HttpServerRequest.connectionHostAddress()`. CoSec's own routes answer on the
   application's port only (and the control API on its service port): on any other port of the host, the management port
   included, they are a `404` (`CTL-69`), since a host that believes the identity it is stated would otherwise serve the
-  control API to whoever can reach that port.
+  control API to whoever can reach that port. CoSec reads the port from the connection, so no header of the request
+  changes it. A `WebFilter` that wraps the request must extend `ServerHttpRequestDecorator` or use `request.mutate()`:
+  behind another request type CoSec cannot tell the port, answers its own routes with `404`, and logs one `WARN`.
 - **What is served on a management port outside CoSec is protected by the network**, as on a gateway: expose there only
   what you would expose to whoever can reach that port.
 

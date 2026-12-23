@@ -1,0 +1,19 @@
+# Rule: CTL-69
+# Mutant: on reactive Tomcat and Jetty the port is the one the request answers, which Spring's ForwardedHeaderTransformer rewrites from Forwarded: by=
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.realserver.ApplicationPortTest
+
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
+index 8a79b82..3056b33 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
+@@ -63,8 +63,8 @@ internal object ConnectionPort {
+         }
+         return when {
+             NETTY && NettyRequests.owns(native) -> portOf(NettyRequests.localAddress(native))
+-            SERVLET && ServletRequests.owns(native) -> ServletRequests.port(native)
+-            JETTY && JettyRequests.owns(native) -> portOf(JettyRequests.localAddress(native))
++            SERVLET && ServletRequests.owns(native) -> portOf(request.localAddress)
++            JETTY && JettyRequests.owns(native) -> portOf(request.localAddress)
+             else -> UNKNOWN
+         }
+     }

@@ -371,7 +371,8 @@ Nothing in CoSec authorizes the management port, and the actuator is not on the 
 port. The probes pass there because the host's gate is the forwarded identity's, which decides nothing for a request
 that carries none; an application whose WebFlux pipeline decides cannot be probed over HTTP on its management port. The management port is not only the actuator: Spring Boot's management server
 also serves an application's own functional routes there, which the image has none of; CoSec's own routes, the control API
-included, answer on the application port and the service port only. The service port is the application's own server on
+included, answer on the application port and the service port only. Which port a request arrived on is read from its
+connection, so no `X-Forwarded-Port` or `X-Forwarded-Host` moves it to another. The service port is the application's own server on
 another port, with its TLS, client authentication and bind address: if mutual TLS on the application port is what makes the
 statement true, it holds on 8082 too. Publish 8080 to the gateway and 8082 to the services you name, never 8081.
 

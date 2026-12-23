@@ -1,0 +1,17 @@
+# Rule: CTL-58
+# Mutant: the port a request arrived on is the one the request answers, which forwarded-header handling rewrites to what the caller states
+# Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.realserver.ForwardedPortTest
+
+diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
+index 8a79b82..b3f38c2 100644
+--- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
++++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/pipeline/ConnectionPort.kt
+@@ -62,7 +62,7 @@ internal object ConnectionPort {
+             return UNKNOWN
+         }
+         return when {
+-            NETTY && NettyRequests.owns(native) -> portOf(NettyRequests.localAddress(native))
++            NETTY && NettyRequests.owns(native) -> portOf(request.localAddress)
+             SERVLET && ServletRequests.owns(native) -> ServletRequests.port(native)
+             JETTY && JettyRequests.owns(native) -> portOf(JettyRequests.localAddress(native))
+             else -> UNKNOWN

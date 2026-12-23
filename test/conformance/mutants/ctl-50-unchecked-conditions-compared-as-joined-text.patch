@@ -1,0 +1,17 @@
+# Rule: CTL-50
+# Mutant: conditions the analysis does not check are compared by a text joined from their parts, so one literal that spells another condition passes for it
+# Tests: :control:test --tests me.ahoo.cosec.control.grant.SpelledConditionTest
+
+diff --git a/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt b/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
+index 6327567..f1d8693 100644
+--- a/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
++++ b/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
+@@ -53,7 +53,7 @@ internal class GrantEquality(private val checker: ConditionChecker) {
+         }
+         val x = check(a)
+         val y = check(b)
+-        return if (x == null && y == null) written(a) == written(b) else x == y
++        return if (x == null && y == null) written(a).toString() == written(b).toString() else x == y
+     }
+ 
+     internal companion object {

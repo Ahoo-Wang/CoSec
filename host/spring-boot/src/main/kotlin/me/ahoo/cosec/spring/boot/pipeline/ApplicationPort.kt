@@ -17,6 +17,7 @@ import org.springframework.boot.web.server.context.WebServerInitializedEvent
 import org.springframework.context.ApplicationListener
 import org.springframework.web.reactive.function.server.RequestPredicate
 import org.springframework.web.reactive.function.server.ServerRequest
+import org.springframework.web.server.ServerWebExchange
 
 /**
  * The port the application's own web server bound (`CTL-69`), which is what its routes are for: CoSec's own routes (the
@@ -41,16 +42,17 @@ internal class ApplicationPort : ApplicationListener<WebServerInitializedEvent> 
     }
 
     /**
-     * Whether a request that arrived on [port] reached the application's server. A request on no connection (a mock
-     * exchange has no local address) is the application's. Before the server has announced its port nothing is.
+     * Whether [exchange] reached the application's server: the port its connection arrived on, whatever port its own
+     * headers claim ([ConnectionPort]). A request on no connection (a mock exchange) is the application's. Before the
+     * server has announced its port nothing is.
      */
-    fun serves(port: Int?): Boolean = port == null || port == bound
+    fun serves(exchange: ServerWebExchange): Boolean = ConnectionPort.of(exchange).let { it == null || it == bound }
 
     /** A predicate of the routes that answer only on the application's port. */
-    fun predicate(): RequestPredicate =
-        RequestPredicate { request: ServerRequest -> serves(request.exchange().request.localAddress?.port) }
+    fun predicate(): RequestPredicate = RequestPredicate { request: ServerRequest -> serves(request.exchange()) }
 
     private companion object {
-        const val UNBOUND = -1
+        /** No port, and neither [ConnectionPort.NONE] nor [ConnectionPort.UNKNOWN]. */
+        const val UNBOUND = Int.MIN_VALUE
     }
 }

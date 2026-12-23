@@ -17,6 +17,7 @@ package me.ahoo.cosec.spring.boot.realserver
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
 import me.ahoo.cosec.spring.boot.pipeline.ApplicationPort
+import me.ahoo.cosec.spring.boot.pipeline.ConnectionPort
 import me.ahoo.cosec.spring.boot.pipeline.GATEWAY_GLOBAL_FILTER
 import me.ahoo.test.asserts.assert
 import org.junit.jupiter.api.Test
@@ -32,6 +33,7 @@ import org.springframework.core.io.DefaultResourceLoader
 import org.springframework.web.reactive.function.server.RouterFunction
 import org.springframework.web.reactive.function.server.RouterFunctions
 import org.springframework.web.reactive.function.server.ServerResponse
+import org.springframework.web.server.adapter.ForwardedHeaderTransformer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -39,10 +41,11 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /**
- * `CTL-69`: [ApplicationPort.serves] is true for a request with no local address, which only a mock exchange has. On
- * every reactive server CoSec supports (Reactor Netty, Tomcat and Jetty, the ones a WebFlux application runs on) a
- * request that arrived over a connection always carries the address it arrived on, and it is the port the server
- * announced when it bound. If a server stopped giving it, CoSec's own routes would answer on every port of the host, the
+ * `CTL-69`: [ApplicationPort.serves] is true for a request on no connection, which only a mock exchange is. On every
+ * reactive server CoSec supports (Reactor Netty, Tomcat and Jetty, the ones a WebFlux application runs on) a request that
+ * arrived over a connection has the port it arrived on ([ConnectionPort]), it is the port the server announced when it
+ * bound, and no forwarded header of the request changes it, with the web server's and Spring's handling of them on. If a server
+ * stopped giving it, or let a header rewrite it, CoSec's own routes would answer on every port of the host, the
  * management port included, and this test is where that shows.
  */
 class ApplicationPortTest {
@@ -58,12 +61,16 @@ class ApplicationPortTest {
         @Bean
         fun applicationPort(): ApplicationPort = ApplicationPort()
 
-        /** Answers what the request carries: its local port, and whether CoSec's own routes would answer it. */
+        /** Spring's own handling beside the server's: it rewrites the request's local address on every server. */
+        @Bean
+        fun forwardedHeaderTransformer(): ForwardedHeaderTransformer = ForwardedHeaderTransformer()
+
+        /** Answers the port the request's connection arrived on, and whether CoSec's own routes would answer it. */
         @Bean
         fun address(port: ApplicationPort): RouterFunction<ServerResponse> = RouterFunctions.route()
             .GET("/address") { request ->
-                val local = request.exchange().request.localAddress?.port
-                ServerResponse.ok().bodyValue("$local ${port.serves(local)}")
+                val exchange = request.exchange()
+                ServerResponse.ok().bodyValue("${ConnectionPort.of(exchange)} ${port.serves(exchange)}")
             }.build()
     }
 
@@ -84,6 +91,7 @@ class ApplicationPortTest {
                 // One address for the bind and the connection (see [LOOPBACK]).
                 "server.address=$LOOPBACK",
                 "server.port=0",
+                "server.request.header.forwarded.strategy=web-server",
                 "cosec.enabled=false",
                 "cocache.backend=memory",
                 "spring.main.banner-mode=off",
@@ -92,15 +100,17 @@ class ApplicationPortTest {
             .run()
         context.use {
             val bound = it.environment.getRequiredProperty("local.server.port").toInt()
-            val answer = CLIENT.send(
-                HttpRequest.newBuilder(URI.create("http://$LOOPBACK:$bound/address")).timeout(Duration.ofSeconds(10))
-                    .GET().build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-            answer.statusCode().assert().describedAs("${server.name}: ${answer.body()}").isEqualTo(200)
-            // `null` is what a request with no local address reads as: never on a real connection.
-            answer.body().assert().describedAs("${server.name}: the request's local port and whether it is served")
-                .isEqualTo("$bound true")
+            for (headers in FORWARDED) {
+                val request = HttpRequest.newBuilder(URI.create("http://$LOOPBACK:$bound/address"))
+                    .timeout(Duration.ofSeconds(10)).GET()
+                headers.forEach { (name, value) -> request.header(name, value) }
+                val answer = CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofString())
+                answer.statusCode().assert().describedAs("${server.name}, $headers: ${answer.body()}").isEqualTo(200)
+                // `null` is what a request on no connection reads as: never a real one.
+                answer.body().assert()
+                    .describedAs("${server.name}, $headers: the port the request arrived on and whether it is served")
+                    .isEqualTo("$bound true")
+            }
         }
     }
 
@@ -118,6 +128,15 @@ class ApplicationPortTest {
          * which the route here never answers.
          */
         const val LOOPBACK = "127.0.0.1"
+
+        /** What whoever connects may say about the port, beside saying nothing. */
+        val FORWARDED: List<Map<String, String>> = listOf(
+            emptyMap(),
+            mapOf("X-Forwarded-Port" to "1"),
+            mapOf("X-Forwarded-Host" to "app.example.com:1", "X-Forwarded-Proto" to "https"),
+            mapOf("Forwarded" to "for=203.0.113.9;host=\"app.example.com:1\";proto=https"),
+            mapOf("Forwarded" to "for=203.0.113.9;host=\"app.example.com:1\";by=\"203.0.113.10:1\""),
+        )
 
         /** What the test classpath carries for other tests, and this one does not want: only a server and a route. */
         val UNWANTED = listOf(

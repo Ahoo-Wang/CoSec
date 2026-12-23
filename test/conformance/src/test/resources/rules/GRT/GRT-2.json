@@ -8,7 +8,8 @@
   ],
   "guards": [
     "control:GrantAnalyzerTest",
-    "control:ControlAuthorizationTest#what the analysis cannot prove waits for another person's approval of its digest"
+    "control:ControlAuthorizationTest#what the analysis cannot prove waits for another person's approval of its digest",
+    "control:SpelledConditionEscalationTest#a tenant administrator cannot publish alone an ALLOW of everything by rewriting a condition"
   ],
   "pending": null
 }

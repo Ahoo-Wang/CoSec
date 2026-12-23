@@ -3,7 +3,7 @@
 # Tests: :control:test --tests me.ahoo.cosec.control.grant.GrantPolicyMembersTest
 
 diff --git a/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt b/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
-index e46dd7ac3..702433168 100644
+index 6327567..fc620fd 100644
 --- a/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
 +++ b/core/control/src/main/kotlin/me/ahoo/cosec/control/grant/GrantEquality.kt
 @@ -40,7 +40,7 @@ internal class GrantEquality(private val checker: ConditionChecker) {
@@ -14,4 +14,4 @@ index e46dd7ac3..702433168 100644
 +            a.onMissing == b.onMissing
  
      /**
-      * Conditions compare by their canonical rendering; one that does not check (an attribute outside the catalog)
+      * Conditions that check compare by their canonical form. One the analysis cannot check (a region time zone, an

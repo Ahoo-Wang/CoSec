@@ -10,6 +10,7 @@
     "control:ServiceTrustRootTest#a holder's roles-only change still publishes through the service port, by the role class - CTL-81",
     "control:ServiceTrustRootTest#a removal that grants nothing still publishes alone through the service port - CTL-81",
     "control:ServiceTrustRootTest#the profile is the request's, not the change's, one readied on the operators' port waits when published on the service port - CTL-81",
-    "control:ServiceTrustRootTest#a stated tenant principal publishes alone what its stated roles hold, through the service port - CTL-58, CTL-81"
+    "control:ServiceTrustRootTest#a stated tenant principal publishes alone what its stated roles hold, through the service port - CTL-58, CTL-81",
+    "spring-boot:ForwardedPortTest#no one is the trust root through the service port, whatever port the request claims - CTL-81"
   ]
 }

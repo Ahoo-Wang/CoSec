@@ -3,15 +3,15 @@
 # Tests: :spring-boot:test --tests me.ahoo.cosec.spring.boot.realserver.ManagementPortTest
 
 diff --git a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/CoSecControlRoutesAutoConfiguration.kt b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/CoSecControlRoutesAutoConfiguration.kt
-index f8aacd5e9..1ccea5f40 100644
+index 942bf53..9bf0c7e 100644
 --- a/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/CoSecControlRoutesAutoConfiguration.kt
 +++ b/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/control/CoSecControlRoutesAutoConfiguration.kt
-@@ -129,7 +129,7 @@ internal class CoSecControlRoutesAutoConfiguration {
+@@ -156,7 +156,7 @@ internal class CoSecControlRoutesAutoConfiguration {
              // there, before the control plane is asked.
              val served = applicationPort.predicate().or { request ->
-                 listener != null && request.exchange().request.localAddress?.port == listener.boundPort
+                 listener != null && ConnectionPort.of(request.exchange()) == listener.boundPort
 -            }
 +            }.or { true }
              return ReactiveRouterFunctions.route(ReactivePredicates.path("$base/**").and(served)) { request ->
-                 val onServicePort = listener != null && request.exchange().request.localAddress?.port == listener.boundPort
+                 val onServicePort = listener != null && ConnectionPort.of(request.exchange()) == listener.boundPort
                  val http = if (onServicePort) services!! else operators

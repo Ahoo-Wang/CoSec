@@ -368,7 +368,7 @@ Redis may evict CoSec's policy snapshot: maxmemory-policy is {<node>=<policy>}, 
 以上说的是管道做判定的宿主（`enforce` 且 `caller: credential`，即默认）。闸门是转发身份的 WebFlux 宿主（`gateway` 模式，或 `caller: forwarded-identity`，如控制面镜像）对不带 `CoSec-Identity` 的请求什么也不判定：它的探针按 Spring 自己的方式回答，HTTP 探针在那里可用，管理端口上也一样（[应用上的 actuator](../integration/web.md#actuator-on-an-application)）。
 
 - **通过 HTTP 的就绪探针：** 用一条语句允许任何人对两个探针路径发 `GET`（[策略](../integration/web.md#actuator-on-an-application)）。第一次发布之前它仍回答 `503`，这正是“未就绪”该有的回答。Spring Boot 4 在任何平台上都提供探针（`management.endpoint.health.probes.enabled` 默认为 `true`）。
-- **管理端口不只是 actuator。** 在 WebFlux 上，Spring Boot 的管理服务器也提供应用自己的函数式路由，在 CoSec 之后；CoSec 的控制 API 和登录路由在应用端口上应答（控制 API 还有它的服务端口），在管理端口上是 `404`（`CTL-69`）。只在探针或抓取所用端口上回答 `404` 的控制调用，是调错了端口。
+- **管理端口不只是 actuator。** 在 WebFlux 上，Spring Boot 的管理服务器也提供应用自己的函数式路由，在 CoSec 之后；CoSec 的控制 API 和登录路由在应用端口上应答（控制 API 还有它的服务端口），在管理端口上是 `404`（`CTL-69`）。只在探针或抓取所用端口上回答 `404` 的控制调用，是调错了端口。这些路由在应用端口上答 `404`，并伴有一条说某个 `WebFilter` 替换了请求的 `WARN`，原因在那个过滤器：它必须继承 `ServerHttpRequestDecorator` 或使用 `request.mutate()`。
 - **存活与启动探针：** WebMvc 上把探针指向 `management.server.port`，它不经 CoSec。WebFlux 的管理端口同样经 CoSec：在应用端口上用 `tcpSocket` 探针。永远不要对应用的应用端口使用 HTTP 存活探针。
 
 ## 条件无法编译 {#a-condition-does-not-compile}

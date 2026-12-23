@@ -16,6 +16,7 @@
 package me.ahoo.cosec.spring.boot.control
 
 import me.ahoo.cosec.annotations.InternalCoSecApi
+import me.ahoo.cosec.spring.boot.pipeline.ConnectionPort
 import org.springframework.core.Ordered
 import org.springframework.http.HttpStatus
 import org.springframework.web.reactive.function.server.HandlerStrategies
@@ -47,8 +48,8 @@ internal class ServicePortRoutes(
     }
 
     override fun filter(exchange: ServerWebExchange, chain: WebFilterChain): Mono<Void> {
-        val local = exchange.request.localAddress?.port
-        if (local == null || local != servicePort()) {
+        val port = ConnectionPort.of(exchange)
+        if (port != servicePort() && port != ConnectionPort.UNKNOWN) {
             return chain.filter(exchange)
         }
         val request = ServerRequest.create(exchange, strategies.messageReaders())

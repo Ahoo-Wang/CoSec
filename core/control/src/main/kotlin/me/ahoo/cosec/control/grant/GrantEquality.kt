@@ -43,8 +43,9 @@ internal class GrantEquality(private val checker: ConditionChecker) {
             a.onMissing == b.onMissing && sameCondition(a.condition, b.condition)
 
     /**
-     * Conditions compare by their canonical rendering; one that does not check (an attribute outside the catalog)
-     * only by how it is written.
+     * Conditions that check compare by their canonical form. One the analysis cannot check (a region time zone, an
+     * attribute outside its catalog, a size over its limits) compares only by how it is written, part by part
+     * ([written]), and is never the same as one that checks: what is taken as unchanged here is granted with no verdict.
      */
     fun sameCondition(a: Condition?, b: Condition?): Boolean {
         if (a == null || b == null) {
@@ -52,7 +53,7 @@ internal class GrantEquality(private val checker: ConditionChecker) {
         }
         val x = check(a)
         val y = check(b)
-        return if (x != null && y != null) x == y else written(a) == written(b)
+        return if (x == null && y == null) written(a) == written(b) else x == y
     }
 
     internal companion object {
@@ -60,24 +61,28 @@ internal class GrantEquality(private val checker: ConditionChecker) {
             a.id == b.id && a.subject == b.subject && a.policy == b.policy && a.scope.app == b.scope.app &&
                 a.scope.space == b.scope.space && a.expiresAt == b.expiresAt && a.breakGlass == b.breakGlass
 
-        /** A rendering of [condition] as written: equal renderings are the same condition. */
-        private fun written(condition: Condition): String = when (condition) {
-            is Condition.And -> condition.conditions.joinToString(",", "and(", ")", transform = ::written)
-            is Condition.Or -> condition.conditions.joinToString(",", "or(", ")", transform = ::written)
-            is Condition.Not -> "not(${written(condition.condition)})"
-            is Condition.Eq -> "eq(${condition.attribute},${operand(condition.value)},${condition.ignoreCase})"
-            is Condition.In -> "in(${condition.attribute},${condition.values.map(::operand)})"
-            is Condition.Contains -> "contains(${operand(condition.value)},${condition.attribute})"
-            is Condition.Prefix -> "prefix(${condition.attribute},${operand(condition.value)},${condition.ignoreCase})"
-            is Condition.Cidr -> "cidr(${condition.attribute},${condition.blocks.map(::operand)})"
-            is Condition.Exists -> "exists(${condition.attribute})"
-            is Condition.Time -> with(condition) { "time($notBefore,$notAfter,$zone,$daysOfWeek,$from,$to)" }
+        /**
+         * [condition] as written, as nested lists that are equal only when the conditions are: each node is its operator
+         * and its parts, never a text joined from them. A document's author chooses the literals and most attribute
+         * names, so any joined text can be spelled by a single literal of another condition (`CTL-50`).
+         */
+        private fun written(condition: Condition): List<Any?> = when (condition) {
+            is Condition.And -> listOf("and", condition.conditions.map(::written))
+            is Condition.Or -> listOf("or", condition.conditions.map(::written))
+            is Condition.Not -> listOf("not", written(condition.condition))
+            is Condition.Eq -> listOf("eq", condition.attribute, operand(condition.value), condition.ignoreCase)
+            is Condition.In -> listOf("in", condition.attribute, condition.values.map(::operand))
+            is Condition.Contains -> listOf("contains", operand(condition.value), condition.attribute)
+            is Condition.Prefix -> listOf("prefix", condition.attribute, operand(condition.value), condition.ignoreCase)
+            is Condition.Cidr -> listOf("cidr", condition.attribute, condition.blocks.map(::operand))
+            is Condition.Exists -> listOf("exists", condition.attribute)
+            is Condition.Time -> with(condition) { listOf("time", notBefore, notAfter, zone, daysOfWeek, from, to) }
         }
 
-        private fun operand(operand: Operand): String = when (operand) {
-            is Operand.Attr -> "attr(${operand.path})"
-            is Literal.Str -> "str(${operand.value})"
-            is Literal.Bool -> "bool(${operand.value})"
+        private fun operand(operand: Operand): List<Any> = when (operand) {
+            is Operand.Attr -> listOf("attr", operand.path)
+            is Literal.Str -> listOf("str", operand.value)
+            is Literal.Bool -> listOf("bool", operand.value)
         }
     }
 }
