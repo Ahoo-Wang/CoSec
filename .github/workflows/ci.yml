@@ -68,6 +68,9 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Dependabot and fork PRs do not receive repository Actions secrets; expose only a presence flag, never the token.
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     strategy:
       # One group failing must not hide the others.
       fail-fast: false
@@ -120,7 +123,7 @@ jobs:
           echo "files=$(IFS=,; echo "${reports[*]}")" >> "$GITHUB_OUTPUT"
 
       - name: Upload coverage to Codecov
-        if: matrix.coverage != ''
+        if: matrix.coverage != '' && env.HAS_CODECOV_TOKEN == 'true'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -390,6 +393,8 @@ jobs:
     needs: typescript
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -403,6 +408,7 @@ jobs:
           path: coverage-artifact
 
       - name: Upload coverage to Codecov
+        if: env.HAS_CODECOV_TOKEN == 'true'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -423,6 +429,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -430,6 +438,7 @@ jobs:
           persist-credentials: false
 
       - name: Send the notifications
+        if: env.HAS_CODECOV_TOKEN == 'true'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
