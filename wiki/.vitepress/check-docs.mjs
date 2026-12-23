@@ -13,7 +13,7 @@
 //   `<!-- sample: wiki/examples/<dir>/documents/<file>.json -->` on the line before its fence, and must equal that file
 //   (the example is compiled and run by DocumentationExamplesTest, so the copy cannot drift from what CoSec accepts).
 // - the frontmatter of every skill is YAML, names its directory, and has a description the agent tools take whole.
-// AGENTS.md is skipped.
+// AGENTS.md and CLAUDE.md are skipped.
 // Usage: node .vitepress/check-docs.mjs   (from the wiki directory or via its path)
 import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import { join, dirname, normalize, relative } from 'path'
@@ -26,7 +26,7 @@ function walk(dir) {
     const full = join(dir, entry)
     if (entry === 'node_modules' || entry.startsWith('.')) return []
     if (statSync(full).isDirectory()) return walk(full)
-    return entry.endsWith('.md') && entry !== 'AGENTS.md' ? [full] : []
+    return entry.endsWith('.md') && !['AGENTS.md', 'CLAUDE.md'].includes(entry) ? [full] : []
   })
 }
 

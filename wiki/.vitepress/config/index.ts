@@ -23,8 +23,8 @@ export default defineConfig({
   description: en.description,
   // Fail the build on broken internal links.
   ignoreDeadLinks: false,
-  // AGENTS.md is for contributors, not a page of the site.
-  srcExclude: ['AGENTS.md'],
+  // AGENTS.md, and CLAUDE.md which imports it, are for contributors, not pages of the site.
+  srcExclude: ['AGENTS.md', 'CLAUDE.md'],
   sitemap: {
     hostname: 'https://cosec.ahoo.me',
   },
