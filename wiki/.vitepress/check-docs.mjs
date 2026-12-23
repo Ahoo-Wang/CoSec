@@ -1,5 +1,6 @@
 // Checks what the VitePress build does not:
 // - every internal link's #anchor exists on the target page;
+// - every relative link of a skill's files (SKILL.md links what is under references/) names a file;
 // - every English page has a Chinese twin under zh/ with the same set of heading anchors
 //   (Chinese headings declare explicit `{#english-slug}` anchors);
 // - the en and zh sidebars in config/{en,zh}.ts list the same pages in the same order, every link
@@ -11,6 +12,7 @@
 // - a JSON block that README*.md or a skill copies from an example carries the marker
 //   `<!-- sample: wiki/examples/<dir>/documents/<file>.json -->` on the line before its fence, and must equal that file
 //   (the example is compiled and run by DocumentationExamplesTest, so the copy cannot drift from what CoSec accepts).
+// - the frontmatter of every skill is YAML, names its directory, and has a description the agent tools take whole.
 // AGENTS.md is skipped.
 // Usage: node .vitepress/check-docs.mjs   (from the wiki directory or via its path)
 import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
@@ -100,14 +102,11 @@ for (const page of pages) {
 
 // What the repository says outside the wiki about the wiki: llms.txt (served by the build), the skills, the READMEs.
 const repoRoot = join(wikiDir, '..')
+const skillFiles = walk(join(repoRoot, 'skills'))
 const outside = [
   join(repoRoot, 'llms.txt'),
   ...readdirSync(repoRoot).filter((f) => /^README.*\.md$/.test(f)).map((f) => join(repoRoot, f)),
-  ...(existsSync(join(repoRoot, 'skills'))
-    ? readdirSync(join(repoRoot, 'skills'))
-        .map((d) => join(repoRoot, 'skills', d, 'SKILL.md'))
-        .filter((f) => existsSync(f))
-    : []),
+  ...skillFiles,
 ]
 for (const file of outside) {
   const relative_ = relative(repoRoot, file)
@@ -133,6 +132,39 @@ for (const file of [...pages, ...outside]) {
       problems.push(`${relative(repoRoot, file)}: link ${m[0]} names no file of schema/ (the site serves schema/<line>/<file>)`)
     }
   }
+}
+for (const file of skillFiles) {
+  for (const [, link] of stripCode(readFileSync(file, 'utf-8')).matchAll(/\]\((?!https?:|mailto:|#)([^)#\s]+)/g)) {
+    checked++
+    if (!existsSync(join(dirname(file), link))) problems.push(`${relative(repoRoot, file)}: broken link ${link}`)
+  }
+}
+// An agent tool finds a skill by its frontmatter; one that cannot read it as YAML may load the skill without its name and
+// description. No YAML parser is at hand here, so each line has a form that is YAML beyond doubt: `key: value` with a
+// JSON string, or with a value that holds nothing YAML reads as its own (an indicator first, `: `, ` #`).
+function frontmatterValue(text) {
+  if (!text.startsWith('"')) return /^[-?:,[\]{}#&*!|>'%@`]|:(\s|$)|\s#/.test(text) ? undefined : text
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+for (const name of readdirSync(join(repoRoot, 'skills'))) {
+  const file = join(repoRoot, 'skills', name, 'SKILL.md')
+  if (!existsSync(file)) continue
+  checked++
+  const where = relative(repoRoot, file)
+  const lines = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, 'utf-8'))?.[1].split('\n') ?? []
+  const fields = {}
+  for (const line of lines) {
+    const [, key, text] = /^([a-z][a-z-]*): +(\S.*?)\s*$/.exec(line) ?? []
+    fields[key] = key && frontmatterValue(text)
+    if (fields[key] === undefined) problems.push(`${where}: "${line.slice(0, 40)}" in the frontmatter may not be YAML; write key: "value" on one line`)
+  }
+  if (fields.name !== name) problems.push(`${where}: the frontmatter does not say name: ${name}`)
+  if (!('description' in fields)) problems.push(`${where}: the frontmatter has no description`)
+  else if (fields.description?.length > 1024) problems.push(`${where}: the description is over 1,024 characters`)
 }
 const samplePattern = /<!--\s*sample:\s*(\S+)\s*-->\s*\n```json\n([\s\S]*?)\n```/g
 for (const file of outside) {
