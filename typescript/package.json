@@ -3,7 +3,7 @@
   "private": true,
   "description": "pnpm workspace root for CoSec's TypeScript packages (the client and its React hooks)",
   "type": "module",
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=22.24.0"
   },
