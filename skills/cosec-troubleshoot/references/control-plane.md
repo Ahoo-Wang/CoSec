@@ -36,8 +36,8 @@ first one with `cosec-migrate publish`. A 401, 403, 404, 500 or 503 carries no `
 host's log, `Control API <method> <path> by <tenant>/<principal> is <status> (request <requestId>): <reason>` at
 `INFO` from `me.ahoo.cosec.control.api`, matching the problem's `requestId`.
 
-- Control-plane `503` logged `... does not read: ...` naming an id with `/`: a record an 8.0 preview stored under
-  such an id fails whole (SCP-10); remove that id's Redis keys as `upgrading.md` (from 8.0.0-alpha.4) lists them.
+- Control-plane `503` logged `... does not read: ...` naming an id with `/`: a stored record under an invalid id
+  fails whole (`SCP-10`); remove that invalid id's Redis keys (`<prefix>:snapshot:*` and `<prefix>:control:*`) after verifying no valid document uses it.
 
 An `:apply` with `REPLACE` answers 409 `REPLACE removes what the file leaves out, and the file was read at revision <m>`
 when the file's header `revision` is not the head's: re-read the head, merge, set `revision` to the head's. An `:apply`

@@ -140,7 +140,7 @@ key 按 Spring binder 规则归一化：`revalidate-interval`、`revalidateInter
 | 配置项 | 类型 | 默认值 | 作用 |
 |---|---|---|---|
 | `cosec.authorization.scope.app-id` | string | 无 | 本宿主服务的应用 id。声明其他应用或未声明应用的凭证被拒（`403` `scope-rejected`）。未设置时沿用凭证的应用（[应用](../integration/authentication.md#apps)）。网关上路由元数据 `cosec-app-id` 优先（[网关](../integration/web.md#gateway)）。 |
-| `cosec.authorization.remote-ip.max-trusted-index` | int | `1` | 解析客户端 IP 时信任的 `X-Forwarded-For` 代理跳数（`0` 忽略该头；`N` 取第 N 近代理追加的值）。在 `framework` 转发头策略下、在 `native` 策略下于 Tomcat 显式设置或于 Netty/Jetty 设为 `0`，或运行在未知/外部容器时均启动失败（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。 |
+| `cosec.authorization.remote-ip.max-trusted-index` | int | `1` | 解析客户端 IP 时信任的 `X-Forwarded-For` 代理跳数（`0` 忽略该头；`N` 取第 N 近代理追加的值）。在 `framework` 转发头策略下、在 `web-server`（原 `native`）策略下于 Tomcat 显式设置或于 Netty/Jetty 设为 `0`，或运行在未知/外部容器时均启动失败（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。 |
 | `cosec.authorization.routes.location` | 逗号分隔的资源位置 | 未设置 | WebFlux/WebMvc 宿主启动加载的路由映射（日志打印服务名与路由条数）。位置缺失、解析失败或无路由时启动失败。未设置时全部在 `http` 命名空间授权；若存在 `classpath:cosec-routes.json` 则启动失败，直至显式指定或设为空字符串。空字符串表示明确不用路由映射。Spring Cloud Gateway 宿主忽略此项。 |
 | `cosec.authorization.membership.ttl` | duration | `1m` | 实例本地缓存 `MembershipLoader` 结果的存活期（不写入 Redis）。`CoCacheMembershipProvider.invalidate` 会立即在全集群失效，此项限定失效消息丢失时的最大延迟。配置 `cocache.caches.MembershipCache.*` 会导致启动失败（[成员关系](../integration/authentication.md#memberships)）。 |
 
@@ -155,7 +155,7 @@ key 按 Spring binder 规则归一化：`revalidate-interval`、`revalidateInter
 
 ## 网关身份 {#gateway-identity}
 
-`cosec.gateway.identity.*`，用于 Spring Cloud Gateway 宿主（`cosec-gateway`）。带主体的 Permit 会在指向注册服务（`lb://`）或带元数据 `cosec-identity: true` 的路由上写入 `CoSec-Identity`（格式见 [`schema/8.0/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.0/cosec-identity.schema.json)）；元数据为 `cosec-identity: false` 或未标记该元数据的其他 URI 路由不会收到（[转发身份](../integration/web.md#forwarding-the-identity)）。无论这些配置、模式或 `cosec.enabled` 如何，客户端发来的 `CoSec-Identity` 始终会被移除。
+`cosec.gateway.identity.*`，用于 Spring Cloud Gateway 宿主（`cosec-gateway`）。带主体的 Permit 会在指向注册服务（`lb://`）或带元数据 `cosec-identity: true` 的路由上写入 `CoSec-Identity`（格式见 [`schema/8.1/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.1/cosec-identity.schema.json)）；元数据为 `cosec-identity: false` 或未标记该元数据的其他 URI 路由不会收到（[转发身份](../integration/web.md#forwarding-the-identity)）。无论这些配置、模式或 `cosec.enabled` 如何，客户端发来的 `CoSec-Identity` 始终会被移除。
 
 | 配置项 | 类型 | 默认值 | 作用 |
 |---|---|---|---|

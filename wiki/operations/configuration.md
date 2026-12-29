@@ -188,7 +188,7 @@ startup ([Troubleshooting](./troubleshooting.md#startup-fails-on-a-removed-key-p
 | Property | Type | Default | Effect |
 |---|---|---|---|
 | `cosec.authorization.scope.app-id` | string | none | App served by this host. Credentials declaring another app or none are rejected (`403` `scope-rejected`). Unset uses the credential's app ([Apps](../integration/authentication.md#apps)). On gateways, route metadata `cosec-app-id` overrides this per route ([Gateway](../integration/web.md#gateway)). |
-| `cosec.authorization.remote-ip.max-trusted-index` | int | `1` | Number of trusted proxy hops in `X-Forwarded-For` (`0` ignores the header; `N` selects the entry appended by the N-th closest proxy). Fails startup under `framework` forward-headers strategy, under `native` when explicitly set on Tomcat or `0` on Netty/Jetty, or on unknown/external containers ([Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)). |
+| `cosec.authorization.remote-ip.max-trusted-index` | int | `1` | Number of trusted proxy hops in `X-Forwarded-For` (`0` ignores the header; `N` selects the entry appended by the N-th closest proxy). Fails startup under `framework` forward-headers strategy, under `web-server` (formerly `native`) when explicitly set on Tomcat or `0` on Netty/Jetty, or on unknown/external containers ([Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)). |
 | `cosec.authorization.routes.location` | comma-separated resource locations | unset | Route maps loaded by WebFlux/WebMvc hosts at startup (logged with service and route count). Missing location, unparseable file or empty map fails startup. Unset authorizes in `http` namespace, except if `classpath:cosec-routes.json` exists (fails startup until named or explicitly set empty). Empty intentionally disables route maps. Ignored on Spring Cloud Gateway hosts. |
 | `cosec.authorization.membership.ttl` | duration | `1m` | Local per-instance TTL for `MembershipLoader` answers (never stored in Redis). `CoCacheMembershipProvider.invalidate` drops entries cluster-wide immediately; this bounds staleness if an invalidation is lost. Setting `cocache.caches.MembershipCache.*` fails startup ([Memberships](../integration/authentication.md#memberships)). |
 
@@ -204,7 +204,7 @@ startup ([Troubleshooting](./troubleshooting.md#startup-fails-on-a-removed-key-p
 ## Gateway identity
 
 `cosec.gateway.identity.*`, on Spring Cloud Gateway hosts (`cosec-gateway`). On a Permit with a principal, sets
-`CoSec-Identity` (format: [`schema/8.0/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.0/cosec-identity.schema.json))
+`CoSec-Identity` (format: [`schema/8.1/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.1/cosec-identity.schema.json))
 on routes targeting a registered service (`lb://`) or carrying metadata `cosec-identity: true`; routes with
 `cosec-identity: false` or other URIs without that metadata receive none
 ([Forwarding the identity](../integration/web.md#forwarding-the-identity)). Client-supplied `CoSec-Identity` headers

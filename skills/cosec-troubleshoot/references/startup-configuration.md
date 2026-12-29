@@ -9,9 +9,9 @@
   No property turns the check off. On Kubernetes, keys such as `cosec.gateway.service.host` or
   `cosec.gateway.port` (`does not read 8 cosec.* properties`, a crash loop) are service links
   (`COSEC_GATEWAY_SERVICE_HOST`, `COSEC_GATEWAY_PORT_80_TCP_ADDR`, ... for a Service named `cosec` or `cosec-*` in the
-  namespace). 8.0.0-alpha.2 and later skip exactly those variables, only from the process environment; a mistyped
-  `COSEC_*` variable or the same key in `application.yaml` still fails. On alpha.1, or to keep them out of the pod, set
-  `enableServiceLinks: false` on the pod, as `k8s/` does.
+  namespace). CoSec skips exactly those variables, only from the process environment; a mistyped
+  `COSEC_*` variable or the same key in `application.yaml` still fails. To keep service-link variables out of the pod
+  altogether, set `enableServiceLinks: false` on the pod, as `k8s/` does.
 - **`CoSec cannot read <n> cosec.* switch(es); a value it cannot read would switch the feature off without a word:`**
   followed by `<key>=[<value>]: write true or false` (or `enforce or gateway`, `memory or redis`): a switch such as
   `cosec.enabled`, `cosec.jwt.enabled`, another `*.enabled`, `cosec.pipeline.mode` or `cosec.api-key.store` was written

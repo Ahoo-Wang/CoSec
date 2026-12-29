@@ -5,9 +5,9 @@
 - **A document or a route map does not compile on a reserved character** (`DOC-15`): `'<c>' is reserved for a future
   pattern syntax; write \<c> for the character`, at the position given. One of `[ ] ( ) | ! ^ $ \` is unescaped in a
   path, typed resource or action pattern; write it escaped (doubled backslash in JSON). Patterns that match no request
-  path (a `\`, `;`, control character, dot segment, a segment over 256 characters) are refused the same way. After an
-  upgrade from 8.0.0-beta.8 such a stored document is installed as failed (`503` for what reads it): before upgrading,
-  `cosec-migrate check-patterns --to-redis <uri>` names each such pattern and how to write it.
+  path (a `\`, `;`, control character, dot segment, a segment over 256 characters) are refused the same way. If a
+  stored document carries an unescaped reserved character it is installed as failed (`503` for what reads it): run
+  `cosec-migrate check-patterns --to-redis <uri>` to list every affected pattern and how to escape it.
 - **A document does not compile on a path pattern** (`DOC-4`): over 2,048 characters, a glob segment of more than 16
   parts (consecutive `*` count once), or more than 2,048 glob units in one document (each glob segment's parts and the
   characters of its text, twice after a leading `**`). The control plane answers a
@@ -16,9 +16,9 @@
   `set-cookie`, `x-api-key`, `cosec-identity`) does not compile:
   `` `<path>` is a credential header, which no attribute reference may read ``. A header name that is not an ASCII
   token (RFC 9110) does not compile either: `` `<path>` is not a header name ``.
-- **No error, but after the upgrade from 8.0.0-beta.8 a DENY stopped denying or an ALLOW started granting** (`DOC-15`):
-  a stored pattern holds a backslash, which beta.8 read as a character and this version reads as an escape (`doc/a\(b`
-  denied `a\(b`, now denies `a(b`). `check-patterns` names it and the form that keeps its meaning; publish that.
+- **No error, but a pattern with a backslash changed meaning after an upgrade** (`DOC-15`):
+  backslashes in patterns are escape characters (`doc/a\(b` matches `a(b`, not literal `a\(b`). `cosec-migrate check-patterns`
+  names each affected pattern and the escaped form that keeps its literal meaning; publish that.
 
 ## Change not visible / snapshot lag
 

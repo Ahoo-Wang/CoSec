@@ -59,8 +59,8 @@
 | **`8.0.0`** | 2026-11-26 | **正式版**：rc.2 换了版本号；预览版升级页只留占位页（原文在 `v8.0.0-rc.2` 标签下）；兼容承诺自此生效；7.x 维护到 2027-05-26 |
 | `8.0.1` | 2026-12-08 | 加固 `ShadowCodec`、身份不变量、`PlatformCompiler`、Redis 限流器、WebFlux/Servlet 生命周期、OAuth state 绑定与 TypeScript 客户端，升级 CoCache 8.2.1 |
 | **`8.1.0`** | 2026-12-21 | 冻结 `cosec-gateway` 边缘契约，为 `cosec-gateway-server` 镜像新增 `/opt/cosec-gateway-server/plugins` 外部插件目录，新增 `ServerWebExchanges.securityContextOrNull(Map<String, *>)` |
-| `8.1.1` | 2026-12-22 | 文档与 skills 修正（吊销存储不可读时的说明与 skill 元数据规范化） |
-| **`8.1.2`** | 2026-12-23 | 文档、skills、TypeScript 跨标签测试与一致性维护更新 |
+| `8.1.1` | 2026-12-22 | 修复两项控制面安全绕过（租户文档授出分析条件等价性检查、转发头下连接端口校验），并同步修正文档与 skills |
+| **`8.1.2`** | 2026-12-23 | 修复五项运行时与网关安全问题（路径参数编码分隔符、网关自有头其他拼写、转发/回退路由身份隔离、`ReadBody` 凭证恢复、`LocalResponseCache` 跨调用方隔离），并含文档、skills 与维护更新 |
 
 维护版本：`7.0.1`、`6.1.2`（2026-10-26，[GHSA-2293-jx8h-56m8](https://github.com/Ahoo-Wang/CoSec/security/advisories/GHSA-2293-jx8h-56m8)）；`7.0.2`（2026-10-26，策略解码器拒绝格式错误的策略）。
 

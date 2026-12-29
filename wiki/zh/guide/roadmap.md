@@ -29,7 +29,8 @@ description: "CoSec 8.x 的核心变化、8.x 当前进展，以及 7.x 用户�
 - [`8.0.0`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.0.0)（2026-11-26）交付了上述目标架构，并确定了公共 API 边界（[稳定性等级](../architecture/extending.md#stability-levels)）。
 - [`8.0.1`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.0.1) 加固了运行时、控制面、存储、适配器及 TypeScript 客户端的边界场景。
 - [`8.1.0`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.0) 冻结了 `cosec-gateway` 边缘契约，为网关镜像新增了外部插件目录（`/opt/cosec-gateway-server/plugins`），并新增 `ServerWebExchanges.securityContextOrNull(Map<String, *>)` 以从 `RequestData.attributes` 读取已校验的 `SecurityContext`。
-- [`8.1.1`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.1) 与 [`8.1.2`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.2) 发布了文档、skill 与维护更新。
+- [`8.1.1`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.1) 修复了两项控制面安全绕过（租户文档授出分析的条件等价性检查，以及启用转发头时的连接端口校验，见[从 8.0.0、8.0.1 或 8.1.0 升级之后](../operations/upgrading.md#after-an-upgrade-from-8-1-0)），并同步修正了文档与 skill。
+- [`8.1.2`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.2) 修复了五项运行时与网关安全问题（路径参数中的编码分隔符、网关自有请求头的其他拼写、转发/回退路由的身份隔离、`ReadBody` 恢复已被剥离凭证以及 `LocalResponseCache` 跨调用方响应隔离，见[升级到 8.1.2](../operations/upgrading.md#an-upgrade-to-8-1-2)），并包含维护更新。
 
 每次构建都会与上一个发布版（`cosec-previous`）在同一个 Redis 与同一网络下进行跨版本测试。后续 8.x 计划——外部 IdP/JWKS 支持、全局快照版本号以及实验性 API 转正——跟踪在 [`docs/roadmap.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/docs/roadmap.md) 中。
 

@@ -215,7 +215,7 @@ break-glass 用于紧急场景，在有限时间内为指定主体授予一条�
 
 **路由映射决定适用哪些语句。** 每个请求只有一个动作：命中路由映射时为类型化资源上的 `service:verb`，否则为 `http:path:<path>` 上的 `http:<METHOD>`。`http:` 语句与限流规则不会匹配已映射请求，`service:verb` 规则也不会匹配未映射请求。新增路由会将该路径移出 `http` 命名空间；无论是否映射都必须生效的路径限制，需要同时针对 `http:` 与业务动作各写一条（[按业务动作授权](../scenarios/route-maps.md)）。
 
-**客户端 IP。** CoSec 只从单一可信来源读取一次客户端地址。未启用转发头策略时，`max-trusted-index`（默认 `1`）从 `X-Forwarded-For` 右侧数起指定可信代理跳数；直连客户端的宿主应设为 `0` 以防伪造。在 `native` 模式下（Spring Boot 在云平台上会自动开启），Tomcat 由 `RemoteIpValve` 解析地址，而 Reactor Netty 与 Jetty 仍按 `X-Forwarded-For` 解析。在 `framework` 模式下启动失败，因为 Spring 过滤器会采信客户端写入的条目（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
+**客户端 IP。** CoSec 只从单一可信来源读取一次客户端地址。未启用转发头策略时，`max-trusted-index`（默认 `1`）从 `X-Forwarded-For` 右侧数起指定可信代理跳数；直连客户端的宿主应设为 `0` 以防伪造。在 `web-server`（原 `native`）模式下（Spring Boot 在云平台上会自动开启），Tomcat 由 `RemoteIpValve` 解析地址，而 Reactor Netty 与 Jetty 仍按 `X-Forwarded-For` 解析。在 `framework` 模式下启动失败，因为 Spring 过滤器会采信客户端写入的条目（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
 
 **请求头属于客户端输入。** `http.header.<name>`、`http.origin` 与 `http.referer` 均由客户端控制：不要仅凭请求头放行，也不要把请求头 DENY 当作不可绕过的防护。若参与决策的文档读取了某个请求头，而该请求头在请求中出现多个不同值，Pipeline 会在求值前直接返回 `400`（无论语句效果如何），避免泄露 DENY 或被检查的头名（[请求头](../policies/language.md#headers)）。请求属性（`request.attributes.*`）由宿主设置。
 
@@ -302,7 +302,7 @@ CoSec 仅控制请求能否到达处理器，它不会：
 - **吊销：** 生产环境切勿保留 `RevocationReader.NONE`；校验其他服务令牌的资源服务器须使用签发方的 `cosec.key-prefix` 读取其 Redis（[资源服务器](../scenarios/resource-server.md)）。显式决策 `cosec.authentication.revocation.fail-closed`（`false` 将故障暴露窗口限于访问令牌有效期；`true` 在 Redis 故障期间返回 `503`，[已写明的例外](#the-two-documented-exceptions)）。
 - **Redis 安全与持久性：** 启用 TLS 连接（`rediss://` / `spring.data.redis.ssl.enabled`），配置 `maxmemory-policy noeviction` 并从主节点读取，开启持久化、故障转移副本与演练过的备份；为控制面和数据面分配独立的 Redis ACL 用户，使数据面对文档与候选仅具只读权限（数据面凭证仍需写入影子报告与状态、吊销和刷新令牌族，并发布触发重载但不改变决策的失效消息；[存储](../operations/storage.md#who-may-write-which-keys)）。
 - **快照时效：** 为不得按过期快照决策的租户配置 `cosec.authorization.snapshot.fail-closed.tenants` 与 `fail-closed.max-lag`（默认 30 分钟，[存储](../operations/storage.md#how-instances-read-documents)）。
-- **应用与 IP 信任边界：** 在单应用服务设置 `cosec.authorization.scope.app-id`，在多应用网关路由设置 `cosec-app-id`，并按代理链配置 `cosec.authorization.remote-ip.max-trusted-index`（直连设为 `0`，或在 `native` 模式下由服务器配置代理链；[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
+- **应用与 IP 信任边界：** 在单应用服务设置 `cosec.authorization.scope.app-id`，在多应用网关路由设置 `cosec-app-id`，并按代理链配置 `cosec.authorization.remote-ip.max-trusted-index`（直连设为 `0`，或在 `web-server`（原 `native`）模式下由服务器配置代理链；[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
 - **网关隔离：** 仅在指向自有服务的非 `lb://` 路由上设置 `cosec-identity: true`，将网关 actuator 移至管理端口，并通过 `NetworkPolicy`、私有网络或 mTLS 隔离 gateway 模式服务（[选择部署方式](../operations/topologies.md#a-gateway-with-services-behind-it)）。
 - **策略与限流：** 必须始终生效的 DENY 写在无条件策略中，切勿依据客户端请求头放行，路径级平台 DENY 与限流同时覆盖 `http:` 和映射动作（[信任边界](#trust-boundaries)），关键防滥用限流设置 `"strictFailure": true`，并按租户限流控制 API（[限流](../policies/rate-limiting.md#the-control-api)）。
 - **break-glass 与演示清理：** 在需要使用 break-glass 之前注册 `REQUIRED` `DecisionListener`，并移除快速开始的演示产物（`/token` 端点、对应 `public` 语句以及 `platformToken`；[上线前](./quick-start.md#before-you-deploy)）。

@@ -52,8 +52,14 @@ The 8.x line is released on `main`, currently at
   external plugin jar loading (`/opt/cosec-gateway-server/plugins`) to the gateway image, and added
   `ServerWebExchanges.securityContextOrNull(Map<String, *>)` for reading a verified `SecurityContext` from
   `RequestData.attributes`.
-- [`8.1.1`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.1) and
-  [`8.1.2`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.2) shipped documentation, skill and maintenance updates.
+- [`8.1.1`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.1) fixed two control-plane security bypasses —
+  tenant-document grant-analysis condition equality and connection-port enforcement under forwarded headers
+  ([After an upgrade from 8.0.0, 8.0.1 or 8.1.0](../operations/upgrading.md#after-an-upgrade-from-8-1-0)) — along with
+  skill and documentation fixes.
+- [`8.1.2`](https://github.com/Ahoo-Wang/CoSec/releases/tag/v8.1.2) fixed five runtime and gateway security issues —
+  encoded separators in path parameters, alternate spellings of gateway-owned headers, forwarded/fallback route
+  identity isolation, `ReadBody` stripped-credential restoration, and `LocalResponseCache` caller isolation
+  ([An upgrade to 8.1.2](../operations/upgrading.md#an-upgrade-to-8-1-2)) — along with maintenance updates.
 
 Each build is tested against the previous release (`cosec-previous`) sharing one Redis and one network. Upcoming 8.x
 work — external IdP/JWKS support, store-wide snapshot versioning and promoting experimental APIs — is tracked in

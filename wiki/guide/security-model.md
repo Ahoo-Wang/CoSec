@@ -319,7 +319,7 @@ mapping ([Authorizing business actions](../scenarios/route-maps.md)).
 
 **Client IP.** CoSec reads the client address once from one trusted source. Without a forward-headers strategy,
 `max-trusted-index` (default `1`) counts trusted proxies from the right of `X-Forwarded-For`; set it to `0` on directly
-exposed hosts so clients cannot spoof it. Under `native` (auto-enabled by Spring Boot on detected cloud platforms),
+exposed hosts so clients cannot spoof it. Under `web-server` (formerly `native`, auto-enabled by Spring Boot on detected cloud platforms),
 Tomcat's `RemoteIpValve` resolves the address while Reactor Netty and Jetty still read `X-Forwarded-For`. Under
 `framework`, startup fails because Spring's filter trusts the client's entry
 ([Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)).
@@ -455,7 +455,7 @@ Before production:
   ([Storage](../operations/storage.md#how-instances-read-documents)).
 - **App & IP trust boundaries:** set `cosec.authorization.scope.app-id` on single-app services, `cosec-app-id` on
   multi-app gateway routes, and `cosec.authorization.remote-ip.max-trusted-index` to your proxy chain (`0` when exposed
-  directly, or configure the server under `native`; [Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)).
+  directly, or configure the server under `web-server` (formerly `native`); [Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)).
 - **Gateway isolation:** mark `cosec-identity: true` only on non-`lb://` routes to your own services, move gateway
   actuator endpoints to a management port, and isolate gateway-mode services with `NetworkPolicy`, private networking
   or mTLS ([Choosing a deployment](../operations/topologies.md#a-gateway-with-services-behind-it)).

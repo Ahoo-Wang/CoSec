@@ -24,8 +24,8 @@ it reads an `ext.*` attribute whose provider runs on the control host but not on
 declared types must match on every instance and the control host; the change is never published while blocked.
 
 `propagation` answering `unknown` above 0 means some live instances have no resident record anyone can read
-(`CTL-75`), so "no instance is behind" cannot be said yet: instances still on 8.0.0-beta.5 (expected mid-upgrade, no
-log line), an instance whose resident write keeps failing (`Writing the resident documents failed` at `WARN` on it,
+(`CTL-75`), so "no instance is behind" cannot be said yet: an older instance that does not write resident records,
+an instance whose resident write keeps failing (`Writing the resident documents failed` at `WARN` on it,
 usually a Redis user without the `shadow:resident` keys), or a record that does not decode (`The resident documents of
 instance [<instance>] do not read` at `WARN` on the control host: a newer version, or a corrupt value).
 
