@@ -28,7 +28,7 @@ decide(principal, scope, action, resource, environment) -> decision
 - **访问规则即数据。** 策略以及应用策略的绑定都是 JSON 文档：一个平台文档、每个应用一个文档、每个租户一个文档。修改谁能做什么只是一次数据变更，无需重新部署。
 - **控制面。** 变更先被提出、检查、编译，在影子窗口中用真实流量试验，授予的权限超出作者独自可授予的范围时需要另一个人审批，然后以修订的形式发布，可以 diff 和回滚。
 - **租户、应用与空间。** 主体属于租户，角色在应用内按空间（团队、项目）生效，同一个用户可以在一个空间是管理员、在另一个空间只是只读成员。
-- **安全的默认行为。** 没有规则放行就不允许，拒绝永远胜过放行，读不到的数据导致拒绝，但有两个已写明的例外：吊销存储不可读时，除非 `cosec.authentication.revocation.fail-closed` 为 `true`，请求的令牌会被接受；快照滞后超过上限后，只有 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户返回 `503`（[安全模型](./security-model.md#the-two-documented-exceptions)）。
+- **安全的默认行为。** 没有规则放行就不允许，拒绝永远胜过放行，读不到的数据绝不放行，但有已写明的例外：吊销存储不可读时校验请求令牌（除非 `cosec.authentication.revocation.fail-closed` 为 `true`）、未设置 `strictFailure` 的限流规则，以及重载滞后期间继续按已安装文档决策（`cosec.authorization.snapshot.fail-closed.tenants` 中的租户在超过 `max-lag` 后返回 `503`）（[安全模型](./security-model.md#the-two-documented-exceptions)）。
 - **令牌。** JWT 的签发与校验、刷新、登出与吊销，以及面向机器客户端的 API key。
 - **运维。** 限流，用于审计、指标和追踪的决策事件，以及对任一请求为何得到某个决策的解释。
 
@@ -40,7 +40,7 @@ decide(principal, scope, action, resource, environment) -> decision
 - **它不过滤数据。** CoSec 决定请求能否到达处理器。处理器返回哪些行、哪些字段，仍由你的代码决定。策略可以把资源与主体绑定（把资源变量与 `subject.id` 比较），但除非有属性提供者替它获取，它无法查询某条数据库记录归谁所有。
 - **没有绑定应用的服务，应用不由 CoSec 来选。** 客户端从不指定应用。绑定了某个应用（`cosec.authorization.scope.app-id`）的服务只接受为该应用签发的凭证；没有绑定的服务按凭证声明的应用决策，所以为应用 A 签发的令牌在应用 B 的服务上仍按 A 决策，没有应用（`aud`）的令牌不读取任何应用文档。空间会被检查：只有主体在某个非默认空间中有角色时，请求才能声明该空间。见[信任边界](./security-model.md#trust-boundaries)。
 - **它没有管理界面。** 文档通过控制面的 HTTP API 或 `cosec-migrate` 发布。
-- **8.0 不支持 Spring AOT 和 GraalVM 原生镜像。** 受支持的是网关镜像的 JDK AOT 缓存（[AOT 缓存](../operations/deployment.md#aot-cache)）。
+- **8.x 不支持 Spring AOT 和 GraalVM 原生镜像。** 支持的是网关镜像与控制面镜像的 JDK AOT 缓存（[AOT 缓存](../operations/deployment.md#aot-cache)）。
 
 ## 什么时候用它 {#when-to-use-it}
 
@@ -53,7 +53,7 @@ decide(principal, scope, action, resource, environment) -> decision
 
 如果你的规则主要取决于返回的数据（请使用数据库的行级安全或领域代码中的规则），或你的服务不运行在 JVM 上，CoSec 就不太合适。
 
-8.0 的 API 是 Kotlin API。用 Java 编写的应用与其他应用一样配置 starter、编写文档，但 CoSec 的类型是为从 Kotlin 调用设计的（签名中的值类、挂起的 SPI），从 Java 调用它们不是 8.0 的目标。
+8.x 的 API 是 Kotlin API。Java 应用与其他应用一样配置 starter、编写文档，但 CoSec 的类型是为从 Kotlin 调用而设计的（签名中的值类、挂起的 SPI）；从 Java 直接调用它们不是 8.x 的目标。
 
 ## 它在应用中的位置 {#how-it-fits-into-your-application}
 
@@ -92,16 +92,16 @@ CoSec 以过滤器的形式运行在你的处理器之前：WebFlux 中是 `WebF
 
 “同时添加”一列是 starter 中该模块的自动配置除模块本身之外还需要的依赖。请像构建里的其他库一样给出它们的版本：CoSec 不管理它们（见[CoSec 对构建的要求](#what-cosec-needs-from-your-build)）。
 
-已开启的功能所需的模块会在启动时检查（STA-1）：以下情况应用无法启动，报错信息会给出要添加的制品——Spring MVC 宿主缺少 `cosec-webmvc`；WebFlux 宿主缺少 `cosec-webflux`；Spring Cloud Gateway 宿主缺少 `cosec-gateway`（即使 `cosec.enabled=false`）；`cosec.api-key.store=redis` 缺少 `cosec-cocache`；`cosec.audit.kafka.delivery=required` 缺少 `cosec-kafka`；社交登录既没有 `cosec-cocache` 也没有自己的 `SocialStateStore` Bean；`cosec.cosid.generator` 缺少 `cosec-cosid`（[故障排查](../operations/troubleshooting.md#startup-fails-on-a-missing-module)）。
+已开启的功能所需的模块会在启动时检查：缺少模块时应用会快速失败并指明所需制品——例如 Spring MVC 宿主缺少 `cosec-webmvc`、WebFlux 宿主缺少 `cosec-webflux`、Spring Cloud Gateway 宿主缺少 `cosec-gateway`（即使 `cosec.enabled=false`）、`cosec.api-key.store=redis` 缺少 `cosec-cocache`、`cosec.audit.kafka.delivery=required` 缺少 `cosec-kafka`、`cosec.metrics.enabled=true` 缺少 `cosec-micrometer`、`cosec.control.enabled=true` 缺少 `cosec-control` 或 `cosec-cocache`、`cosec.control.service-url` 缺少 `cosec-control-http`、社交登录既无 `cosec-cocache` 又无 `SocialStateStore` Bean，或 `cosec.cosid.generator` 缺少 `cosec-cosid`（[故障排查](../operations/troubleshooting.md#startup-fails-on-a-missing-module)）。
 
 starter 始终引入 `cosec-runtime`（协程请求 Pipeline、快照与令牌校验）、`cosec-document`（策略文档、路由映射及其格式）、`cosec-spi`（扩展点）、`cosec-engine` 和 `cosec-model`（纯函数决策引擎）、`cosec-api`（公共契约）、`cosec-annotations`（每个 `@OptIn(ExperimentalCoSecApi::class)` 导入的稳定性标记）、`cosec-login`（登录与签发令牌）以及 `cosec-jwt`（JWT 令牌）。`cosec-bom` 用于对齐应用可以依赖的 CoSec 模块的版本。
 
 `cosec-testkit` 是测试依赖：它用 JUnit 5 针对你自己的策略文档运行场景，方式与 CoSec 的一致性测试套件相同（[策略测试](../policies/testing.md)）。
 
-有两个制品不是应用的依赖：
+有三个模块是可运行的工具或服务端应用，而非应用的库依赖：
 
-- `cosec-migrate` 是命令行工具：把 7.x 的数据转换为 8.0 文档并发布，并为控制面绑定第一位平台管理员（`bootstrap`）。见[升级](../operations/upgrading.md)。
-- `cosec-gateway-server` 是由这些模块构建的、开箱即用的网关：直接部署它，不要依赖它（见[部署](../operations/deployment.md)）。
+- `cosec-migrate` 是命令行工具：将 7.x 数据转换为 8.x 文档、发布初始文档，并为控制面绑定第一位平台管理员（`bootstrap`）。见[升级](../operations/upgrading.md)。
+- `cosec-gateway-server` 与 `cosec-control-server` 是基于这些模块构建的开箱即用服务端镜像（网关与独立控制面宿主）：直接部署即可，不要将其作为依赖（见[部署](../operations/deployment.md)）。
 
 不使用 Spring Boot 时，用 `Pipeline.builder(authenticator, store)` 在你的文档存储之上构建一个 `Pipeline`，在你自己的传输层中调用它。构建器是 `@ExperimentalCoSecApi`：每加一个端口它就多一个方法，可能在次版本中改变。要用真实管道测试你的代码，请使用 `PipelineFixture`（`cosec-testkit`）。见[扩展 CoSec](../architecture/extending.md)和[测试策略](../policies/testing.md#testing-your-code-against-a-real-pipeline)。
 

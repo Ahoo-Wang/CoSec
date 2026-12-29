@@ -43,7 +43,7 @@ In a Kotlin project, apply `kotlin("plugin.spring")`, as Spring Initializr does:
 `cosec-spring-boot` is the auto-configuration; it wires every CoSec module it finds on the classpath, so add the
 modules you need next to it. Which module adds what, and what each needs with it, is listed in
 [Modules](./introduction.md#modules). The web adapter is not optional: a WebFlux application without `cosec-webflux`
-fails at startup with a message naming the artifact (STA-1).
+fails at startup with a message naming the artifact.
 
 `cosec-cocache` is not optional here either: with JWT on, which is the default, the application does not start
 without a store for [token revocation](../integration/authentication.md#logout-and-revocation), and `cosec-cocache`
@@ -151,7 +151,7 @@ class DemoController(private val tokenConverter: TokenConverter) {
 The starter configures `TokenConverter` (`me.ahoo.cosec.login.token`) from `cosec.jwt`. `TokenSubject` is in the
 same package, `CompositeToken` in `me.ahoo.cosec.api.token`; the response carries an
 `accessToken` and a `refreshToken`. `Kind` is `Identity.Credential.Kind` (`me.ahoo.cosec.spi.identity`): a user's token
-is a person's, a machine's a workload's, which never approves a change and has no break-glass (`IDN-45`). A real login endpoint checks credentials before it issues a token; see
+is a person's, a machine's a workload's, which never approves a change and has no break-glass. A real login endpoint checks credentials before it issues a token; see
 [Logging in](../integration/authentication.md#logging-in).
 
 ## Send requests

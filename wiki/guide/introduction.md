@@ -32,10 +32,10 @@ Around that function, CoSec provides what it takes to use it in production:
 - **Tenants, apps and spaces.** Principals belong to tenants, and roles apply per space (a team, a project) inside an
   app, so one user can be an admin in one space and a reader in another.
 - **Safe defaults.** Nothing is allowed unless a rule allows it, a deny always beats an allow, and data that cannot be
-  read denies, with two documented exceptions: while the revocation store cannot be read, a request's token is
-  accepted unless `cosec.authentication.revocation.fail-closed` is `true`, and past the bounded snapshot lag only the
-  tenants in `cosec.authorization.snapshot.fail-closed.tenants` answer `503`
-  ([Security model](./security-model.md#the-two-documented-exceptions)).
+  read never permits, with documented exceptions: token verification while the revocation store is unreadable (unless
+  `cosec.authentication.revocation.fail-closed` is `true`), rate-limit rules without `strictFailure`, and deciding on
+  installed documents during reload lag (tenants in `cosec.authorization.snapshot.fail-closed.tenants` answer `503`
+  past `max-lag`) ([Security model](./security-model.md#the-two-documented-exceptions)).
 - **Tokens.** JWT issuing and verification, refresh, logout and revocation, and API keys for machine clients.
 - **Operations.** Rate limiting, decision events for audit, metrics and tracing, and an explanation of why any request
   was decided the way it was.
@@ -58,8 +58,8 @@ The terms are defined in [Concepts](./concepts.md), and the rules the function f
   the default only if the principal has a role there. See [Trust boundaries](./security-model.md#trust-boundaries).
 - **It has no administration UI.** Documents are published through the control plane's HTTP API, or with
   `cosec-migrate`.
-- **It does not support Spring AOT or GraalVM native images in 8.0.** The gateway image's JDK AOT cache is supported
-  ([AOT cache](../operations/deployment.md#aot-cache)).
+- **It does not support Spring AOT or GraalVM native images in 8.x.** The gateway and control-plane images' JDK AOT
+  caches are supported ([AOT cache](../operations/deployment.md#aot-cache)).
 
 ## When to use it
 
@@ -73,9 +73,9 @@ CoSec fits when:
 It is a poor fit when your rules depend mainly on the data being returned (use row-level security in the
 database or rules in your domain code), or when your services are not on the JVM.
 
-The 8.0 API is a Kotlin API. An application written in Java configures the starter and writes its documents as any other
-does, but CoSec's types are designed to be called from Kotlin (value classes in signatures, suspending SPIs), and calling
-them from Java is not a goal of 8.0.
+The 8.x API is a Kotlin API. Java applications configure the starter and write documents as usual, but CoSec's types
+are designed to be called from Kotlin (value classes in signatures, suspending SPIs); calling them from Java is not a
+goal of 8.x.
 
 ## How it fits into your application
 
@@ -131,11 +131,14 @@ The "With" column is what the starter's auto-configuration for that module needs
 one its version, as for any library of your build: CoSec does not manage it (see
 [What CoSec needs from your build](#what-cosec-needs-from-your-build)).
 
-A module that a feature you turned on needs is checked at startup (STA-1): the application does not start, and the
-message names the artifact to add, when a Spring MVC host lacks `cosec-webmvc`, a WebFlux host lacks `cosec-webflux`,
-a Spring Cloud Gateway host lacks `cosec-gateway` (even with `cosec.enabled=false`), `cosec.api-key.store=redis`
-lacks `cosec-cocache`, `cosec.audit.kafka.delivery=required` lacks `cosec-kafka`, social login has neither `cosec-cocache` nor a
-`SocialStateStore` bean of its own, or `cosec.cosid.generator` lacks `cosec-cosid` ([Troubleshooting](../operations/troubleshooting.md#startup-fails-on-a-missing-module)).
+A module required by an enabled feature is checked at startup: the application fails fast and names the missing
+artifact — for example when a Spring MVC host lacks `cosec-webmvc`, a WebFlux host lacks `cosec-webflux`, a Spring
+Cloud Gateway host lacks `cosec-gateway` (even with `cosec.enabled=false`), `cosec.api-key.store=redis` lacks
+`cosec-cocache`, `cosec.audit.kafka.delivery=required` lacks `cosec-kafka`, `cosec.metrics.enabled=true` lacks
+`cosec-micrometer`, `cosec.control.enabled=true` lacks `cosec-control` or `cosec-cocache`, `cosec.control.service-url`
+lacks `cosec-control-http`, social login lacks both `cosec-cocache` and a `SocialStateStore` bean, or
+`cosec.cosid.generator` lacks `cosec-cosid`
+([Troubleshooting](../operations/troubleshooting.md#startup-fails-on-a-missing-module)).
 
 The starter always brings `cosec-runtime` (the coroutine request pipeline, snapshots and token verification),
 `cosec-document` (the policy documents, route maps and their formats), `cosec-spi` (the extension points),
@@ -146,11 +149,12 @@ and `cosec-jwt` (JWT tokens). `cosec-bom` aligns the versions of the CoSec modul
 `cosec-testkit` is a test dependency: it runs scenarios against your own policy documents in JUnit 5, the way
 CoSec's conformance suite does ([Testing policies](../policies/testing.md)).
 
-Two artifacts are not dependencies of an application:
+Three modules are runnable tools or server applications, not library dependencies of an application:
 
-- `cosec-migrate` is a command-line tool: it converts 7.x data into 8.0 documents and publishes them, and binds the
-  control plane's first platform administrator (`bootstrap`). See [Upgrading](../operations/upgrading.md).
-- `cosec-gateway-server` is a ready-to-run gateway built from these modules: deploy it, do not depend on it (see
+- `cosec-migrate` is a command-line tool: it converts 7.x data into 8.x documents, publishes initial documents, and
+  binds the control plane's first platform administrator (`bootstrap`). See [Upgrading](../operations/upgrading.md).
+- `cosec-gateway-server` and `cosec-control-server` are ready-to-run server images (the gateway and the standalone
+  control-plane host) built from these modules: deploy them, do not depend on them (see
   [Deployment](../operations/deployment.md)).
 
 Without Spring Boot, build a `Pipeline` over your document store with `Pipeline.builder(authenticator, store)`, and

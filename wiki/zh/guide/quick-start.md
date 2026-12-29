@@ -35,7 +35,7 @@ dependencies {
 
 在 Kotlin 项目里，应用 `kotlin("plugin.spring")`（Spring Initializr 会加）：Spring 需要它的 `@Configuration` 类是 open 的。
 
-`cosec-spring-boot` 是自动配置，它会装配在类路径上找到的每个 CoSec 模块，所以在它旁边添加你需要的模块即可。各模块添加了什么、各自还需要什么，见[模块](./introduction.md#modules)。Web 适配器不是可选的：缺少 `cosec-webflux` 的 WebFlux 应用会在启动时失败，报错信息给出制品名（STA-1）。
+`cosec-spring-boot` 是自动配置，它会装配在类路径上找到的每个 CoSec 模块，只需在其旁添加所需模块即可。各模块的作用与配套依赖见[模块](./introduction.md#modules)。Web 适配器是必需的：缺少 `cosec-webflux` 的 WebFlux 应用会在启动时失败，并指明缺少的制品名。
 
 这里 `cosec-cocache` 同样不是可选的：JWT 默认开启，而没有[令牌吊销](../integration/authentication.md#logout-and-revocation)存储时应用无法启动，`cosec-cocache` 提供了这个存储。
 
@@ -117,7 +117,7 @@ class DemoController(private val tokenConverter: TokenConverter) {
 }
 ```
 
-starter 根据 `cosec.jwt` 配置 `TokenConverter`（`me.ahoo.cosec.login.token`）。`TokenSubject` 位于同一个包，`CompositeToken` 位于 `me.ahoo.cosec.api.token`；响应中包含 `accessToken` 和 `refreshToken`。`Kind` 是 `Identity.Credential.Kind`（`me.ahoo.cosec.spi.identity`）：用户的令牌是人的，机器的令牌是工作负载的，工作负载从不审批变更、也没有 break-glass（`IDN-45`）。真实的登录端点会先校验凭证再签发令牌，见[登录](../integration/authentication.md#logging-in)。
+starter 根据 `cosec.jwt` 配置 `TokenConverter`（`me.ahoo.cosec.login.token`）。`TokenSubject` 位于同一个包，`CompositeToken` 位于 `me.ahoo.cosec.api.token`；响应包含 `accessToken` 和 `refreshToken`。`Kind` 是 `Identity.Credential.Kind`（`me.ahoo.cosec.spi.identity`）：用户令牌属于人，机器令牌属于工作负载，工作负载从不审批变更，也不适用 break-glass。真实的登录端点应先校验凭证再签发令牌，见[登录](../integration/authentication.md#logging-in)。
 
 ## 发送请求 {#send-requests}
 
@@ -170,7 +170,7 @@ curl -i -H "Authorization: Bearer not-a-token" localhost:8080/orders/1
 
 `cosec-migrate publish` 只写第一个修订，从不覆盖。之后的每次修改都通过控制面，它在发布前检查并编译变更，所以新增一条策略只要几次调用。上面的平台文档已经允许已登录的调用方到达控制 API。会关闭它的变更，除非经过确认，否则会被拒绝；被关闭之后的出路是 `cosec-migrate restore`（[存储](../operations/storage.md#recovering-from-a-lock-out)）。
 
-1. **加上控制面。**它是一个模块，需要 `cosec-cocache`，你已经有了：
+1. **添加控制面。** 它是一个独立模块，依赖你已引入的 `cosec-cocache`：
 
    ```kotlin
    implementation("me.ahoo.cosec:cosec-control")
@@ -178,13 +178,13 @@ curl -i -H "Authorization: Bearer not-a-token" localhost:8080/orders/1
 
    本指南把它内嵌在你自己的应用中。要把它作为网关旁边自己的一个进程运行，请改用 `cosec-control` 镜像（[控制面宿主](../operations/deployment.md#the-control-plane-host)）；两种方式的对比见[选择部署方式](../operations/topologies.md#the-control-plane)。
 
-2. **指定第一位管理员。**这会把 `(platform)` 租户的一个主体绑定到内置策略 `cosec:platform-admin`：
+2. **指定第一位管理员。** 这会将 `(platform)` 租户的一个主体绑定到内置策略 `cosec:platform-admin`：
 
    ```bash
    cosec-migrate bootstrap --to-redis redis://localhost:6379 --platform-admin alice
    ```
 
-3. **给她签发控制面的令牌。**控制面令牌属于租户 `(platform)` 和应用 `cosec-control`（`cosec.control.app-id`）。本指南在启动时打印一个，由你的 `@SpringBootApplication` 类（或任何 `@Configuration` 类）里的一个 bean 打印；真实部署只从用户无法影响的来源签发 `(platform)` 令牌：
+3. **为其签发控制面令牌。** 控制面令牌属于租户 `(platform)` 和应用 `cosec-control`（`cosec.control.app-id`）。本指南在启动时通过 `@SpringBootApplication` 类（或任意 `@Configuration` 类）中的 Bean 打印一个；真实部署应仅从用户无法影响的来源签发 `(platform)` 令牌：
 
    ```kotlin
    @Bean
@@ -195,7 +195,7 @@ curl -i -H "Authorization: Bearer not-a-token" localhost:8080/orders/1
    }
    ```
 
-4. **提出、跳过影子窗口、发布。**变更基于你已经看到的修订（这里是第一个，`1`），这样它就不会覆盖更新的修订。这个变更让已登录的调用方可以读取 `/reports/`：
+4. **提出、跳过影子窗口并发布。** 变更基于你已看到的修订（此处为第一个修订 `1`），避免覆盖更新的修订。这个变更允许已认证调用方读取 `/reports/`：
 
    <<< @/examples/quick-start/changes/add-reports.json [add-reports.json]
 
