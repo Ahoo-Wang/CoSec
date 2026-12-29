@@ -94,7 +94,7 @@ The permission is a hand-written policy that names the member's own tenant: its 
 `subject.tenant`, so the policy itself grants no other tenant's document. The control plane also refuses, before it reads any
 policy, a tenant's principal that acts on another tenant's document; the policy is the first line and that rule the second.
 The scenarios of [`wiki/examples/control-tenant-admin`](https://github.com/Ahoo-Wang/CoSec/tree/main/wiki/examples/control-tenant-admin/scenarios)
-run on every build; the system test onboards a tenant this way, with the IAM over the control host's service port and with the
-SDK in process.
+run on every build; tenants can be onboarded this way either over the control host's service port or with the SDK in
+process.
 
 **Next:** keep CoSec's roles in step with an identity system, in [Roles from an external source](./external-source.md).

@@ -26,7 +26,7 @@ description: "资源服务：校验签发方签名的令牌，在自己的代码
 令牌是一份签名的声明，只有签发方知道它结束了某个会话。用户登出，或签发方调用 `revokeSubject` 时，签发方把吊销写入它自己的 Redis。每个校验它的令牌的服务都必须读这个 Redis，否则会接受已吊销的令牌，直到它过期。
 
 - 使用**签发方 Redis** 上的 `cosec-cocache`，并使用**签发方的 `cosec.key-prefix`**。它带来 starter 需要的三个 bean（`TokenStore`、`RevocationReader`、`TokenFamilyStore`），其中吊销读取器读取签发方的 key。该服务只读取它们，除非你的代码调用 `TokenRevoker`，否则不会吊销任何东西。吊销在这里的生效方式与在签发方相同，本地缓存最多 30 秒（[登出与吊销](../integration/authentication.md#logout-and-revocation)）。
-- 够不到签发方 Redis 的服务要自己注册这三个 bean。它的 `RevocationReader` 此时是唯一要紧的：它必须根据签发方的吊销作答，不论这些吊销怎样送达。
+- 无法直连签发方 Redis 的服务要自己注册这三个 bean。它的 `RevocationReader` 此时是唯一要紧的：它必须根据签发方的吊销作答，不论这些吊销怎样送达。
 - **`RevocationReader.NONE` 只用于任何地方、任何人都不吊销的令牌。** 它不是用于“这个服务从不吊销的令牌”，那描述的是每个资源服务。用了它，已经登出的用户，或在泄露之后被签发方吊销了令牌的用户，在令牌过期之前（签发方的 `cosec.jwt.token-validity.access`，默认十分钟）仍可访问这个服务。服务照常启动，只记录一条容易被忽略的 `WARN`：没有请求会失败。
 - 签发方的 Redis 无法读取时，请求的令牌会被接受，除非 `cosec.authentication.revocation.fail-closed` 为 `true`，与别处一样（[登出与吊销](../integration/authentication.md#logout-and-revocation)）。所决策的事情比这个窗口更重要的服务，要设置它。
 
@@ -38,7 +38,7 @@ description: "资源服务：校验签发方签名的令牌，在自己的代码
 
 <<< @/examples/resource-server/documents/platform.json [documents/platform.json]
 
-它特意不放行匿名调用方。过期、签名错误或已吊销的令牌会让调用方成为匿名（[令牌](../integration/authentication.md#tokens)）；同时放行匿名请求的文档，会把这样的请求当作匿名主体交给你的代码，回答 `200`，而客户端本应得知它的令牌被拒绝了。用这份文档，该请求是 `401`，问题类型为 `token-expired`、`token-revoked` 或 `token-invalid`，你的代码根本不会运行。第二条策略放行编排器的探针（[应用上的 Actuator](../integration/web.md#actuator-on-an-application)）；有其他公开路由的服务在这里添加。
+它特意不放行匿名调用方。过期、签名错误或已吊销的令牌会让调用方成为匿名（[令牌](../integration/authentication.md#tokens)）；同时放行匿名请求的文档，会把这样的请求当作匿名主体交给你的代码，回答 `200`，而客户端本应得知它的令牌被拒绝了。用这份文档，该请求是 `401`，problem 类型为 `token-expired`、`token-revoked` 或 `token-invalid`，你的代码根本不会运行。第二条策略放行编排器的探针（[应用上的 actuator](../integration/web.md#actuator-on-an-application)）；有其他公开路由的服务在这里添加。
 
 这份文档不发布到 Redis：签发方的 Redis 在同一前缀下保存的是签发方的文档，服务会读到那些。改为在启动时从文件放进内存：
 
@@ -54,7 +54,7 @@ class ResourceServerDocuments {
 }
 ```
 
-只要类路径上有 `cosec-cocache`，`@Primary` 就不是可选的：它带来 Redis 权威存储作为第二个 `SnapshotDocumentStore`，没有主要的那个，应用无法启动。每个实例持有这份文档自己的副本，修改它就是一次部署。
+只要类路径上有 `cosec-cocache`，`@Primary` 就不是可选的：它带来 Redis 权威存储作为第二个 `SnapshotDocumentStore`，没有主 bean 时应用无法启动。每个实例持有这份文档自己的副本，修改它就是一次部署。
 
 ## 在你的代码中决策 {#decide-in-your-code}
 
@@ -83,4 +83,4 @@ suspend fun order(@PathVariable id: String, security: SecurityContext): Order {
 
 这些场景决策的是文档；已吊销的令牌被拒绝，取决于签发方的吊销正是这个服务所读的那些。在真实的接线上测试：在签发方吊销一个令牌，然后看这个服务在本地缓存的 30 秒之内对它回答 `401` `token-revoked`。
 
-**下一步：**签发一侧，见[认证](../integration/authentication.md)。
+**下一步：** 签发一侧，见[认证](../integration/authentication.md)。

@@ -81,4 +81,4 @@ TokenSubject(
 - 权限在默认空间可用、在命名空间里不可用：这个分组不是 `spaced`（[简写权限](../policies/role-permissions.md#short-form-permissions)）。
 - 令牌里的角色随空间数量增长：把成员关系移到 `MembershipProvider`（[成员关系](../integration/authentication.md#memberships)）。
 
-**下一步：**把机器客户端限定在一个空间，见[限定在一个空间的服务账号](./service-account.md)。
+**下一步：** 把机器客户端限定在一个空间，见[限定在一个空间的服务账号](./service-account.md)。

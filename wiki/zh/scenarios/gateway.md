@@ -82,4 +82,4 @@ DENY 只在能看到它那种形式的地方适用：`http:*` 上的 DENY 在网
 - 网关处一切都是 `403`，而服务的测试通过：文档授予的是 `service:verb`，而网关看到的是 `http:`。给权限加上 `http` 形式。
 - 另一个应用的路由可以访问：它缺少 `cosec-app-id`，所以客户端令牌的应用没有和路由的应用比较（[信任边界](../guide/security-model.md#trust-boundaries)）。
 
-**下一步：**上生产之前，看[安全模型](../guide/security-model.md#hardening-checklist)，然后是[部署](../operations/deployment.md)。
+**下一步：** 上生产之前，看[安全模型](../guide/security-model.md#hardening-checklist)，然后是[部署](../operations/deployment.md)。

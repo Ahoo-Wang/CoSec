@@ -20,7 +20,7 @@ warehouse `wh-01`. The key rules are in [API keys](../integration/authentication
 | Concepts | A key grants nothing of its own; the cap; `uncapped`; a space is one the credential lists |
 
 A provider is required even when the account's rights come only from its roles: a key's memberships are always its
-principal's, read from the provider, so the application does not start without one (`IDN-6`). The account must exist
+principal's, read from the provider, so the application does not start without one. The account must exist
 there; a principal the provider does not know, or knows as deactivated, has its keys refused. Deactivating the account
 therefore turns off every one of its keys.
 
@@ -102,7 +102,7 @@ your provider ([Memberships](../integration/authentication.md#memberships)).
 
 ## If it fails
 
-- The application does not start with API keys enabled: no `MembershipProvider` (`IDN-6`), a key without `roles` or
+- The application does not start with API keys enabled: no `MembershipProvider`, a key without `roles` or
   `uncapped`, or a hash that is not 64 lowercase hex characters
   ([Startup fails on API keys](../operations/troubleshooting.md#startup-fails-on-api-keys)).
 - `401` `token-invalid` with a key: unknown, disabled or expired, or the provider does not know the account.

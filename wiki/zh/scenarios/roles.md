@@ -76,12 +76,12 @@ curl -s -X POST "$CONTROL/changes/$ID:skip-shadow" -H "Authorization: Bearer $TO
 curl -s -X POST "$CONTROL/changes/$ID:publish" -H "Authorization: Bearer $TOKEN"
 ```
 
-1. **提出。**控制面校验并编译变更，并分析它授出了什么：管理员自己不持有的权限是一次升级，`NOT_COVERED` 会指出那个权限。变更列出它的 `findings` 和 `escalations`，控制台可以把它们显示在矩阵旁边。
-2. **跳过窗口。**`cosec:tenant-admin` 可以在自己租户的文档上跳过影子窗口，控制台保存时应该这样做：窗口要等流量来比较。跳过窗口不改变审批。
-3. **发布。**没有升级时变更直接发布；有升级时等待审批人（`cosec:approve`），除非你做了委派，审批人是平台主体（[审批](../policies/testing.md#approval)）。
+1. **提议。** 控制面校验并编译变更，并分析它授出了什么：管理员自己不持有的权限是一次升级，`NOT_COVERED` 会指出那个权限。变更列出它的 `findings` 和 `escalations`，控制台可以把它们显示在矩阵旁边。
+2. **跳过窗口。** `cosec:tenant-admin` 可以在自己租户的文档上跳过影子窗口，控制台保存时应该这样做：窗口要等流量来比较。跳过窗口不改变审批。
+3. **发布。** 没有升级时变更直接发布；有升级时等待审批人（`cosec:approve`），除非你做了委派，审批人是平台主体（[审批](../policies/testing.md#approval)）。
 
 管理员能授出什么取决于他们自己持有什么（[授权者需要什么](../policies/role-permissions.md#what-a-grantor-needs)）：被允许写角色并在租户各作用域授权的权限配置员不需要审批人，而空间管理员只限于自己的空间。租户所有者通过附加策略持有一切：[租户所有者](./tenant-owner.md)。
 
 目录和系统角色在应用文档里，租户的主体无法通过控制 API 读取，所以目前由控制台后端用平台主体列出它们。
 
-**下一步：**空间里的角色，见[使用空间的应用](./spaces.md)。
+**下一步：** 空间里的角色，见[使用空间的应用](./spaces.md)。
