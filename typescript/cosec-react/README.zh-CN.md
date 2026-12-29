@@ -2,20 +2,19 @@
 
 面向通过 [`@ahoo-wang/cosec-fetcher`](../cosec-fetcher/README.zh-CN.md) 访问 CoSec 的应用的 React hooks 和组件：把用户的登录状态变成 React 状态，并提供路由守卫。
 
-**对应哪个 CoSec。** 只对应 CoSec 8.0，与 `@ahoo-wang/cosec-fetcher` 一样：它随 CoSec 发布，读取客户端保存的令牌对。CoSec 7 服务端需要
+**对应哪个 CoSec。** 只对应 CoSec 8.x，与 `@ahoo-wang/cosec-fetcher` 一样：它随 CoSec 发布，读取客户端保存的令牌对。CoSec 7 服务端需要
 `@ahoo-wang/fetcher-react` 6.x 里的这些 hooks。从那里迁移：[升级](#从-ahoo-wangfetcher-react-6x-升级)。
 
 ## 安装
 
 ```bash
 pnpm add react @ahoo-wang/fetcher @ahoo-wang/fetcher-eventbus \
-  @ahoo-wang/fetcher-storage @ahoo-wang/cosec-fetcher@beta @ahoo-wang/cosec-react@beta
+  @ahoo-wang/fetcher-storage @ahoo-wang/cosec-fetcher @ahoo-wang/cosec-react
 ```
 
-CoSec 8.0 发布之前，这两个包的 `latest` 标签指向一个标为已弃用的 `0.0.0` 占位版本，所以不带标签安装得到的是占位版本和一条弃用提示，而不是客户端。安装你所运行的 CoSec 版本对应的标签：`8.0.0-beta.n` 用 `@beta`（如上），候选发布版用 `@rc`，8.0 正式发布之后不带标签；也可以写明确切版本，它在所有这些阶段都正确。标签不会越过它所指的版本线：候选发布版出现之后，`@beta` 仍是最后一个 beta，与 RC 的服务端不匹配。
-它们随每次 CoSec 发布而发布，版本与 CoSec 相同。
+它们随每次 CoSec 发布而发布，版本与 CoSec 相同，并针对该版本的契约完成测试：需要两侧版本保持一致时，固定为服务端所运行的版本。`beta` 和 `rc` 标签指向 8.0 的最后一批预发布版且不再移动，切勿用于生产环境。
 
-对等依赖：`react`（19）和 `@ahoo-wang/cosec-fetcher`；fetcher 的各个包是客户端（`cosec-fetcher` 的对等依赖）的，除此之外它不带任何别的东西。特别是它不会带上
+对等依赖：`react`（19）和 `@ahoo-wang/cosec-fetcher`；fetcher 的各个包是客户端（`cosec-fetcher` 的对等依赖：6.1.x 或 8.x）的，除此之外它不带任何别的东西。特别是它不会带上
 `@ahoo-wang/fetcher-react`，也不会带上 `cosec-fetcher` 所取代的 `@ahoo-wang/fetcher-cosec`。
 应用里必须只有一份 `@ahoo-wang/cosec-fetcher`：hooks 和客户端共用同一个 `TokenStorage` 实例。
 

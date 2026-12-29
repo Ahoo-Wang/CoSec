@@ -1,9 +1,9 @@
 # `@ahoo-wang/cosec-fetcher`
 
 面向 Fetcher 的 CoSec 请求归属与可选 JWT 认证。服务端契约要求 CoSec 设备、请求、
-空间或 Bearer Token 行为时使用。
+空间或 Bearer 令牌行为时使用。
 
-**对接的 CoSec 版本。** **只对接 CoSec 8.0**。它是 CoSec 线上契约的客户端
+**对接的 CoSec 版本。** **只对接 CoSec 8.x**。它是 CoSec 线上契约的客户端
 （[构建客户端](https://cosec.ahoo.me/zh/integration/clients)），与 CoSec 一起版本化、一起发布。CoSec 7
 服务端请使用 `@ahoo-wang/fetcher-cosec` 6.x。从那个包迁移：见[升级](#从-ahoo-wangfetcher-cosec-6x-升级)。
 
@@ -11,13 +11,12 @@
 
 ```bash
 pnpm add @ahoo-wang/fetcher @ahoo-wang/fetcher-eventbus \
-  @ahoo-wang/fetcher-storage @ahoo-wang/cosec-fetcher@beta
+  @ahoo-wang/fetcher-storage @ahoo-wang/cosec-fetcher
 ```
 
-CoSec 8.0 发布之前，这个包的 `latest` 标签指向一个标为已弃用的 `0.0.0` 占位版本，所以不带标签安装得到的是占位版本和一条弃用提示，而不是客户端。安装你所运行的 CoSec 版本对应的标签：`8.0.0-beta.n` 用 `@beta`（如上），候选发布版用 `@rc`，8.0 正式发布之后不带标签；也可以写明确切版本，它在所有这些阶段都正确。标签不会越过它所指的版本线：候选发布版出现之后，`@beta` 仍是最后一个 beta，与 RC 的服务端不匹配。
-它随每次 CoSec 发布而发布，版本与 CoSec 相同。
+它随每次 CoSec 发布而发布，版本与 CoSec 相同，并针对该版本的契约完成测试：需要两侧版本保持一致时，固定为服务端所运行的版本（`@ahoo-wang/cosec-fetcher@8.1.2`）。`beta` 和 `rc` 标签指向 8.0 的最后一批预发布版且不再移动，切勿用于生产环境。
 
-Peer 依赖：`fetcher`、`fetcher-eventbus` 和 `fetcher-storage`。
+Peer 依赖：`fetcher`、`fetcher-eventbus` 和 `fetcher-storage`，版本为 6.1.x（6.1.1 或更高）或 8.x。Fetcher 8 就是移除 CoSec 包之后的 6.1，本客户端在两条线上都经过测试：服务端运行 CoSec 8 的应用可以继续留在 fetcher 6.1，也可以迁移到 fetcher 8（[迁移到 fetcher 8](https://fetcher.ahoo.me/zh/guides/integrations/cosec)）。
 
 需要 Node `^22.12.0 || ^24.0.0 || >=26.0.0`，即 nanoid 6 支持的 Node 版本，并从 22 系列中首个支持 `require()` 加载 ES 模块的版本起：nanoid 仅提供 ES 模块，CommonJS 入口（`require`）以这种方式加载它。
 
@@ -73,10 +72,10 @@ export const logout = () => cosec.tokenManager!.logout();
 每一部分都不能少：`TokenRefresher` 启用令牌存储、Bearer 注入和自动刷新；`TokenRevoker` 让 `logout()` 在服务端结束会话；`login` 是令牌对进入 `TokenStorage` 的唯一入口（`cosec.tokenStorage.signIn`）。刷新和登出请使用上面那个独立的、未配置的 `Fetcher`。没有 `TokenRefresher` 时，配置器只添加归属请求头。
 
 令牌、CoSec 请求头（含设备 ID）以及用来填充路径变量的租户和所有者，只发往绝对 `baseURL` 所在的源和页面自身的源：
-`isTrusted` 默认是 `sameOriginTrust`。发往其他源绝对 URL 的请求（分页链接、下载地址、回调）不带任何凭据，它的 `401`
+`isTrusted` 默认是 `sameOriginTrust`。发往其他源绝对 URL 的请求（分页链接、下载地址、回调）不带任何凭证，它的 `401`
 既不触发刷新也不结束会话。要信任更多源，传入自己的判断函数，对绝对 URL 它单独决定：
 `isTrusted: (url, exchange) => sameOriginTrust(url, exchange) || new URL(url).origin === 'https://files.example.com'`。
-在 Node 中（没有页面），只有绝对 `baseURL` 的源被信任；`baseURL` 是相对的时，绝对 URL 不带凭据。
+在 Node 中（没有页面），只有绝对 `baseURL` 的源被信任；`baseURL` 是相对的时，绝对 URL 不带凭证。
 
 **刷新端点在 `baseURL` 之外的另一个源**（独立的认证服务）。刷新请求用自己的 `Fetcher`（上文建议的做法）时没有任何变化：它从来不带 CoSec
 请求头，令牌对在请求体里。用已配置的 `Fetcher` 并且端点是另一个源上的绝对 URL 时，刷新请求现在不带 `Authorization`（已过期的访问令牌）、
@@ -89,13 +88,13 @@ export const logout = () => cosec.tokenManager!.logout();
 
 - 设备、请求、空间、租户与所有者归属。
 - JWT 解析、持久化、登录、退出与当前用户读取。
-- 合并并发自动刷新，并防止递归刷新；刷新保持在 CoSec 8.0 的 `rotation-leeway`
-  之内（响应丢失的刷新，只在服务端仍会应答时才用同一对 token 重试）。
-- CoSec 8.0 的 problem 类型（`application/problem+json`）：只有 `token-expired`
+- 合并并发自动刷新，并防止递归刷新；刷新保持在 CoSec 8.x 的 `rotation-leeway`
+  之内（响应丢失的刷新，只在服务端仍会应答时才用同一对令牌重试）。
+- CoSec 8.x 的 problem 类型（`application/problem+json`）：只有 `token-expired`
   的 401 才刷新；`token-revoked` 与 `token-invalid` 结束会话；`429` 绝不让用户
   退出登录；`scope-rejected` 有自己的回调。
 - 可配置的 401、403 与 `scope-rejected` 回调，并接收 problem。
-- 按源决定是否携带凭据：默认同源（`sameOriginTrust`），用自己的 `isTrusted` 改变。
+- 按源决定是否携带凭证：默认同源（`sameOriginTrust`），用自己的 `isTrusted` 改变。
 - 为自定义管线提供独立拦截器。
 
 切勿记录、嵌入或提交真实令牌。
@@ -129,7 +128,7 @@ await cosec.tokenManager!.switchTenant({
 
 它出示会话当前的令牌对（访问令牌放在 `Authorization`，令牌对放在请求体），在刷新所用的同一把锁下发出，途中不会被一次刷新换掉；访问令牌过期时先刷新。返回的令牌对一次写入。路由回答 `401 token-expired` 时刷新一次、再发一次切换，和普通请求一样（服务端时钟更快时访问令牌可能已在那里过期；寿命已到的会话会拒绝这次刷新，会话随之结束）。路由回答其他 `401` 时会话结束（删除令牌对，`onUnauthorized` 调用一次，抛出 `sessionEnded` 为真的 `TenantSwitchError`）；其他回答，包括应用自己的拒绝、`503` 或没有回答，都保留会话，且不重试。再次调用是安全的：切换不会轮换被出示的令牌对。
 
-## CoSec 8.0 应用必须允许什么
+## CoSec 8.x 应用必须允许什么
 
 设置了 `cosec.authentication.login.refresh.path` 时，starter 提供刷新路由，其应答正是本客户端所依赖的（[构建客户端](https://cosec.ahoo.me/zh/integration/clients#what-your-application-serves)）；登录属于应用。应用必须：
 
@@ -161,15 +160,15 @@ await cosec.tokenManager!.switchTenant({
 
 ## 从 `@ahoo-wang/fetcher-cosec` 6.x 升级
 
-- **凭据默认只发往受信任的源。** 不设 `isTrusted` 时，6.x 会把令牌、`CoSec-Device-Id`、`CoSec-Request-Id` 和 `CoSec-Space-Id`
+- **凭证默认只发往受信任的源。** 不设 `isTrusted` 时，6.x 会把令牌、`CoSec-Device-Id`、`CoSec-Request-Id` 和 `CoSec-Space-Id`
   发往每个绝对 URL，并用令牌填充 `{tenantId}` 和 `{ownerId}`。现在只有绝对 `baseURL` 所在的源和页面自身的源会得到它们。
   会坏掉的是：依赖令牌的、发往第三个源的调用（另一台主机上的第二个 API、校验令牌的 CDN）现在不带令牌，得到那个源的 `401`。
   迁移方式：用判断函数写明那个源，
   `isTrusted: (url, exchange) => sameOriginTrust(url, exchange) || new URL(url).origin === 'https://files.example.com'`。
-  确实要发往所有源的代码写 `isTrusted: () => true`，并自己承担这个决定。在 Node 里没有绝对 `baseURL` 时，绝对 URL 的调用同样不带凭据。
+  确实要发往所有源的代码写 `isTrusted: () => true`，并自己承担这个决定。在 Node 里没有绝对 `baseURL` 时，绝对 URL 的调用同样不带凭证。
 
 - 包名改为 `@ahoo-wang/cosec-fetcher`：修改 `package.json` 和每一处导入。React hooks 移到了 `@ahoo-wang/cosec-react`。
-- `appId` 已移除（`CoSecConfig.appId`、`CoSecRequestOptions.appId`、`AppIdCapable`）：CoSec 8.0 不读取 `CoSec-App-Id`，
+- `appId` 已移除（`CoSecConfig.appId`、`CoSecRequestOptions.appId`、`AppIdCapable`）：CoSec 8.x 不读取 `CoSec-App-Id`，
   应用是令牌的 `aud`。`CoSecHeaders.APP_ID` 已移除。只是把没人用的选项合在一起的 `CoSecOptions` 同样移除，
   `TokenStorage.setCompositeToken` 也移除：用 `signIn`。
 - `RefreshTokenError` 和 `RefreshUnavailableError` 不再携带令牌对（`token` 属性和第一个构造参数）：序列化错误自有属性的错误上报工具
@@ -179,10 +178,10 @@ await cosec.tokenManager!.switchTenant({
 - `parseJwtPayload` 无法解析令牌时不再打印日志（返回 `null`）。
 - 包在同一页面的实例之间共享的两个 `Symbol.for` 键现在是 `@ahoo-wang/cosec-fetcher/shared-token-serializers` 和
   `@ahoo-wang/cosec-fetcher/notification-guard-refresher`。迁移期间两个包可以在同一页面上：它们不再共享注册表或标记。
-- `AuthorizeResult` 与 `AuthorizeResults` 已移除：CoSec 8.0 不会发送它们。
+- `AuthorizeResult` 与 `AuthorizeResults` 已移除：CoSec 8.x 不会发送它们。
 - 只有刷新路由返回 `401` 才结束会话；`400`、`403`、`404` 或 `429` 现在会保留会话
   （`RefreshUnavailableError`）。刷新路由用其他状态拒绝时，传入 `isRefreshRejected`。
-- `token-revoked` 与 `token-invalid` 不再刷新，并移除已存的那对 token。
+- `token-revoked` 与 `token-invalid` 不再刷新，并移除已存的那对令牌。
 - `403 scope-rejected` 交给 `onScopeRejected`（没有时交给 `onForbidden`）。回调的第二个
   参数是 CoSec problem。
 - 刷新请求在 10 秒后被掐断（`CoSecTokenRefresher` 的 `timeout` 选项）。

@@ -4,7 +4,7 @@ React hooks and components for an application that talks to CoSec through
 [`@ahoo-wang/cosec-fetcher`](../cosec-fetcher/README.md): the signed-in state
 of the user as React state, and route guards.
 
-**Which CoSec it speaks.** CoSec 8.0 only, like `@ahoo-wang/cosec-fetcher`: it is
+**Which CoSec it speaks.** CoSec 8.x only, like `@ahoo-wang/cosec-fetcher`: it is
 released with CoSec and reads the token pair the client stores. A CoSec 7 server
 needs the hooks of `@ahoo-wang/fetcher-react` 6.x. Moving from those:
 [Upgrading](#upgrading-from-ahoo-wangfetcher-react-6x).

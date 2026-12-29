@@ -43,9 +43,10 @@ or a request that bypassed the gateway:
 - On the gateway, a 500 with `Request [<id>]: the identity cannot be forwarded.`: the credential never expires (an API
   key without `expires-at`), or the identity is too large or a `cosec.gateway.identity.claims` value is not a string
   (at most 1024 characters), number or boolean.
-- Every request anonymous behind the gateway: the gateway forwards the identity only to a `lb://` route or one whose
-  metadata says `cosec-identity: true`; an `http(s)://` route without it, or with `cosec-identity: false`, gets none.
-  Mark the route `cosec-identity: true` if it leads to your own service.
+- Every request anonymous behind the gateway: the gateway forwards the identity only to a registered-service route
+  (`lb://`, `lb:http://`, `lb:https://`, `lb:ws://`, `lb:wss://`) or one whose metadata says `cosec-identity: true`; an
+  `http(s)://` route without it, or with `cosec-identity: false`, gets none. Mark the route `cosec-identity: true` if it
+  leads to your own service.
 - A backend that verifies tokens itself gets no credentials (`Authorization`, the API key header, the `authorization`
   query parameter, the `authorization` cookie) unless `cosec.gateway.identity.forward-authorization=true`, and then
   only on a route that would receive the identity. JWT is off by default on a gateway-mode service; one that issues

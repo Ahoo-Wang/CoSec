@@ -36,7 +36,7 @@ evaluated deny-first for every request.
   statement and binding that decided it.
 - **A Kotlin API.** An application written in Java configures the starter and writes its documents as any other does,
   but CoSec's types are designed to be called from Kotlin (value classes in signatures, suspending SPIs); calling them
-  from Java is not a goal of 8.0.
+  from Java is not a goal of 8.x.
 
 ## How a decision is made
 

@@ -66,3 +66,13 @@ the first release with a control image.
 First create the Secret `cosec-jwt-secret`. Then publish the platform document: until it is installed, every gateway
 stays unready. The steps, what each overlay sets and why, and the memory model are in
 [Deploying the gateway server](https://cosec.ahoo.me/operations/deployment#kubernetes).
+
+## External gateway plugins (8.1+)
+
+To load external CoSec SPI or Spring Cloud Gateway extension jars into `ghcr.io/ahoo-wang/cosec-gateway` without
+rebuilding the image, copy them from an `initContainer` into a read-only `emptyDir` volume mounted at
+`/opt/cosec-gateway-server/plugins` (compatible with a read-only root filesystem; see
+[External plugins](https://cosec.ahoo.me/operations/deployment#external-plugins)). When mounting a Kubernetes discovery
+plugin to resolve `lb://` routes, **never** grant `pods`, `secrets`, or `configmaps` (`get`, `list`, `watch`) to the
+gateway `ServiceAccount`: restrict its read-only `Role` / `ClusterRole` strictly to `discovery.k8s.io/endpointslices`
+and `services` (`get`, `list`, `watch`).

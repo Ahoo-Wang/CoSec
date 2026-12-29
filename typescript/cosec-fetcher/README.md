@@ -4,7 +4,7 @@ CoSec request attribution and optional JWT authentication for Fetcher. Use it
 when the server contract expects CoSec device, request, space, or Bearer-token
 behavior.
 
-**Which CoSec it speaks.** CoSec 8.0 only. It is the client of CoSec's wire
+**Which CoSec it speaks.** CoSec 8.x only. It is the client of CoSec's wire
 contract ([Building a client](https://cosec.ahoo.me/integration/clients)),
 versioned and released with CoSec. A CoSec 7 server needs `@ahoo-wang/fetcher-cosec`
 6.x. Moving from that package: [Upgrading](#upgrading-from-ahoo-wangfetcher-cosec-6x).
@@ -18,7 +18,7 @@ pnpm add @ahoo-wang/fetcher @ahoo-wang/fetcher-eventbus \
 
 It is published with each CoSec release, at the version of CoSec, and tested against
 the contract of that version: pin the version your server runs when the two must not
-drift apart (`@ahoo-wang/cosec-fetcher@8.0.0`). The `beta` and `rc` tags name the last
+drift apart (`@ahoo-wang/cosec-fetcher@8.1.2`). The `beta` and `rc` tags name the last
 pre-releases of 8.0 and do not move; never use them in production.
 
 Peer dependencies: `fetcher`, `fetcher-eventbus`, and `fetcher-storage`, of 6.1.x
@@ -112,9 +112,9 @@ space.
 - Device, request, space, tenant, and owner attribution.
 - JWT token parsing, persistence, sign-in, sign-out, and current-user access.
 - Deduplicated automatic refresh with recursive-refresh protection, kept
-  inside CoSec 8.0's `rotation-leeway` (a refresh whose answer was lost is
+  inside CoSec 8.x's `rotation-leeway` (a refresh whose answer was lost is
   retried with the same pair only while the server still answers it).
-- CoSec 8.0 problem types (`application/problem+json`): a 401 is refreshed
+- CoSec 8.x problem types (`application/problem+json`): a 401 is refreshed
   only for `token-expired`; `token-revoked` and `token-invalid` end the
   session; a `429` never signs the user out; `scope-rejected` has its own
   callback.
@@ -172,7 +172,7 @@ ends it). Any other `401` from the route ends the session (the pair is removed, 
 `TenantSwitchError` with `sessionEnded`); anything else, the application's own refusal, a `503` or no answer, keeps the
 session and is not retried. Calling it again is safe: a switch does not rotate the pair it is presented with.
 
-## What the CoSec 8.0 application must allow
+## What the CoSec 8.x application must allow
 
 The starter serves the refresh route when `cosec.authentication.login.refresh.path`
 is set, with the answers this client relies on ([Building a client](https://cosec.ahoo.me/integration/clients#what-your-application-serves));
@@ -235,7 +235,7 @@ new URL(url).origin === 'https://files.example.com'`. Code that really sent
 - The package is `@ahoo-wang/cosec-fetcher`: change `package.json` and every import.
   The React hooks moved to `@ahoo-wang/cosec-react`.
 - `appId` is removed (`CoSecConfig.appId`, `CoSecRequestOptions.appId`,
-  `AppIdCapable`): CoSec 8.0 does not read `CoSec-App-Id`, the app is the
+  `AppIdCapable`): CoSec 8.x does not read `CoSec-App-Id`, the app is the
   token's `aud`. `CoSecHeaders.APP_ID` is removed. `CoSecOptions`, which only
   combined options nothing used, is removed too, and so is
   `TokenStorage.setCompositeToken`: use `signIn`.
@@ -253,7 +253,7 @@ new URL(url).origin === 'https://files.example.com'`. Code that really sent
   `@ahoo-wang/cosec-fetcher/notification-guard-refresher`. During a migration
   both packages can be on one page: they no longer share a registry or a
   marker.
-- `AuthorizeResult` and `AuthorizeResults` are removed: nothing in CoSec 8.0
+- `AuthorizeResult` and `AuthorizeResults` are removed: nothing in CoSec 8.x
   sends them.
 - Only a `401` from the refresh route ends the session; a `400`, `403`, `404`
   or `429` now keeps it (`RefreshUnavailableError`). Pass `isRefreshRejected`
