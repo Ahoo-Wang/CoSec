@@ -5,39 +5,34 @@ description: "Every field of a CoSec document: platform, app and tenant document
 
 # Policy Language
 
-For policy authors, reviewers and tool builders who need the exact meaning of a field. This page is the reference
-of the document format (`schema: 2`). How the fields combine into a decision is in the
-[security model](../guide/security-model.md); how to change documents safely is in [Testing policies](./testing.md).
+Reference for the CoSec document format (`schema: 2`). For decision semantics and guarantees, see the
+[security model](../guide/security-model.md); for proposing and publishing changes safely, see
+[Testing policies](./testing.md).
 
-All authorization data lives in three kinds of documents. A document is read strictly and compiled whole: an unknown
-field, a repeated key, a value of the wrong JSON type, a pattern or condition that does not compile, or a dangling
-reference makes the whole document fail. A document that fails is never installed, and every request that needs it
-fails closed: `503` unless a DENY matches ([fail closed](../guide/security-model.md)).
+Documents are decoded strictly and compiled whole: unknown fields, duplicate keys, wrong JSON types, invalid patterns
+or conditions, or dangling local references fail the entire document. A failed document is never installed, and every
+request depending on it fails closed (`503` unless a DENY matches; [Fail closed](../guide/security-model.md#fail-closed)).
 
 ## Documents
 
-| Document | Key | One per | Holds |
+| Document | Key | Scope | Contents |
 |---|---|---|---|
-| Platform | `platform` | deployment | Policies shared by every tenant, bindings for anyone (`*`) and for named principals, break-glass bindings, rate limit rules, and what only the platform sets: `limits`, `attributes`, `boundaries`. |
-| App | `app:<appId>` | app | The app's [catalog](#catalogs), its permission policies `perm:<appId>/<permission>`, system [roles](#roles), role bindings, rate limit rules. |
-| Tenant | `tenant:<tenantId>` | tenant | The tenant's own policies, its bindings (anyone, its principals, its roles), custom [roles](#roles), its `boundary`, rate limit rules. |
+| Platform | `platform` | Deployment | Shared policies, `Anyone` (`*`) and principal bindings, break-glass bindings, rate limit rules, `limits`, `attributes`, `boundaries`. |
+| App | `app:<appId>` | App | [Catalog](#catalogs), permission policies `perm:<appId>/<permission>`, system [roles](#roles), role bindings, rate limit rules. |
+| Tenant | `tenant:<tenantId>` | Tenant | Tenant policies, bindings (`Anyone`, principals, roles), custom [roles](#roles), `boundary`, rate limit rules. |
 
-The key is how the [control plane](./testing.md) names a document. Every request reads the platform document and the
-document of its tenant (anonymous requests: tenant `(0)`). It reads the app document of its app only when the principal
-holds at least one role in the request's space, or when the tenant document binds one of the app's permission policies
-to anyone or to a principal; a request the blacklist blocks reads only the platform document. An app or tenant
-document nobody published reads as empty. An absent platform document does not: every request is `503` until one is
-published ([Fail closed](../guide/security-model.md#fail-closed)). Which candidates apply, and in which order, is in the
-[security model](../guide/security-model.md).
+Every request reads `platform` and its tenant document (anonymous requests use tenant `(0)`). It reads `app:<appId>`
+only when the principal holds at least one role in the request's space, or when the tenant document binds one of the
+app's permission policies to `Anyone` or a principal; blacklisted requests read only `platform`. Unpublished app or
+tenant documents read as empty; a missing `platform` document fails every request with `503`.
 
-A tenant id or an app id is one path segment. It is not blank or `*`, holds at most 128 characters, and holds no `:`,
-no `/`, no control character and no unpaired UTF-16 surrogate. The control plane authorizes on resources such as
-`doc/tenant/<tenantId>/…` and `scope/<tenantId>/<appId>/<space>`, where an id with `/` would read as another
-tenant's id followed by more of the path (`SCP-13`). Every other character is an ordinary one: `acme.west`,
-`acme-west` and `acme west` are tenant ids. A token whose tenant or app breaks the rule is `token-invalid`
-([upgrading](../operations/upgrading.md#tenant-and-app-ids-hold-no-slash)).
+Tenant and app ids are single path segments: non-blank, not `*`, at most 128 characters, and containing no `:`, `/`,
+control character, or unpaired UTF-16 surrogate (control-plane resources have the form `doc/tenant/<tenantId>/…` and
+`scope/<tenantId>/<appId>/<space>`). Other characters are ordinary (`acme.west`, `acme-west`, `acme west`). Tokens
+whose tenant or app violates this rule fail with `token-invalid`
+([Upgrading](../operations/upgrading.md#tenant-and-app-ids-hold-no-slash)).
 
-A tenant document:
+Example tenant document:
 
 ```json
 {
@@ -73,13 +68,13 @@ A tenant document:
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `schema` | integer | yes | The format version: always `2`. Any other value fails the document. |
-| `revision` | integer | yes | Positive. Each publish writes the next one. |
-| `publishedAt` | string | yes | An ISO-8601 instant with `Z` or an offset, such as `2026-11-01T08:00:00Z`. |
-| `provenance` | object | no | How the revision was published ([Provenance](#provenance)). Written by the control plane and `cosec-migrate`. |
+| `schema` | integer | yes | Format version: must be `2`. |
+| `revision` | integer | yes | Positive integer incremented on each publish. |
+| `publishedAt` | string | yes | ISO-8601 instant with `Z` or offset (e.g. `2026-11-01T08:00:00Z`). |
+| `provenance` | object | no | Publication metadata ([Provenance](#provenance)); written by the control plane and `cosec-migrate`. |
 
-When you submit a whole document to the control plane (`:apply`), the header must be present and valid, but the
-control plane writes its own `revision`, `publishedAt` and `provenance` when it publishes.
+Whole-document submissions (`:apply`) require a valid header; the control plane overwrites `revision`, `publishedAt`,
+and `provenance` on publish.
 
 ### Sections by document
 
@@ -92,86 +87,79 @@ control plane writes its own `revision`, `publishedAt` and `provenance` when it 
 | `boundaries` | yes | | |
 | `boundary` | | | yes |
 
-A field a document kind does not take fails that document.
+Any section not allowed for a document's kind fails decoding.
 
 ## Policies
 
-A policy is a named list of statements. It does nothing until a [binding](#bindings) or an
-[attachment](#attachments) makes it apply to someone.
+A policy is a named list of statements; it takes effect only when referenced by a [binding](#bindings) or
+[attachment](#attachments).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | Unique in its document. See the rules below. |
+| `id` | string | required | Unique within its document. |
 | `attachable` | boolean | `false` | Whether a principal may [attach](#attachments) it. |
-| `boundary` | boolean | `false` | A platform [boundary](#boundaries) policy. |
-| `condition` | condition | none | Guards every statement of the policy. It cannot read [path variables](#path-variables). It is evaluated at most once per request, and only after one of its statements matched the action and resource. |
-| `statements` | array | required | The [statements](#statements). |
+| `boundary` | boolean | `false` | Marks a platform [boundary](#boundaries) policy. |
+| `condition` | condition | none | Guards all statements in the policy. Cannot read [path variables](#path-variables). Evaluated at most once per request, only after a statement matches action and resource. |
+| `statements` | array | required | [Statements](#statements). |
 
-Policy ids:
+Policy id rules:
 
-- `perm:<appId>/<permission>` names an app's permission policy. Only that app's document defines it, and it cannot be
-  attachable ([Role permissions](./role-permissions.md)).
-- `cosec:blacklist`, `cosec:root`, `cosec:platform-admin`, `cosec:tenant-admin` and `cosec:tenant-viewer` are
-  built-in policies; no document defines them. The control plane also refuses new ids that start with `cosec:`,
-  `g:` or `r:`, which are reserved for built-in policies and `cosec-migrate`.
-- A tenant policy must not reuse the id of a platform policy. The control plane refuses it. On the data plane, a
-  binding or attachment that names such an id makes the request Indeterminate (`503`) unless a DENY matches or both
-  policies have the same content; then the platform's policy is the one evaluated.
+- `perm:<appId>/<permission>` — app permission policy; defined only in `app:<appId>` and never attachable
+  ([Role permissions](./role-permissions.md)).
+- `cosec:blacklist`, `cosec:root`, `cosec:platform-admin`, `cosec:tenant-admin`, `cosec:tenant-viewer` — built-in
+  policies; no document may define them. The control plane also refuses new ids starting with `cosec:`, `g:`, or `r:`.
+- Tenant policies must not reuse a platform policy id (refused by the control plane). On the data plane, a binding or
+  attachment referencing a colliding id yields Indeterminate (`503`) unless a DENY matches or both policies have
+  identical content (in which case the platform policy runs).
 
 ## Statements
 
-A statement matches a request when one of its action patterns matches the action, one of its resource patterns
-matches the resource, its condition is true, and its policy's condition is true.
+A statement matches when one action pattern matches, one resource pattern matches, its `condition` holds, and its
+policy's `condition` holds.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | `""` | Reported in decisions, traces and `explain`. |
-| `effect` | `"allow"` or `"deny"` | required | |
-| `action` | [action pattern](#actions), or a non-empty array of them | required | Write `"*"` for every action. |
-| `resource` | [resource pattern](#resources) or pattern object, or a non-empty array of them | **every resource of every service** | There is no spelling for "any resource" but leaving the field out, so a slip reads like intent: an ALLOW `{"action": "http:GET"}` bound to `"*"` in the platform document permits every `GET` of every service, in every tenant, to anonymous callers too ([scenario](https://github.com/Ahoo-Wang/CoSec/tree/main/wiki/examples/no-resource)). Write the resource of every ALLOW. |
-| `condition` | [condition](#conditions) | always true | |
-| `onMissing` | `"indeterminate"` or `"nomatch"` | `"indeterminate"` | What an external attribute that cannot be fetched means ([External attributes](#external-attributes-and-onmissing)). Only for a condition that reads one. |
-| `onMissingConfirmed` | object | none | Who confirmed a DENY with `onMissing: "nomatch"`, and in which change: `{"by": {"tenant", "principal"}, "change"}`. Only the control plane writes it. |
+| `name` | string | `""` | Reported in decisions, traces, and `explain`. |
+| `effect` | `"allow"` or `"deny"` | required | Statement effect. |
+| `action` | [action pattern](#actions) or non-empty array | required | `"*"` matches every action. |
+| `resource` | [resource pattern](#resources), pattern object, or non-empty array | **every resource of every service** | Omitting `resource` matches all resources — e.g. an ALLOW `{"action": "http:GET"}` bound to `"*"` in `platform` permits every `GET` of every service across every tenant, including anonymous callers ([scenario](https://github.com/Ahoo-Wang/CoSec/tree/main/wiki/examples/no-resource)). Always specify `resource` on ALLOW statements. |
+| `condition` | [condition](#conditions) | always true | Guard condition. |
+| `onMissing` | `"indeterminate"` or `"nomatch"` | `"indeterminate"` | Behavior when an external attribute is unavailable ([External attributes](#external-attributes-and-onmissing)). Valid only when the condition reads an external attribute. |
+| `onMissingConfirmed` | object | none | Confirmation record for a DENY with `onMissing: "nomatch"`: `{"by": {"tenant", "principal"}, "change"}`. Written only by the control plane. |
 
-A DENY cannot name a bare resource type such as `order`: it would cover only the resource with an empty id. Write
-`order/**` for every order. Such a statement does not compile.
+A DENY cannot target a bare resource type such as `order` (it would match only the empty id); write `order/**`. Bare
+resource types on DENY fail compilation.
 
 ## Actions
 
 | Pattern | Matches |
 |---|---|
-| `service:verb` | That action only. |
-| `service:*` | Every verb of the service. |
+| `service:verb` | Exact action. |
+| `service:*` | Every verb of `service`. |
 | `*` | Every action. |
 
-There is no other wildcard. Service and verb compare exactly, case included (`http:get` is not `http:GET`). Neither
-may be empty or contain `:`, whitespace or control characters; a [reserved character](#reserved-characters), and `*`,
-`?`, `{` or `}` within a name, is written escaped (`http:M\!` for a method `M!`).
+No other wildcards exist. Matching is case-sensitive (`http:get` ≠ `http:GET`). Neither part may be empty or contain
+`:`, whitespace, or control characters; escape [reserved characters](#reserved-characters) and `*`, `?`, `{`, `}` inside
+a name (`http:M\!` for method `M!`).
 
-Where a request's action comes from:
+Action sources:
 
-- An HTTP request whose route is in the service's [route map](#route-maps) has that route's `service:verb` action and
-  typed resource. A HEAD request takes a HEAD route, and without one GET's.
-- Any other HTTP request has the action `http:<METHOD>` (the method as received, such as `http:GET`) on the resource
-  of type `http` whose id is its path. HEAD is decided as `http:GET`: it is GET without the content, and servers run the
-  GET handler for it, so `http:HEAD` matches no request, and a route map maps HEAD to a `service:verb` action. A method
-  holding a lower-case letter is `400` before anything is decided (`PIP-18`). So a statement or rate limit rule on
-  `http:HEAD`, or on an `http` verb with a lower-case letter (`http:get`), does not compile (`DOC-8`): a DENY on it
-  would deny nothing. Write `http:GET`, or the method in upper case. Statements on `service:verb` never match it, and statements on `http:*` never
-  match a mapped request.
-- A check in code names the action and resource itself ([Checks in code](../integration/checks.md)).
+- **Mapped HTTP request** ([route map](#route-maps)): uses the route's `service:verb` action and typed resource (`HEAD`
+  uses a `HEAD` route, else the matching `GET` route). Statements on `http:*` never match mapped requests.
+- **Unmapped HTTP request**: action `http:<METHOD>`, resource type `http` with id equal to the normalized path. `HEAD`
+  is evaluated as `http:GET`, and methods with lowercase letters are rejected with `400` before evaluation; therefore
+  `http:HEAD` and lowercase `http` verbs (such as `http:get`) fail compilation. Statements on `service:verb` never match
+  unmapped requests.
+- **Programmatic check**: caller specifies action and resource directly ([Checks in code](../integration/checks.md)).
 
-**A misspelt name matches nothing, and nothing says so.** The compiler checks the syntax of an action and of a resource
-type, not that anything produces them: no catalog lists services, verbs or resource types, only permission ids (RFC
-0005 §5.1). A DENY on `order:exprot`, or on a resource type no route map writes, compiles, publishes and denies nothing.
-Only `http:HEAD` and a lower-case `http` verb are refused (`DOC-8`), because there the system knows they match nothing.
-Hold each DENY to a scenario that shows it denying ([Prove it with a test](./testing.md#prove-it-with-a-test)), or try
-it with [a simulation](./testing.md#simulating-a-request) before it is published.
+**Typo caveat**: compilation validates action and resource syntax, not that any route map produces them (only
+`http:HEAD` and lowercase `http` verbs are rejected). Verify DENY rules with
+[scenarios](./testing.md#prove-it-with-a-test) or [simulate](./testing.md#simulating-a-request).
 
 ### Route maps
 
-A route map (`cosec-routes.json`, loaded from `cosec.authorization.routes.location`,
-[Configuration](../operations/configuration.md)) gives a service's HTTP routes their actions and typed resources:
+Loaded from `cosec.authorization.routes.location` (`cosec-routes.json`;
+[Configuration](../operations/configuration.md)), mapping HTTP routes to business actions and typed resources:
 
 ```json
 {
@@ -183,27 +171,28 @@ A route map (`cosec-routes.json`, loaded from `cosec.authorization.routes.locati
 }
 ```
 
-`path` is an [HTTP path pattern](#http-paths). `resource` is a typed resource whose segments are literals or variables
-of `path`. A route map loads whole or not at all: a map with no routes, a malformed route, or two routes of one method that the
-same request could match, fails startup. A captured value that holds `/` (a decoded `%2F`) would change the resource id's segments,
-so such a request is refused with `400`. A gateway loads no route map: its requests stay in the `http` namespace.
-`cosecServiceGenerator/routes` generates a route map from the service's OpenAPI document
-([Role permissions](./role-permissions.md#generating-a-catalog-from-openapi)).
+- `path` is an [HTTP path pattern](#http-paths); `resource` is a typed resource of literals and `path` variables.
+- Route maps load atomically: empty maps, malformed routes, or two routes of the same method that can match the same
+  request fail startup.
+- Captured values containing `/` (decoded `%2F`) are rejected with `400`.
+- Gateways load no route map (requests remain in `http`).
+- Generate from OpenAPI via `cosecServiceGenerator/routes`
+  ([Role permissions](./role-permissions.md#generating-a-catalog-from-openapi)).
 
 ## Resources
 
-A resource is a type and an id: `order` and `42` for `order/42`, `http` and `/orders/42` for an HTTP path.
+A resource has a type and an id: `(order, 42)` for `order/42`; `(http, /orders/42)` for an HTTP path.
 
 ### Typed resources
 
-`type`, or `type/segment/...`. Each segment is one of:
+Syntax: `type` or `type/segment/...`.
 
 | Segment | Matches |
 |---|---|
-| a literal | that text exactly, case included |
-| `*` | one non-empty segment |
-| `{name}` | one non-empty segment, captured as a [path variable](#path-variables) |
-| `**`, last only | any number of further segments, none included |
+| literal | Exact text, case-sensitive |
+| `*` | One non-empty segment |
+| `{name}` | One non-empty segment, captured as a [path variable](#path-variables) |
+| `**` (last segment only) | Zero or more trailing segments |
 
 | Pattern | `order` (empty id) | `order/42` | `order/42/items` |
 |---|---|---|---|
@@ -213,38 +202,38 @@ A resource is a type and an id: `order` and `42` for `order/42`, `http` and `/or
 | `order/**` | yes | yes | yes |
 | `order/*/items` | | | yes |
 
-Ids are split on `/` and compared as written: never decoded, never trimmed. The type cannot be `http`, and cannot
-contain `:`; no literal may contain whitespace or control characters, and `*`, `?`, `{`, `}` and the
-[reserved characters](#reserved-characters) are written escaped (`file/a\(1\).txt`).
+Ids split on `/` and compare literally (no decoding, no trimming). `type` cannot be `http` or contain `:`. Literals
+cannot contain whitespace or control characters; escape `*`, `?`, `{`, `}`, and
+[reserved characters](#reserved-characters) (`file/a\(1\).txt`).
 
 ### HTTP paths
 
-`http:path:<pattern>` matches a resource of type `http` whose id is the request path, as the pipeline normalized it
-([Web integration](../integration/web.md)). A pattern never meets an empty segment before the end of a path, an
-encoded `/` or a `\`, which the pipeline refuses with `400`. A trailing `/` is part of the path for an ALLOW and the
-platform boundary: `/admin` does not match `/admin/`, and `/admin/**` does. A DENY's and a rate limit rule's patterns do
-not count a trailing `/`, of the path or of the pattern (`PIP-35`): a DENY on `/orders/{id}` also matches
-`/orders/123/` (capturing `123`), one on `/orders/` also matches `/orders`; the root keeps its `/`. It matches what
-Spring's `PathPattern` matches, on this subset:
+`http:path:<pattern>` matches `http` resources after pipeline path normalization
+([Web integration](../integration/web.md)). Empty non-trailing segments, encoded `/`, and `\` are rejected with `400`
+before matching.
+
+Trailing `/` behavior:
+- **ALLOW and boundaries**: trailing `/` is significant (`/admin` does not match `/admin/`; `/admin/**` matches both).
+- **DENY and rate limit rules**: trailing `/` is ignored on both path and pattern (`/orders/{id}` matches
+  `/orders/123/` capturing `123`; `/orders/` matches `/orders`; root `/` keeps its `/`).
+
+Supported Spring `PathPattern` subset:
 
 | Element | Matches |
 |---|---|
-| a literal segment | that segment |
-| `?` | one character |
-| `*` within a segment | zero or more characters, as in `/files/*.pdf` |
-| `*` as a segment | one segment |
-| `{name}` | one segment, captured |
-| `**`, or `{*name}` | any number of segments, captured by `{*name}` as the rest of the path; only first or last, at most one per pattern. `/admin/**` also matches `/admin`. |
+| literal segment | Exact segment |
+| `?` | One character |
+| `*` inside a segment | Zero or more characters (e.g. `/files/*.pdf`) |
+| `*` as a whole segment | One segment |
+| `{name}` | One segment, captured |
+| `**` or `{*name}` | Zero or more segments (`{*name}` captures the rest); first or last only, at most one per pattern (`/admin/**` also matches `/admin`). |
 
-These do not compile: `{name:regex}`, an empty pattern, a segment that can match an empty value other than `*` alone
-(such as `{a}{b}` or `*{a}`), `{}` or `{*}`, and text that holds half of a surrogate pair without the other half (a
-character outside the Basic Multilingual Plane, such as an emoji, is written whole). A [reserved character](#reserved-characters)
-unescaped does not compile either, nor does a pattern that matches no request path (`DOC-15`): one holding a `\`
-(`PIP-14`), a `;` or a control character (`PIP-5`, `PIP-30`: the pipeline removes path parameters and refuses an encoded
-`;` or control character), a `.` or `..` segment (`PIP-5`), or a segment whose values hold more than 256 characters. A
-DENY written so would deny nothing.
+Rejected at compile time: `{name:regex}`, empty patterns, segments matching empty strings other than bare `*` (e.g.
+`{a}{b}`, `*{a}`), `{}` or `{*}`, unpaired UTF-16 surrogates, unescaped [reserved characters](#reserved-characters),
+and patterns that can match no normalized path (containing `\`, `;`, control characters, `.` or `..` segments, or
+segments exceeding 256 characters).
 
-A resource may be a pattern object with options, for `http:path:` patterns only:
+Pattern objects (valid for `http:path:` only):
 
 ```json
 { "pattern": "http:path:/Reports/{id}", "caseSensitive": false, "decodeAndParseSegments": true }
@@ -252,75 +241,48 @@ A resource may be a pattern object with options, for `http:path:` patterns only:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `caseSensitive` | `true` | `false` compares literals ignoring ASCII case. |
-| `decodeAndParseSegments` | `true` | `true` matches each segment by its percent-decoded value without `;` parameters; `false` by its text as received, except that `%2F` reads as `/`, and then it matches no path with a segment longer than 256 characters as received (`PIP-5`: the pipeline bounds a segment once decoded, and reading the encoded text costs its length). Only an ALLOW may set it `false` (`DOC-14`). |
-
-A DENY statement or a rate limit rule whose pattern sets `decodeAndParseSegments` to `false` does not compile (`DOC-14`).
-Such a pattern matches the path still percent-encoded, so it misses every encoded spelling of the path it names: a DENY
-on `http:path:/admin/**` written that way does not stop `GET /%61dmin/users`, which the backend serves as
-`/admin/users`. A rate limit rule written that way lets every encoded spelling escape its limit. Remove the option: a
-DENY or a rule matches the decoded path. An ALLOW keeps it, since one that matches less only narrows access.
-
-`caseSensitive` stays valid on a DENY, and is `true` by default: a DENY on `/admin/**` does not stop `/ADMIN/users`. If a
-backend behind the gateway routes paths ignoring case, write the DENY with `"caseSensitive": false`.
+| `caseSensitive` | `true` | `false` folds ASCII case on literals. Valid on DENY too (use `false` if backends route case-insensitively). |
+| `decodeAndParseSegments` | `true` | `true` matches percent-decoded segments without `;` path parameters; `false` matches raw segments (except `%2F` reads as `/` and raw segments > 256 characters never match). **Allowed on ALLOW only**: fails compilation on DENY and rate limit rules so percent-encoded spellings (e.g. `/%61dmin/users`) cannot bypass them. |
 
 ### Path pattern bounds
 
-What matching a document's patterns costs one request is bounded (`DOC-4`), as conditions are ([Limits](#limits)).
-A pattern over a bound does not compile:
+Fixed compile-time limits bounding per-request matching cost:
 
 | Bound | Limit |
 |---|---|
-| An `http:path:` pattern | at most 2,048 characters after `http:path:`, the longest path the pipeline accepts; an escape counts as the one character it writes |
-| A typed resource pattern | at most 2,058 characters, an escape counting as one |
-| A segment that mixes `*`, `?` or `{name}` with other text, such as `report-*.pdf` | at most 16 parts: each `*`, `?` and `{name}`, and each run of text between them. Consecutive `*` count once: `a**b` is `a*b` |
-| All such segments of one document, across its policies, boundaries and rate limit rules | at most 2,048 glob units in all: each segment's parts and the characters of its text, so `report-*.pdf` is 3 parts and 11 characters, 14 units. A segment after a leading `**` or `{*name}` counts twice, and so does a rate limit rule whose `key` reads a captured variable |
+| `http:path:` pattern length | ≤ 2,048 characters after `http:path:` (escapes count as 1 character) |
+| Typed resource pattern length | ≤ 2,058 characters (escapes count as 1 character) |
+| Mixed glob segment (`*`, `?`, or `{name}` mixed with text, e.g. `report-*.pdf`) | ≤ 16 parts (each wildcard/capture and literal run; consecutive `*` collapse: `a**b` → `a*b`) |
+| Total glob units per document (policies, boundaries, rate limits) | ≤ 2,048 units (per mixed segment: `parts + literalChars`, e.g. `report-*.pdf` = 3 + 11 = 14). Segments after a leading `**`/`{*name}` and rate limit rules keyed on a captured variable count twice. |
 
-A literal segment, `*` or `{name}` as a whole segment, `**` and `{*name}` cost nothing: only a segment mixing them with
-text is matched by searching, and its text may be compared at every position of the request's segment, so a character
-costs as much as a part. A segment after a leading `**` is tried against two segments, and a rule keyed by a captured
-variable is matched and then captured: hence they count twice. The bounds are fixed in 8.0. On the data plane a stored
-document over them is installed as failed, so the requests that read it fail closed.
-
-Each policy is evaluated at most once per pass for each document that binds it, plus one evaluation for the
-attachments, however many of its bindings apply (`ALG-9`). So the budget bounds what matching one document's patterns
-costs a request: a document that spends all of it on patterns that are candidates for every path costs about 0.5 ms
-per request at worst, and about twice that when its policies are attached as well, for a path segment of 256
-characters, the longest the pipeline accepts (`GlobBoundBenchmark`, its worst inputs, on a CI runner). The worst is a
-segment of surrogate pairs, such as emoji, against `?` and `*`; with ASCII it is about 0.33 ms. It allocates the
-values it captures: about 0.25 MB per request with ASCII values, and about 0.6 MB with values outside Latin-1. A shadow window evaluates its candidate document as well,
-within a budget of its own.
+Pure literal segments, whole-segment `*`/`{name}`, `**`, and `{*name}` cost 0 units. Stored documents exceeding these
+bounds fail installation and fail closed. Each policy evaluates at most once per pass per binding document (plus once
+for attachments), keeping worst-case matching bounded (~0.5 ms per request at max budget on 256-char segments).
 
 ### Reserved characters {#reserved-characters}
 
-`[ ] ( ) | ! ^ $ \` are reserved for a later pattern syntax (classes, groups and alternatives, negation, anchors, the
-escape itself), in every pattern a document or a route map holds: an `http:path:` pattern, a typed resource pattern, an
-action pattern, a route's path, and the literal segments of a route's resource template. Unescaped, each is a compile
-error naming the character and its position (`DOC-15`). So a pattern written for a later syntax never compiles here as
-a literal that matches nothing: a DENY that relied on it would otherwise be void on an instance of this version.
+`[ ] ( ) | ! ^ $ \` are reserved in all patterns (HTTP paths, typed resources, actions, route paths, and route resource
+literals). Any unescaped occurrence fails compilation with the character and position.
 
-A backslash writes a character as text: `\` followed by one of `[ ] ( ) | ! ^ $ \ * ? { }` is that character, and
-followed by anything else is a compile error. An escaped `*`, `?` or `{` is never a wildcard or a capture. In the
-service or the verb of an action, `*`, `?`, `{` and `}` are written escaped too: an action has no wildcard within a name.
+Escape with `\` before any of `[ ] ( ) | ! ^ $ \ * ? { }`; any other escape fails compilation. Escaped `*`, `?`, `{`,
+`}` match literally (required inside action service/verb names).
 
-| You mean | Write | In JSON |
+| Intended match | Pattern | JSON string |
 |---|---|---|
 | `/odata/$metadata` | `http:path:/odata/\$metadata` | `"http:path:/odata/\\$metadata"` |
 | `/files/a(1).txt` | `http:path:/files/a\(1\).txt` | `"http:path:/files/a\\(1\\).txt"` |
 | `/Products(42)`, capturing `42` | `http:path:/Products\({id}\)` | `"http:path:/Products\\({id}\\)"` |
-| a segment that is `*` | `http:path:/files/\*` | `"http:path:/files/\\*"` |
-| the action of the method `M!` | `http:M\!` | `"http:M\\!"` |
+| literal `*` segment | `http:path:/files/\*` | `"http:path:/files/\\*"` |
+| HTTP method `M!` | `http:M\!` | `"http:M\\!"` |
 
-An escaped character matches that character in the request path once decoded, as every literal does: `\(` matches
-`(` and `%28`. A path pattern cannot escape `\` itself, since no request path holds one (`PIP-14`); a typed resource
-and an action can. The length bounds count an escape as the character it writes. `cosec-migrate` escapes a 7.x path
-pattern's reserved characters, which 7.x read as text, and `cosec-openapi` escapes every such character of a spec path
-outside its templates, `*` and `?` included.
+Escaped characters match their decoded equivalents (`\(` matches `(` and `%28`). HTTP path patterns cannot escape `\`
+(no request path contains `\`); typed resources and actions can. `cosec-migrate` escapes reserved characters from 7.x
+patterns, and `cosec-openapi` escapes literals outside OpenAPI templates.
 
 ## Path variables
 
-`{name}` in a typed or HTTP pattern, and `{*name}` in an HTTP pattern, capture a variable. Only the statement whose
-pattern captured it can read it, as `resource.var.<name>`, in its own condition or a rate limit rule's `key`:
+`{name}` (typed or HTTP) and `{*name}` (HTTP) capture a variable readable only by that statement's `condition` or rate
+limit rule's `key` as `resource.var.<name>`:
 
 ```json
 {
@@ -332,26 +294,19 @@ pattern captured it can read it, as `resource.var.<name>`, in its own condition 
 }
 ```
 
-- Every resource pattern of the statement must capture the variable it reads, or the statement does not compile: a
-  variable some pattern does not capture would read as absent, and a DENY written against it would silently miss.
-  A policy condition cannot read any variable.
-- A statement with several resource patterns means exactly what one statement per pattern would mean. When a path
-  matches more than one of them, the condition is tested against each matching pattern's captures, in the order the
-  patterns are written, and the statement matches if it holds under any one. If it holds under none and testing one
-  of them failed, the statement fails: a DENY makes the decision Indeterminate, an ALLOW counts as no match. So the
-  order of the patterns never changes the decision. With `"resource": ["http:path:/files/{*p}", "http:path:/{*p}"]`
-  and `{ "prefix": ["resource.var.p", "/files/secret"] }`, `GET /files/secret/x` matches through the second pattern,
-  although the first captures `/secret/x`.
-- A rate limit rule whose `key` reads a variable takes the value from the first pattern, in written order, under
-  whose captures the rule's condition holds.
-- A name is a Java identifier that may also contain `-`, and is captured once per pattern.
-- A captured value is the segment's decoded value (`{*name}`: the rest of the path). A value is only ever compared:
-  it never becomes part of a pattern, so a principal id of `**` cannot widen anything.
+- **Universal capture**: every resource pattern on the statement must capture every `resource.var.<name>` it reads, or
+  compilation fails. Policy-level conditions cannot read path variables.
+- **Multiple resource patterns**: equivalent to one statement per pattern. The condition runs against each matching
+  pattern's captures in written order and matches if any holds; if none holds and any evaluation errored, the statement
+  errors (DENY → Indeterminate, ALLOW → no match), so pattern order never changes the decision.
+- **Rate limit `key`**: uses the first pattern (in written order) whose captures satisfy the rule's condition.
+- **Naming & values**: Java identifier plus `-`, captured at most once per pattern. Captured values are decoded segment
+  values (`{*name}`: rest of path) and are only compared, never interpreted as patterns.
 
 ## Conditions
 
-A condition is a JSON object with exactly one operator; `ignoreCase` may stand beside `eq` and `prefix`. Every
-attribute path and every operand type is checked when the document compiles.
+A JSON object with exactly one operator (`ignoreCase` may accompany `eq` or `prefix`). All paths and operand types are
+checked at compile time.
 
 ```json
 { "and": [
@@ -366,134 +321,113 @@ attribute path and every operand type is checked when the document compiles.
 
 | Operator | Form | True when | Attribute types |
 |---|---|---|---|
-| `eq` | `[attribute, literal]` | the value equals the literal. With `"ignoreCase": true` (String only), ignoring ASCII case ([Case folding](#case-folding)). An Ip attribute compares with an address. | String, Bool, Ip |
-| `eq` | `[attribute, {"attr": attribute}]` | both values are present and equal; both attributes have the same type | String, Bool, Ip |
-| `in` | `[attribute, [literals]]` | the value is one of the literals: 1 to `maxInValues` of them | String, Bool, Ip |
-| `in` | `[literal, attribute]` | the set holds the string literal | Set |
-| `prefix` | `[attribute, "text"]` | the value starts with the text; `ignoreCase` allowed ([Case folding](#case-folding)). On a Labels attribute, whole labels: `com.example` matches `example.com` and `api.example.com`, not `badexample.com`. | String, Labels |
-| `cidr` | `[attribute, ["block", ...]]` | the address is in one of the IPv4 or IPv6 blocks: 1 to `maxCidrBlocks` | Ip |
-| `time` | `{...}` | the request time is in the window ([Time conditions](#time-conditions)) | |
-| `exists` | `"attribute"` | the attribute is present (for Labels, its host is) | any |
-| `and` | `[conditions]` | all are true; at least one, left to right, stops at the first false | |
-| `or` | `[conditions]` | any is true; at least one, left to right, stops at the first true | |
-| `not` | `condition` | the condition is false | |
+| `eq` | `[attribute, literal]` | Value equals literal. `"ignoreCase": true` (String only) folds ASCII case ([Case folding](#case-folding)). | String, Bool, Ip |
+| `eq` | `[attribute, {"attr": attribute}]` | Both values present and equal (same type). | String, Bool, Ip |
+| `in` | `[attribute, [literals]]` | Value is in list (1..`maxInValues`). | String, Bool, Ip |
+| `in` | `[literal, attribute]` | Set contains string literal. | Set |
+| `prefix` | `[attribute, "text"]` | Value starts with text (`ignoreCase` allowed on String). On `Labels`, matches whole labels (`com.example` matches `example.com` and `api.example.com`, not `badexample.com`). | String, Labels |
+| `cidr` | `[attribute, ["block", ...]]` | IP is in one of the IPv4/IPv6 CIDR blocks (1..`maxCidrBlocks`). | Ip |
+| `time` | `{...}` | Request time falls in window ([Time conditions](#time-conditions)). | |
+| `exists` | `"attribute"` | Attribute is present (for `Labels`, its host is present). | any |
+| `and` | `[conditions]` | All true (≥ 1, short-circuits left to right on first false). | |
+| `or` | `[conditions]` | Any true (≥ 1, short-circuits left to right on first true). | |
+| `not` | `condition` | Operand is false. | |
 
-Literals are JSON strings or booleans, never numbers; a string is never read as a boolean. There is no `true` or
-`false` condition: leave `condition` out instead.
+Literals are JSON strings or booleans only (never numbers; strings are never coerced to booleans). There is no `true`
+or `false` condition; omit `condition` instead.
 
 ### Case folding
 
-`ignoreCase` folds the ASCII letters `A` to `Z` and nothing else: `Ärzte` does not match `ärzte`. So with a literal that
-holds a letter beyond ASCII, the comparison matches fewer spellings than it reads. Where that lets a request through,
-the document does not compile (`DOC-9`):
+`ignoreCase` folds only ASCII `A`–`Z` (`Ärzte` does not match `ärzte`, and U+212A `K` / U+017F `ſ` do not match ASCII
+`k`/`s`). A non-ASCII letter with `ignoreCase` fails compilation wherever missing a spelling could widen access:
 
-- a DENY statement's condition, outside a `not` (or under two);
-- an ALLOW statement's condition under a `not`, where missing a spelling makes the ALLOW match more;
-- a rate limit rule's condition, which matches as a DENY's does;
-- a policy condition, in the direction of each statement it guards: outside a `not` when the policy has a DENY, under a
-  `not` when it has an ALLOW.
+- a DENY condition at even `not` depth (0, 2, …);
+- an ALLOW condition at odd `not` depth;
+- a rate limit rule condition (same polarity as DENY);
+- a policy condition in the polarity of each statement it guards.
 
-The message names a spelling the fold misses. List every spelling in an `in` without `ignoreCase` (for `prefix`, an
-`or` of one `prefix` per spelling). In the other direction, an ALLOW that matches fewer spellings only grants less: it
-compiles, and the control plane's validation reports a warning. A literal of ASCII letters folds every ASCII spelling
-it reads, and `ignoreCase` on it compiles anywhere. The fold does not cover characters beyond ASCII that other case
-rules fold to an ASCII letter: U+212A KELVIN SIGN (`K`) is not `k`, and U+017F LATIN SMALL LETTER LONG S (`ſ`) is not
-`s`. A value that holds them does not match a literal of ASCII letters, with or without `ignoreCase`.
+List all spellings explicitly with `in` (or `or` of `prefix`) without `ignoreCase`. In the narrowing direction (e.g.
+positive ALLOW), it compiles and control-plane validation emits a warning. Pure-ASCII literals with `ignoreCase`
+compile anywhere.
 
 ### Attributes
 
 | Attribute | Type | Value |
 |---|---|---|
-| `subject.id` | String | The principal id; absent for an anonymous principal, which has no id in a document. A literal compared with it never begins with `(` (`DOC-11`): to tell anonymous from signed-in requests, use `subject.authenticated`. |
-| `subject.tenant` | String | The request's tenant: the principal's, `(0)` when anonymous. |
+| `subject.id` | String | Principal id; absent for anonymous principals. Literals compared to it must not start with `(` (use `subject.authenticated` instead). |
+| `subject.tenant` | String | Request tenant (`(0)` when anonymous). |
 | `subject.authenticated` | Bool | Whether a credential was accepted. |
-| `subject.roles` | Set | The principal's role ids, in any space. |
-| `subject.scopedRoles` | Set | Its roles as claimed: `role` in the default space, `role@space` in another. |
-| `subject.attributes.<name>` | String | The token's `attributes` claim entry, as text ([Authentication](../integration/authentication.md)). |
+| `subject.roles` | Set | Principal's bare role ids across all spaces. |
+| `subject.scopedRoles` | Set | Roles as claimed: `role` (default space) or `role@space`. |
+| `subject.attributes.<name>` | String | Token `attributes` entry as text ([Authentication](../integration/authentication.md)). |
 | `scope.tenant` | String | Same as `subject.tenant`. |
-| `scope.app` | String | The request's app; absent when it has none. |
-| `scope.space` | String | The request's space; `""` for the default space. |
-| `scope.roles` | Set | The principal's roles in the request's space. |
-| `action.service`, `action.verb` | String | The two parts of the action. |
-| `resource.type`, `resource.id` | String | The two parts of the resource. |
-| `resource.attributes.<name>` | String | Does not compile (`DOC-10`): nothing on the request path, in a check, or in the control plane's `simulate` and `explain` gives a resource attributes, so a DENY on one would deny nothing. Put the facts in the resource id and read them as `resource.var.<name>` ([Object-level rules](../integration/checks.md#object-level-rules)). |
-| `resource.var.<name>` | String | A [path variable](#path-variables). |
-| `environment.ip` | Ip | The client address ([Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)). Absent when the host reported none. When it reported something that is no address (a proxy wrote `unknown`), it is unavailable, never absent: a statement that reads it is decided as one whose external attribute is missing under `onMissing: indeterminate`, so a DENY on it is `503` (`PIP-17`). |
-| `environment.time` | Instant | The request time; only `time` reads it. |
-| `environment.device` | String | The `CoSec-Device-Id` parameter; absent when empty. |
+| `scope.app` | String | Request app; absent if none. |
+| `scope.space` | String | Request space (`""` for default space). |
+| `scope.roles` | Set | Principal's roles in the request's space. |
+| `action.service`, `action.verb` | String | Service and verb parts of the action. |
+| `resource.type`, `resource.id` | String | Type and id parts of the resource. |
+| `resource.attributes.<name>` | String | **Compile error**: nothing populates resource attributes; encode facts in the resource id and read `resource.var.<name>` ([Object-level rules](../integration/checks.md#object-level-rules)). |
+| `resource.var.<name>` | String | Captured [path variable](#path-variables). |
+| `environment.ip` | Ip | Client IP ([Client IP behind proxies](../integration/web.md#client-ip-behind-proxies)). Absent if unreported; if host reports a non-IP string (e.g. `unknown`), treated as unavailable under `onMissing: indeterminate` (DENY → `503`). |
+| `environment.time` | Instant | Request timestamp; readable only by `time`. |
+| `environment.device` | String | `CoSec-Device-Id` parameter; absent when empty. |
 | `environment.blocked` | Bool | Whether the blacklist blocks the request. |
-| `http.header.<name>` | String | The request header `<name>`; absent when the request has none. See [Headers](#headers). |
-| `http.origin`, `http.referer` | String | The `Origin` and `Referer` headers, read as `http.header.*` is. |
-| `http.origin.host`, `http.referer.host` | String | The host of the `Origin` and `Referer` URLs, in lower case and without a trailing dot (`evil.com.` is the DNS name `evil.com`, so it reads `evil.com`, and its labels are `com.evil`); absent when the value is not a URL with a host. |
-| `http.origin.host.labels`, `http.referer.host.labels` | Labels | That host's labels, reversed (`api.example.com` is `com.example.api`), in lower case; for `prefix`. |
-| `request.attributes.<name>` | String | What the host knows about the request besides HTTP. The gateway sets `request.attributes.cosec.audit.routeId`, the id of the route the request came through, and `request.attributes.cosec.identity.forward`: `true` on a route that receives the forwarded identity (a `lb://` route, or one whose metadata says `cosec-identity: true`), `false` on any other; WebFlux and WebMvc set none. |
-| `ext.<provider>.<name>` | declared | An [external attribute](#external-attributes-and-onmissing). |
+| `http.header.<name>` | String | Request header `<name>`; absent if not sent ([Headers](#headers)). |
+| `http.origin`, `http.referer` | String | `Origin` and `Referer` headers. |
+| `http.origin.host`, `http.referer.host` | String | Lowercase host of `Origin`/`Referer` URL without trailing dot (`evil.com.` → `evil.com`); absent if not a URL with a host. |
+| `http.origin.host.labels`, `http.referer.host.labels` | Labels | Reversed lowercase host labels (`api.example.com` → `com.example.api`); for `prefix`. |
+| `request.attributes.<name>` | String | Host-supplied non-HTTP request attributes. Gateway sets `request.attributes.cosec.audit.routeId` (route id) and `request.attributes.cosec.identity.forward` (`true` on forwarded-identity routes: `lb://` or metadata `cosec-identity: true`; `false` otherwise). WebFlux and WebMvc set none. |
+| `ext.<provider>.<name>` | declared | [External attribute](#external-attributes-and-onmissing). |
 
-A path outside this table does not compile.
+Any attribute path outside this table fails compilation.
 
 ### Headers
 
-A header name is an ASCII token (RFC 9110: letters, digits and ``!#$%&'*+-.^_`|~``), and any other name does
-not compile. Names are case-insensitive, folding ASCII letters only, on the document and the request side alike:
-`http.header.X-Team` is `http.header.x-team`, and no Unicode case mapping makes two names meet.
+Header names must be ASCII tokens (RFC 9110: letters, digits, ``!#$%&'*+-.^_`|~``) and fold ASCII case only
+(`http.header.X-Team` = `http.header.x-team`).
 
-No attribute reference can read a header that carries a credential: `http.header.authorization`,
-`proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` and `cosec-identity`, in any case. That covers a condition
-and a rate limit rule's `key` alike. A document with such a reference does not compile, through the control plane and
-`cosec-migrate` alike. A DENY with `prefix` on `authorization` would let a document's author learn another principal's
-token one character at a time, and a key on it would count requests per token. `cosec-identity` is what a gateway forwards to the services behind it; at the
-gateway it is only the client's claim. The list is fixed
+**Blocked credential headers**: conditions and rate limit `key`s cannot read `authorization`, `proxy-authorization`,
+`cookie`, `set-cookie`, `x-api-key`, `cosec-identity`
 ([`ConditionChecker.CREDENTIAL_HEADERS`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/model/src/main/kotlin/me/ahoo/cosec/model/condition/ConditionChecker.kt)),
-plus the header the host reads API keys from, when `cosec.pipeline.api-key-header` renames it: the starter compiles
-every document, on the data plane and in the control plane, with that header refused too, and the pipeline never reads
-it for a condition.
+or the custom header set by `cosec.pipeline.api-key-header` (in any case). Any document referencing them fails
+compilation.
 
-A header sent more than once reads as its value when every copy is the same. When the copies differ, the header has no
-single value, and the first or last copy never decides: the pipeline answers the request `400` `invalid-request`
-before evaluating it, when any statement, policy condition, boundary or rate limit `key` of the documents the request
-is decided on reads that header (`PIP-12`). It does so whatever the statement's effect and whether it could apply to
-the request, so the answer tells a client neither that a DENY reads the header nor which.
+**Duplicate headers**: identical copies yield that value. Conflicting copies cause `400` (`invalid-request`) before
+evaluation whenever any statement, policy condition, boundary, or rate limit `key` in the request's documents reads
+that header (regardless of effect or match, preventing oracle leaks).
 
 ### Matching roles
 
-Roles grant permissions through [role bindings](./role-permissions.md), not conditions. When a condition needs a
-role, test the set:
+Prefer [role bindings](./role-permissions.md) over conditions for role grants. When a condition must inspect roles:
 
 ```json
 { "in": ["auditor", "scope.roles"] }
 ```
 
-`scope.roles` holds the roles of the request's space only, which is usually what you mean; `subject.roles` holds a
-role whatever space it is in; `subject.scopedRoles` holds `role@space` strings. An anonymous principal has no roles.
+Use `scope.roles` for the request's space, `subject.roles` across all spaces, or `subject.scopedRoles` for `role@space`
+entries. Anonymous principals have empty role sets.
 
 ### Absent values
 
-An attribute is absent when the request has no value for it, such as `subject.id` of an anonymous principal or
-`scope.app` of a request without an app.
+An attribute is absent when the request has no value (e.g. `subject.id` for anonymous callers, `scope.app` without an
+app). Anonymous principal id `(0)` is never visible to documents: comparing `subject.id` against any literal starting
+with `(` fails compilation; use `{"eq": ["subject.authenticated", false]}`.
 
-The anonymous principal's id is `(0)` in a security context and a decision event, but a document never sees it:
-`{"eq": ["subject.id", "(0)"]}` would never match, and `{"not": {"eq": ["subject.id", "(0)"]}}` would match every
-anonymous request. Neither compiles (`DOC-11`); write `{"eq": ["subject.authenticated", false]}` for anonymous requests
-and `true` for signed-in ones.
-
-- `eq`, `in`, `prefix`, `cidr` and `time` are false for an absent value; `exists` is false.
-- Absent is equal to nothing: not to `""`, and not to another absent value.
-- `not` is plain negation, so `not` over a comparison with an absent value is true. A DENY written as
-  `{"not": {"eq": [...]}}` also matches requests where the attribute is absent.
+- `eq`, `in`, `prefix`, `cidr`, `time`, and `exists` evaluate to `false` on absent values.
+- Absent equals nothing (neither `""` nor another absent value).
+- `not` negates normally, so `{"not": {"eq": [...]}}` evaluates to `true` when the attribute is absent.
 
 ### Time conditions
 
-`time` reads `environment.time`.
+`time` evaluates `environment.time`. At least one of `notBefore`, `notAfter`, `daysOfWeek`, or `from`/`to` is required.
 
 | Field | Meaning |
 |---|---|
-| `notBefore` | ISO date-time; the condition is false before it. Without an offset, read in `zone`. |
-| `notAfter` | ISO date-time; false from it on. Must be after `notBefore`. |
-| `zone` | Time zone id: `UTC` (the default), an offset such as `+08:00` or `UTC+8`, or a region such as `Asia/Shanghai`. |
-| `daysOfWeek` | Non-empty array of `MON` … `SUN`, spelled exactly so: any other case or name does not compile. |
-| `from`, `to` | Time of day `HH:mm`, `HH:mm:ss` or `HH:mm:ss.fff`; both or neither, and not equal. The window is `[from, to)`. When `from` is after `to` it crosses midnight, and its early-morning part belongs to the day it started on. |
-
-At least one of `notBefore`, `notAfter`, `daysOfWeek` or `from`/`to` is required.
+| `notBefore` | ISO date-time; false before it (interpreted in `zone` if offset omitted). |
+| `notAfter` | ISO date-time; false at or after it. Must be after `notBefore`. |
+| `zone` | Time zone id: `UTC` (default), offset (`+08:00`, `UTC+8`), or region (`Asia/Shanghai`). |
+| `daysOfWeek` | Non-empty array of uppercase `MON` … `SUN`. |
+| `from`, `to` | Time of day (`HH:mm`, `HH:mm:ss`, or `HH:mm:ss.fff`); both or neither, must not be equal. Window is `[from, to)`. When `from > to`, crosses midnight and the post-midnight span belongs to the start day. |
 
 ```json
 { "time": { "zone": "Asia/Shanghai", "daysOfWeek": ["MON", "TUE", "WED", "THU", "FRI"], "from": "09:00", "to": "18:00" } }
@@ -501,246 +435,211 @@ At least one of `notBefore`, `notAfter`, `daysOfWeek` or `from`/`to` is required
 
 ### External attributes and onMissing
 
-`ext.<provider>.<name>` attributes come from an `AttributeProvider` ([Extending](../architecture/extending.md)),
-fetched only for requests whose candidate statements read them. Their type is declared: `string`, `bool`,
-`stringSet` or `ip`. A path no provider and no platform [`attributes`](#limits-and-attributes) entry declares does not
-compile. Every instance compiles against both its own providers and the platform's `attributes`, and so does the
-control plane when it checks a change; the providers must therefore be the same on every host
-([Testing policies](./testing.md#trying-changes-in-shadow-mode)).
+`ext.<provider>.<name>` attributes are supplied by an `AttributeProvider` ([Extending](../architecture/extending.md)),
+fetched only when candidate statements reference them. Declared types: `string`, `bool`, `stringSet`, `ip`. Unregistered
+paths (neither a provider nor platform [`attributes`](#limits-and-attributes)) fail compilation. Keep provider sets
+identical across all hosts and the control plane ([Shadow mode](./testing.md#trying-changes-in-shadow-mode)).
 
-A provider may return no value (absent, as above), or fail, time out or not be asked: then the attribute is
-*missing*, and the statement's `onMissing` decides:
+When a provider returns no value, the attribute is *absent*. When a provider fails, times out, or is not invoked, the
+attribute is *missing* and `onMissing` applies:
 
 | `onMissing` | DENY | ALLOW |
 |---|---|---|
-| `indeterminate` (default) | The decision is Indeterminate (`503`) unless another DENY matches. | Skipped. If nothing else permits, the decision is Indeterminate (`503`), not a deny. |
-| `nomatch` | The DENY does not match: it lapses while the attribute is missing. Compiles only with `onMissingConfirmed`, which the control plane writes when the change's author confirms it ([Testing policies](./testing.md#changes)). | Skipped, and the request is decided without it. |
+| `indeterminate` (default) | Decision becomes Indeterminate (`503`) unless another DENY matches. | Skipped; if nothing else permits, decision is Indeterminate (`503`). |
+| `nomatch` | DENY does not match while missing. Requires `onMissingConfirmed` (written by the control plane after author confirmation; [Changes](./testing.md#changes)). | Skipped; request decided without it. |
 
-A missing attribute never turns a Deny or Indeterminate into a Permit, except through a confirmed `nomatch` DENY.
+A missing attribute never turns Deny or Indeterminate into Permit, except via a confirmed `nomatch` DENY.
 
 ### Limits
 
-Every condition is bounded when it compiles. The platform document sets the bounds for every document
-([`limits`](#limits-and-attributes)); absent ones are the defaults.
+Compile-time bounds on every condition, configurable in the platform document's [`limits`](#limits-and-attributes):
 
 | Limit | Default | Bounds |
 |---|---|---|
-| `maxNodes` | 64 | Nodes of one condition. |
+| `maxNodes` | 64 | Nodes in one condition. |
 | `maxDepth` | 8 | Nesting depth of one condition. |
-| `maxInValues` | 1024 | Literals of one `in`, and days of one `time`. |
-| `maxCidrBlocks` | 256 | Blocks of one `cidr`. |
+| `maxInValues` | 1024 | Literals in one `in`, or entries in `time.daysOfWeek`. |
+| `maxCidrBlocks` | 256 | Blocks in one `cidr`. |
 | `maxLiteralBytes` | 1024 | UTF-8 bytes of one literal or attribute path. |
-| `maxCost` | 256 | The sum of node weights of one condition: `and`, `or`, `not`, `exists` 1; `eq`, `prefix` 2; `in`, `cidr` 4; `time` 8. |
+| `maxCost` | 256 | Sum of node weights: `and`/`or`/`not`/`exists` = 1; `eq`/`prefix` = 2; `in`/`cidr` = 4; `time` = 8. |
 
 ## Ids and special values {#ids-and-special-values}
 
-What an id may be, by kind, and the values CoSec gives a meaning. Every id is text without an unpaired UTF-16 surrogate
-(`IDN-10`): a Redis key could not tell it from another id.
+Every id in a document must exclude control characters (`U+0000`–`U+001F`, `U+007F`–`U+009F`) and unpaired UTF-16
+surrogates (covering policy ids, statement names, binding ids/subjects/app/space/policy, boundaries, role
+ids/app/space/permissions, catalog permission ids, external attribute paths, condition/rate-limit attribute paths, and
+path variable names). Violations fail compilation with escaped output (e.g. `\u000A`). Display fields (`name`,
+`description`) allow arbitrary well-formed text, including emoji surrogate pairs.
 
-No id a document writes holds a control character (U+0000 to U+001F, U+007F to U+009F) or an unpaired surrogate
-(`DOC-13`). An id reaches plain-text log lines, metric tags, audit events and problem bodies, and one holding a line
-break would forge a line on every host that prints it. That covers policy ids and statement names, binding ids, a
-binding's subject, app, space and policy, the boundary a document names, role ids with their app, space and listed
-permissions, catalog permission ids, the external attributes the platform declares, the attribute paths a condition or
-a rate limit key reads, and path variable names. Such a document does not compile, and the error shows the id escaped
-(`\u000A`). Display text is not an id: a role's or a catalog entry's `name` and `description`, and a catalog group's
-`name`, may hold any text. A surrogate pair, such as an emoji, is a character like any other.
-
-| Kind | May be | Refused |
+| Kind | Allowed | Rejected |
 |---|---|---|
-| Tenant, app | Up to 128 characters, one path segment of the control plane's resources | Blank, `*`, `:`, `/`, a control character (`SCP-13`) |
-| Principal | A non-empty string, unique within its tenant | An id beginning with `(` in a token (`IDN-12`) |
-| Space | Any string, `""` for the default space | `*`, and an id beginning with `(`: not as the space of a request, nor of a binding or a role |
-| Role | A string | `*` and `@`, which separates a membership's role and space |
+| Tenant, app | ≤ 128 chars, single path segment | Blank, `*`, `:`, `/`, control chars, unpaired surrogates |
+| Principal | Non-empty string, unique per tenant | Starting with `(` in tokens or bindings |
+| Space | Any string (`""` = default space) | `*`, starting with `(` |
+| Role | Non-empty string | `*`, `@` |
 
-| Value | Where | Means |
+| Reserved value | Where | Meaning |
 |---|---|---|
-| `*` | a binding's `subject`, `app` and `space`; a pattern | Any, and only that: an id is never `*` |
-| `(0)` as a tenant | tenant documents, a security context | The default tenant, for anonymous principals and credentials without a tenant |
-| `(0)` as a principal | a security context, a decision event | The anonymous principal. A document never sees it: it has no `subject.id`, and nothing may compare with it ([Absent values](#absent-values)) |
-| `(platform)` | a tenant id | The platform tenant, the system's operators |
-| `""` | `scope.space`, a binding's `space`, a claim without `@` | The default space |
-| `(default)` | the control plane's resource names, such as `scope/<tenant>/<app>/(default)` | The default space, spelled for a resource name; no request selects it |
-| `cosec:…` | policy ids | CoSec's own policies ([Built-in policies](../guide/security-model.md#built-in-policies)) |
+| `*` | Binding `subject`, `app`, `space`; patterns | Wildcard ("any"); never a literal id |
+| `(0)` (tenant) | Tenant documents, security context | Default tenant (anonymous callers and tenantless credentials) |
+| `(0)` (principal) | Security context, decision events | Anonymous principal (not visible to documents; see [Absent values](#absent-values)) |
+| `(platform)` | Tenant id | Platform tenant (system operators) |
+| `""` | `scope.space`, binding `space`, role claims without `@` | Default space |
+| `(default)` | Control-plane resource names (`scope/<tenant>/<app>/(default)`) | Resource-name spelling of default space; never a request space |
+| `cosec:…` | Policy ids | [Built-in policies](../guide/security-model.md#built-in-policies) |
 
-Every id that begins with `(` is CoSec's ([Concepts](../guide/concepts.md#tenant)).
+All ids starting with `(` are reserved for CoSec ([Concepts](../guide/concepts.md#tenant)).
 
 ## Bindings
 
-A binding says: *subject* is subject to *policy* in *app* and *space*.
+A binding attaches a `policy` to a `subject` within an `app` and `space`.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | Unique in its document. The control plane refuses new ids that start with `cosec:`, `g:` or `r:`. |
-| `subject` | `"*"` or object | required | Who: see below. |
-| `app` | string | required | An app id, or `*` for any app. Never empty. |
-| `space` | string | required | A space id, `""` for the default space, or `*` for any space. A space id beginning with `(` is CoSec's, and a binding in one does not compile. |
-| `policy` | string | required | The policy id. |
-| `expiresAt` | string | none | An ISO-8601 instant. From then on the binding does not apply. |
-| `breakGlass` | boolean | `false` | A break-glass binding ([security model](../guide/security-model.md)). |
+| `id` | string | required | Unique in its document. Control plane refuses new ids starting with `cosec:`, `g:`, `r:`, or `role:`. |
+| `subject` | `"*"` or object | required | Grant target (table below). |
+| `app` | string | required | App id or `*` (never empty). |
+| `space` | string | required | Space id, `""` (default space), or `*` (any space). Cannot start with `(`. |
+| `policy` | string | required | Policy id. |
+| `expiresAt` | string | none | ISO-8601 instant after which the binding stops applying. |
+| `breakGlass` | boolean | `false` | Break-glass binding ([Security model](../guide/security-model.md)). |
 
-`app` and `space` compare exactly, case included; `*` means any and only that.
+`app` and `space` compare case-sensitively.
 
-| Subject | Platform | App | Tenant |
+| `subject` | Platform | App | Tenant |
 |---|---|---|---|
-| `"*"`: anyone, anonymous principals included | yes | | yes |
-| `{"principal": "<id>", "tenant": "<tenant>"}` | yes, `tenant` required | | yes, `tenant` may be left out (this tenant) |
-| `{"role": "<id>"}`, optional `"tenant"` | | yes; no `tenant`: any tenant | yes; no `tenant`: this tenant |
+| `"*"` (`Anyone`, including anonymous) | yes | | yes |
+| `{"principal": "<id>", "tenant": "<tenant>"}` | yes (`tenant` required) | | yes (`tenant` optional; defaults to this tenant) |
+| `{"role": "<id>"}` (optional `"tenant"`) | | yes (no `tenant` = any tenant) | yes (no `tenant` = this tenant) |
 
-A binding that names another tenant in a tenant document, an app document binding scoped to another app, and a role
-binding in the platform document do not compile: they could never apply, and a DENY would be lost silently. Nor does a
-principal binding whose id begins with `(` (`DOC-11`): no signed-in principal has a reserved id, and the anonymous
-principal matches no principal binding. To reach anonymous requests, bind `"*"` and test `subject.authenticated`.
+Compile-time rejections: tenant bindings naming another tenant, app bindings naming another app, role bindings in
+`platform`, and principal bindings whose id starts with `(` (use `"*"` + `subject.authenticated` for anonymous
+requests).
 
-What a binding may name in `policy`:
+Allowed `policy` targets:
+- a policy in the same document;
+- in app or tenant documents, a platform policy (resolved per request; if missing at runtime, Indeterminate `503`
+  unless a DENY matches; control plane blocks broken refs and deleting referenced platform policies);
+- an app permission policy (`perm:<appId>/<permission>`), only in `app:<appId>` or in a tenant document with `app` set
+  to `<appId>` ([Tenant role bindings](./role-permissions.md#tenant-role-bindings));
+- `cosec:root` (break-glass bindings only); `cosec:platform-admin` (only in `platform` or `tenant:(platform)`);
+  `cosec:tenant-admin` and `cosec:tenant-viewer`.
 
-- a policy of its own document;
-- in an app or tenant document, a platform policy. It is looked up per request: if the platform no longer has it,
-  requests it applies to are Indeterminate (`503`) unless a DENY matches. The control plane refuses to publish a
-  reference that does not resolve, and refuses to remove a platform policy another document refers to;
-- an app's permission policy: only in that app's document, or in a tenant document with `app` set to that app
-  ([Role permissions](./role-permissions.md#tenant-role-bindings));
-- `cosec:root`, only from a break-glass binding; `cosec:platform-admin`, `cosec:tenant-admin` and
-  `cosec:tenant-viewer`, which authorize the control plane. `cosec:platform-admin` is bound only in the platform
-  document and the platform tenant's own, `(platform)`: a tenant or app document that binds it does not compile.
-
-A boundary policy and `cosec:blacklist` are never bound. A break-glass binding is only in the platform document, binds
-a principal of the `(platform)` tenant, and has `expiresAt`. A document binds at most 1,000 principals: grant users
-through roles in their token or a `MembershipProvider` instead.
+Boundary policies and `cosec:blacklist` can never be bound. Break-glass bindings are allowed only in `platform`, must
+target a `(platform)` principal, and require `expiresAt`. A document holds at most **1,000** principal bindings.
 
 ## Attachments
 
-A principal's memberships can list policies to attach directly: the token's `policies` claim, or a
-`MembershipProvider` ([Authentication](../integration/authentication.md)). An attachment applies in every app and
-space. The policy must be `attachable: true` and defined in the principal's tenant document or in the platform
-document. An attachment that names any other policy is missing, and the request is Indeterminate (`503`) unless a DENY
-matches. Anonymous principals have no attachments.
+Principals may carry direct policy attachments via token `policies` claims or `MembershipProvider`
+([Authentication](../integration/authentication.md)). Attachments apply across every app and space. The named policy
+must have `attachable: true` and exist in the principal's tenant document or `platform`; otherwise evaluation yields
+Indeterminate (`503`) unless a DENY matches. Anonymous principals have no attachments.
 
 ## Catalogs
 
-An app document's `catalog` lists the permissions the app offers, for consoles and generators. An entry that writes
-`action` also defines its permission: the policy `perm:<appId>/<id>`, one ALLOW statement. No other entry takes part
-in evaluation.
+An app document's `catalog` lists permissions for consoles and generators; entries with `action` also define
+`perm:<appId>/<id>` as one non-attachable ALLOW statement ([Short-form permissions](./role-permissions.md#short-form-permissions)).
 
 | Field | Type | Meaning |
 |---|---|---|
-| `groups` | array, required | Groups of permissions. |
-| `groups[].name` | string, required | |
-| `groups[].description` | string | |
-| `groups[].spaced` | boolean, default `false` | Where a permission written with `action` applies: in any space a role holding it applies in; without it, only in the default space, by the condition `{ "eq": ["scope.space", ""] }`. |
-| `groups[].permissions` | array, required | |
-| `groups[].permissions[].id` | string, required | The permission id; its policy is `perm:<appId>/<id>`. |
-| `groups[].permissions[].name`, `.description` | string | |
-| `groups[].permissions[].action` | action pattern or non-empty array | Defines the permission. An entry with `action` and a policy of its id do not compile; the id must not be repeated. |
-| `groups[].permissions[].resource` | as a statement's `resource`; needs `action` | Absent: any resource. |
+| `groups` | array, required | Permission groups. |
+| `groups[].name` | string, required | Group name. |
+| `groups[].description` | string | Display description. |
+| `groups[].spaced` | boolean, default `false` | If `true`, short-form permissions apply in any space of a holding role; if `false`, adds `{ "eq": ["scope.space", ""] }` (default space only). |
+| `groups[].permissions` | array, required | Permission entries. |
+| `groups[].permissions[].id` | string, required | Permission id (policy `perm:<appId>/<id>`). |
+| `groups[].permissions[].name`, `.description` | string | Display metadata. |
+| `groups[].permissions[].action` | action pattern or non-empty array | Defines the permission inline. Cannot duplicate `id` or coexist with a hand-written policy of the same id. |
+| `groups[].permissions[].resource` | statement `resource`; requires `action` | Absent: any resource. |
 
-Nothing checks that an entry without `action` has a policy, or the reverse; such an entry is only for display and no
-role can list it. See [Role permissions](./role-permissions.md#short-form-permissions).
+Entries without `action` are display-only unless backed by a hand-written policy; roles cannot reference undefined
+entries.
 
 ## Roles
 
-An app document (system roles) and a tenant document (custom roles) may hold `roles`: who gets which permissions,
-written once. [Role permissions](./role-permissions.md#roles) has the concept and its examples.
+Compact role definitions in app documents (system roles) and tenant documents (custom roles); see
+[Roles](./role-permissions.md#roles).
 
 | Field | Documents | Type | Meaning |
 |---|---|---|---|
-| `id` | both | string, required | Unique in the document; not `*`, without `@`. |
-| `app` | tenant | string, required | The app the role belongs to; a valid app id. |
-| `space` | tenant | string | Absent: any space. Otherwise only that space, `""` being the default space; not reserved. |
-| `name`, `description` | both | string | For display. |
-| `permissions` | both | array of ids, or `"*"` in an app document | The permissions of the role; possibly none. |
+| `id` | both | string, required | Unique in document; not `*`, no `@`. |
+| `app` | tenant | string, required | Valid app id. |
+| `space` | tenant | string | Absent: any space; otherwise exact space (`""` = default space); not reserved. |
+| `name`, `description` | both | string | Display metadata. |
+| `permissions` | both | array of ids, or `"*"` (app only) | Catalog permission ids (may be empty). |
 
-A role derives one binding per permission, `role:<roleId>@<app>:<permission>`, of policy `perm:<app>/<permission>`,
-subject the role (of any tenant in an app document, of its tenant in a tenant document), `app` the role's app and
-`space` the role's space or `*`, after the hand-written bindings. A collision with a hand-written binding does not
-compile, and `role:` is reserved to these bindings: a change may not put one. A document derives at most 50,000.
+Expansion derives one binding per permission (`role:<roleId>@<app>:<permission>`) after hand-written bindings, pointing
+to `perm:<app>/<permission>` for that role (`app` = role's app, `space` = role's `space` or `*`). Collisions with
+hand-written binding ids fail compilation; `role:` is reserved. Roles may derive at most **50,000** bindings per
+document.
 
 ## Rate limit rules
 
-`rateLimits` is an ordered array of at most 64 rules (`DOC-6`): a document with more does not compile. A permitted
-request spends one permit of every rule it matches, each a call to the limiter ([Rate limiting](./rate-limiting.md)).
+Ordered array `rateLimits` of at most **64** rules per document ([Rate limiting](./rate-limiting.md)). Every matching
+rule spends one permit on a permitted request.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | Letters, digits, `.`, `_` and `-`. Unique in its document. |
-| `action` | action pattern or non-empty array | required | Which requests count. |
-| `resource` | resource pattern or non-empty array | any resource | |
-| `condition` | condition | always | |
-| `onMissing` | `"indeterminate"` or `"nomatch"` | `"indeterminate"` | For an external attribute that cannot be fetched: `indeterminate` leaves it to `strictFailure`; `nomatch` skips the rule. `nomatch` compiles only in the platform document: rate limit rules have no confirmation, unlike a [DENY](#external-attributes-and-onmissing). |
-| `key` | attribute path | one shared bucket | A String or Ip attribute whose value names the bucket. `resource.var.<name>` must be captured by every resource pattern; with several, the first pattern under whose captures the rule's condition holds gives the value ([path variables](#path-variables)). |
-| `permitsPerSecond` | number | required | Greater than `0`; `permitsPerSecond × windowSeconds` is at most 2⁶³. |
-| `windowSeconds` | integer | `1` | From `1` to `86400` (a day). |
-| `strictFailure` | boolean | `false` | Whether a limiter that cannot count refuses the request (`503`). |
-
-A rule matches as a DENY statement does: action, resource and condition, with its own path variables; a bare
-resource type does not compile.
+| `id` | string | required | `[A-Za-z0-9_.-]+`, unique in document. |
+| `action` | action pattern or non-empty array | required | Matching actions. |
+| `resource` | resource pattern or non-empty array | any resource | Matching resources (bare resource type fails compilation). |
+| `condition` | condition | always true | Matched with DENY polarity. |
+| `onMissing` | `"indeterminate"` or `"nomatch"` | `"indeterminate"` | Missing external attribute: `indeterminate` defers to `strictFailure`; `nomatch` skips the rule (platform document only). |
+| `key` | attribute path | one shared bucket | `String` or `Ip` attribute selecting the bucket. `resource.var.<name>` must be captured by every resource pattern; uses the first matching pattern whose captures satisfy `condition`. |
+| `permitsPerSecond` | number | required | `> 0`; `permitsPerSecond × windowSeconds <= 2⁶³`. |
+| `windowSeconds` | integer | `1` | `1`..`86400` (one day). |
+| `strictFailure` | boolean | `false` | `true` returns `503` when limiter cannot count; `false` skips rule. |
 
 ## Platform sections
 
 ### Limits and attributes
 
-`limits` sets the [condition limits](#limits) every document compiles against, and the [entry budgets](#entry-budgets)
-the control plane holds every change to. `attributes` declares the external attributes documents may read:
+`limits` configures [condition limits](#limits) (enforced at compile time) and [entry budgets](#entry-budgets)
+(enforced by the control plane). `attributes` declares external attributes documents may read:
 
 ```json
 { "path": "ext.geo.country", "type": "string" }
 ```
 
-`path` is `ext.<provider>.<name>`; `type` is `string`, `bool`, `stringSet` or `ip`; each path once. When a platform
-revision changes either section, every instance compiles the app and tenant documents again; a document that no longer
-compiles fails closed. The control plane warns about this when it checks such a change.
+`path` is `ext.<provider>.<name>` (unique); `type` is `string`, `bool`, `stringSet`, or `ip`. Changing `limits` or
+`attributes` triggers recompilation of all app and tenant documents on every host; any document that no longer compiles
+fails closed (the control plane warns when checking such a change).
 
 ### Entry budgets {#entry-budgets}
 
-`limits` also sets how many entries one document may hold and how many operations one change may carry. The control
-plane holds every change it checks to them (`CTL-40`, `CTL-41`): a proposal, an `apply`, a rollback, a rebase and the
-publish. The compiler and the hosts do not, so a stored document over a budget keeps being served. Absent ones are the
-defaults; the platform raises or lowers them like any other limit.
+Control-plane limits in `limits`, enforced on proposals, `:apply`, `:rollback`, `:rebase`, and `:publish` (compilers
+and hosts do not enforce them, so existing stored documents over a lowered budget continue serving):
 
 | Budget | Default | Bounds |
 |---|---|---|
-| `maxPolicies` | 10,000 | Policies one document holds: those it writes, and one for each catalog permission with an `action`. |
-| `maxStatements` | 20,000 | Statements of all those policies: a catalog permission with an `action` is one. |
-| `maxRoleBindings` | 20,000 | Bindings to a role in one document: those it writes, and one for each permission each of its roles lists (all the catalog's for `"*"`). |
-| `maxAnyoneBindings` | 1,000 | Bindings to `*` (`Anyone`) in one document. Each is a candidate on every request in its scope. |
-| `maxChangeOperations` | 20,000 | Operations of one change a client proposes. An `apply` and a rollback are not held to it: their operations come from a document, which the other budgets bound. |
+| `maxPolicies` | 10,000 | Hand-written policies + short-form catalog permissions (`action`). |
+| `maxStatements` | 20,000 | Total statements across those policies (each short-form permission = 1). |
+| `maxRoleBindings` | 20,000 | Hand-written role bindings + bindings derived from `roles` (`"*"` counts every defined catalog permission). |
+| `maxAnyoneBindings` | 1,000 | Bindings with `subject: "*"`. |
+| `maxChangeOperations` | 20,000 | Operations in a client-proposed change (`:apply` and `:rollback` are bounded by the document budgets instead). |
 
-Entries are counted as the document grants them, short forms written out (`CTL-40`): a role of 100 permissions is 100
-bindings to a role, an app's catalog of 5,000 permissions with an `action` is 5,000 policies of one statement. What
-checking a change costs and what an instance holds grow with them as with the written ones. Principal bindings have
-their own limit of 1,000 ([Bindings](#bindings)).
+Counts are evaluated after role and short-form expansion (principal bindings have a separate hard limit of 1,000; see
+[Performance](../architecture/overview.md#what-checking-a-change-costs)). Enforcement rules:
 
-They bound what checking a change costs the control plane, not what a host does. A host compiles a document in time
-that grows with its size; the analysis of what a tenant administrator's change grants grows with the square of it: on
-one machine, 0.8 s for a change of 10,000 policies and bindings, over a minute for 100,000, which also exhausted a
-512 MB heap ([Performance](../architecture/overview.md#what-checking-a-change-costs)). Bindings a document's roles
-derive, spread over distinct permissions, cost that analysis about 0.5 s per 1,000 and each instance that holds the
-document about 240 bytes each: at the default 20,000, about 10 s for a change that writes them all, and 4.8 MB.
-
-For each budget, a candidate's count must be at most the larger of the limit and the count of the head it replaces:
-
-- A change that would raise a count over its budget is refused: a `V2` finding (`422`) at `$.policies` or
-  `$.bindings`, naming the budget, the count and the limit, and the change stays a draft.
-- A document already over a budget, published before it or after the platform lowered it, may still change and shrink:
-  a change that raises no count over its budget is checked, with a `V2` warning naming each count still over.
-- A rollback is held to the same rule against the current head: it may restore a revision over a budget only as far
-  as the head already is.
-- A change of more operations than `maxChangeOperations` is a `400` before any of them is authorized or applied.
+- **Ceiling**: a candidate's count must not exceed `max(budget, headCount)`.
+- **Over budget**: raising a count above its budget returns `422` (`V2` finding at `$.policies` or `$.bindings`) and
+  keeps the change in draft.
+- **Grandfathered documents**: a document already over budget may still be edited or shrunk; changes that do not
+  increase any over-budget count pass with a `V2` warning. `:rollback` obeys the same ceiling against current head.
+- **`maxChangeOperations`**: proposals exceeding it fail immediately with `400` before authorization or execution.
 
 ### Boundaries
 
-A boundary caps what a tenant can be permitted. A policy with `"boundary": true` is a boundary: only in the platform
-document, only ALLOW statements, at most 64 of them, never attachable, never bound. `boundaries.default` names the
-boundary that holds every tenant; a tenant document's `boundary` names the platform boundary that holds that tenant
-instead. The `(platform)` tenant has none. A permit then stands only if a statement of the tenant's boundary also
-matches; otherwise it becomes a Deny, or Indeterminate when a boundary statement failed or the named boundary is
-missing.
+A boundary caps what a tenant may be permitted. Defined only in `platform` with `"boundary": true`, ALLOW statements
+only (≤ 64), never attachable, never bound. `boundaries.default` sets the default boundary for all tenants; a tenant
+document's `boundary` string overrides it for that tenant. `(platform)` has no boundary. A Permit holds only if a
+statement in the tenant's boundary also matches; otherwise it becomes Deny (or Indeterminate if a boundary statement
+fails or the named boundary is missing).
 
-`boundary` means two things by where it is written: on a policy it is a boolean, the flag that makes the policy a
-boundary; in a tenant document it is a string, the id of the platform boundary that holds that tenant (and
-`boundaries.default` is such an id too). The names are kept as they are.
+Note: `boundary` is a boolean on a policy object and a string (platform boundary id) at the top level of a tenant
+document.
 
-A platform document:
+Example platform document:
 
 ```json
 {
@@ -788,65 +687,57 @@ A platform document:
 
 ## Provenance
 
-The control plane and `cosec-migrate` record how each revision was published. It decides nothing.
+Audit metadata written by the control plane and `cosec-migrate`; has no effect on evaluation.
 
 | Field | Meaning |
 |---|---|
-| `parent` | `{"revision", "digest"}` of the head this revision replaced (`digest`: `SHA-256:` and 64 lowercase hex digits, the store's digest); absent for the first revision. |
-| `change` | The change that published it. |
-| `kind` | `PUBLISH`, `ROLLBACK`, `BREAK_GLASS`, `EXPIRE`, `MIGRATE` or `BOOTSTRAP`. |
+| `parent` | `{"revision", "digest"}` of the replaced head (`digest`: `SHA-256:` + 64 lowercase hex digits); absent on revision 1. |
+| `change` | Change id that produced this revision. |
+| `kind` | `PUBLISH`, `ROLLBACK`, `BREAK_GLASS`, `EXPIRE`, `MIGRATE`, or `BOOTSTRAP`. |
 | `publishedBy` | `{"tenant", "principal"}`. |
-| `approvedBy` | Approvers, when the change needed approval. |
-| `shadow` | `{"window", "skipped"}`: the shadow window the change went through, or that it was skipped. |
+| `approvedBy` | Array of approver `{"tenant", "principal"}` actors, when approval applied. |
+| `shadow` | `{"window", "skipped"}`: shadow window id or skipped flag. |
 
 ## Publishing documents
 
-Documents are stored in Redis and written only through the control plane (the `cosec-control` module) or
-`cosec-migrate publish` and `bootstrap`; see [Storage](../operations/storage.md). The control plane checks and compiles
-every change before it publishes it, and can try it on live traffic first: see [Testing policies](./testing.md).
+Documents live in Redis and are written only through the control plane (`cosec-control`) or `cosec-migrate publish` /
+`bootstrap` ([Storage](../operations/storage.md)). The control plane validates, compiles, and optionally shadows every
+change before publish ([Testing policies](./testing.md)).
 
 ## JSON Schema
 
-[`schema/8.0/`](https://github.com/Ahoo-Wang/CoSec/tree/main/schema/8.0) holds the JSON Schemas of the 8.0 line for editor
-completion and checks in CI. The site serves them at `https://cosec.ahoo.me/schema/8.0/<file>`, which is also each file's
-`$id` and the base its cross-file references resolve against; `8.0` names the release line, not the `schema: 2` of a
-document:
+[`schema/8.1/`](https://github.com/Ahoo-Wang/CoSec/tree/main/schema/8.1) holds the JSON Schemas for the 8.1 release
+line (served at `https://cosec.ahoo.me/schema/8.1/<file>`, which is also each file's `$id`; earlier lines such as
+`schema/8.0/` remain immutable at their own path). `8.1` names the CoSec release line, not the document's `schema: 2`.
 
 | File | Validates |
 |---|---|
-| `cosec-snapshot-document.schema.json` | a platform, app or tenant document |
-| `cosec-binding.schema.json` | one binding |
-| `cosec-catalog.schema.json` | an app's catalog |
-| `definitions.schema.json` | shared definitions |
-| `problem.schema.json` | an error response body ([Web integration](../integration/web.md)) |
+| `cosec-snapshot-document.schema.json` | Platform, app, or tenant document |
+| `cosec-binding.schema.json` | Single binding |
+| `cosec-catalog.schema.json` | App catalog |
+| `cosec-identity.schema.json` | Forwarded `CoSec-Identity` JSON payload |
+| `definitions.schema.json` | Shared definitions |
+| `problem.schema.json` | Error response body ([Web integration](../integration/web.md)) |
 
-A document is closed, so do not add a `$schema` field to it: map the schema to your files in the editor instead, for
-example in VS Code's `settings.json`. Until 8.0.0 is released the files under `/schema/8.0/` are those of `main`, and
-they change between previews: a document your preview does not read can pass in the editor. For a file that never
-changes, read the tag of the version you run, as below (`v8.0.0-beta.4`, whose files are at `schema/<file>`; later tags
-have them at `schema/8.0/<file>`). A tag's files keep the `$id` they were written with, so a validator that resolves
-references against `$id` fetches their sibling files from the site, not from the tag: point it at a local copy of the
-directory then. From 8.0.0 on, `/schema/8.0/` is the 8.0 line's and no later line replaces it.
+Because documents reject unknown fields, do not add `$schema` inside a document. Map the schema in your editor instead
+(e.g. VS Code `settings.json`):
 
 ```json
 {
   "json.schemas": [
     {
       "fileMatch": ["policies/*.json"],
-      "url": "https://raw.githubusercontent.com/Ahoo-Wang/CoSec/refs/tags/v8.0.0-beta.4/schema/cosec-snapshot-document.schema.json"
+      "url": "https://cosec.ahoo.me/schema/8.1/cosec-snapshot-document.schema.json"
     }
   ]
 }
 ```
 
-The files are generated from the format descriptors in `cosec-document`
-([`DocumentFormats`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/format/DocumentFormats.kt))
-and never edited by hand. A test keeps them and the document reader in agreement: what one accepts, the other accepts.
-
-Passing the schema is necessary, not sufficient. JSON Schema cannot express, among others: which of the three
-documents a file is; unique ids and references between documents; whether a time zone exists, and dates such as
-February 30; a time window whose `from` equals its `to`, and `notBefore` after `notAfter`; path variable scope;
-the attribute catalog and the types of condition operands. Compile the document to check those
-([Testing policies](./testing.md#validating-policies)).
+Schemas are generated from
+[`DocumentFormats`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/format/DocumentFormats.kt)
+and verified against the codecs by conformance tests. Passing JSON Schema is necessary but not sufficient — schema
+validation cannot check document-kind consistency, unique ids, cross-document references, valid time zones or calendar
+dates, `from != to` / `notBefore < notAfter`, path-variable scope, or condition operand types. Compile the document to
+verify those ([Validating policies](./testing.md#validating-policies)).
 
 **Next:** grant permissions by role instead of per principal, in [Role permissions](./role-permissions.md).
