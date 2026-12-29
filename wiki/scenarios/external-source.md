@@ -30,7 +30,7 @@ same process or over the network, with the same answers either way
 ## What publishes alone, and what waits
 
 Every change the sync service makes is analyzed: through `ControlService` no one is the trust root, whoever the caller
-states, a platform administrator included (`CTL-81`). What it can do alone is bounded by the role class:
+states, a platform administrator included. What it can do alone is bounded by the role class:
 
 | The source changes | The change | What happens |
 |---|---|---|
@@ -53,7 +53,7 @@ In this order, once per deployment:
    `cosec-cocache` on the classpath, Redis at `maxmemory-policy noeviction`,
    [Quick start](../guide/quick-start.md#prerequisites)), or a [control-plane host](../operations/deployment.md#the-control-plane-host)
    does and the sync service names its service port in `cosec.control.service-url` (with `cosec-control-http`). The
-   starter provides one `ControlService` either way (`STA-11`); `ControlClient(service)` writes and reads it in typed
+   starter provides one `ControlService` either way; `ControlClient(service)` writes and reads it in typed
    values.
 2. **The first platform document**, from `cosec-migrate publish`. It binds `sync-service` to the role class on tenants'
    documents, lets it propose the app's catalog, and lets authenticated people reach `/cosec/control/v1/**` behind the
@@ -107,15 +107,15 @@ fun roleSync(service: ControlService): RoleSync = RoleSync(ControlClient(service
   `REFERENCES`) is answered `ABANDONED` with its findings, nothing left open: that is the projection's bug to fix, not
   to retry.
 - **A dry run.** `check` answers what a proposal would (its state, findings and escalations) and stores nothing, takes
-  no slot and writes no change event (`CTL-78`): `wouldWrite` above tells whether a role would publish alone before the
+  no slot and writes no change event: `wouldWrite` above tells whether a role would publish alone before the
   sync service writes it.
 - **The catalog.** `catalogChanged` answers a change in `AWAITING_APPROVAL`: report its id to a person, who approves it
   on the operators' routes ([Approval](../policies/testing.md#approval)). Once approved, either of them publishes it
   (`ControlClient.publish`); a publish is analyzed again, and the approval covers what was approved.
 
-The sample is compiled with the tests and run against a control plane over this page's documents
-(`ExternalSourceExampleTest`): a role written publishes with `ROLE_CLASS`, a role deleted publishes alone, the catalog
-waits for a person, and the dry run stores nothing. The `SourceRole` type, the events and the wiring are yours.
+The sample is compiled and executed against a control plane over this page's documents on every build: a role written
+publishes with `ROLE_CLASS`, a role deleted publishes alone, the catalog waits for a person, and the dry run stores
+nothing. The `SourceRole` type, the events and the wiring are yours.
 
 ## The same changes as the control API's bodies
 
@@ -153,7 +153,7 @@ user next logs in, whatever the document says (below).
   under the role class; what a role may hold, the catalog, is approved by people. Every change is recorded in the audit
   trail as `sync-service`'s.
 - **Stating an administrator changes nothing.** A sync service that states a platform administrator through
-  `ControlService` is analyzed as any caller (`CTL-81`): its free-form grants wait for a person. Give it the role class
+  `ControlService` is analyzed as any caller: its free-form grants wait for a person. Give it the role class
   instead.
 - **Replays are safe.** `putRole` replaces a role whole, so applying an event twice leaves the same document.
 - **One writer per document.** A change takes the document's staging slot until it publishes. Do not let people and the

@@ -5,86 +5,93 @@ description: "通过控制面安全地修改策略：校验与编译错误、sim
 
 # 测试策略 {#testing-policies}
 
-面向在生产环境修改文档的策略作者和评审者。每个文档变更都经过控制面：控制面检查并编译变更，可以在影子窗口中用线上流量试运行，在无法证明变更安全时要求第二个人审批，然后才发布。本页介绍这一流程及其周边工具。字段本身见[策略语言](./language.md)。
+面向在生产环境发布策略变更的策略作者和评审人员。所有线上文档变更都经过控制面：校验与编译候选文档、可选在影子窗口用线上流量试运行、无法证明安全时要求第二人审批，最后原子发布。本指南涵盖这套控制面流程以及 `cosec-testkit` 离线测试。文档字段语法见[策略语言](./language.md)。
 
 ## 用测试证明 {#prove-it-with-a-test}
 
-文档到达控制面之前，你自己构建里的测试就可以用每个实例都在运行的引擎证明它会做出什么决策。`cosec-testkit` 有三个层次，从文档到你的应用：
+在文档进入控制面之前，可在本地构建中用生产同款引擎证明其决策行为。`cosec-testkit` 提供三个层次：
 
-| 你想证明 | 使用 | 位置 |
+| 目标 | 工具 | 章节 |
 |---|---|---|
-| 文档应当放行的请求被放行，应当拒绝的请求没有被放行：放在文档旁边的场景文件 | `PolicyTestKit` | [测试决策](#testing-decisions) |
-| 决策周围的代码行为正确：CoSec 回答的状态和 problem，读取调用方的处理器 | `PipelineFixture` | [用真实管道测试代码](#testing-your-code-against-a-real-pipeline) |
-| 读取调用方的处理器或函数，在管道生成的 `SecurityContext` 下工作正常 | `PermittedRequest` | [测试你的应用](#testing-your-application) |
+| 用紧邻文档的场景文件断言 Permit/Deny 结果 | `PolicyTestKit` | [测试决策](#testing-decisions) |
+| 在真实管道下测试状态码、problem、监听器或读取 `SecurityContext` 的处理器 | `PipelineFixture` | [用真实管道测试代码](#testing-your-code-against-a-real-pipeline) |
+| 单元测试读取 `SecurityContext` 的处理器或函数 | `PermittedRequest` | [测试你的应用](#testing-your-application) |
 
-不写测试也可以用编译器检查同样的文档（[CI 中的策略](#policies-in-ci)）。本页其余部分讲的是修改已经上线的文档。
+也可以直接用 `cosec-document` 校验和编译文档（[CI 中的策略](#policies-in-ci)）。下文介绍如何通过控制面安全修改线上文档。
 
 ## 控制面 {#the-control-plane}
 
-控制面随 `cosec-control` 模块提供（它需要 `cosec-cocache`，因为文档保存在 Redis 中）。它在 `{cosec.control.http.base-path}/v1`（默认 `/cosec/control/v1`）下提供 HTTP API；其设置为 `cosec.control.*`（[配置](../operations/configuration.md)），文档如何存储以及如何首次发布见[存储](../operations/storage.md)。
+`cosec-control` 模块（依赖 `cosec-cocache`，文档保存在 Redis 中）在 `{cosec.control.http.base-path}/v1`（默认 `/cosec/control/v1`）提供 HTTP API。配置项在 `cosec.control.*`（[配置](../operations/configuration.md)）；存储结构与初始发布见[存储](../operations/storage.md)。
 
-控制请求首先是一个普通请求：宿主管道对它认证，并且必须允许它，因此文档必须允许运维人员访问该 API 路径。之后每一步都以该主体的身份再次授权，所在应用为 `cosec.control.app-id`（默认 `cosec-control`），动作为针对所涉及文档（`doc/platform`、`doc/app/<appId>`、`doc/tenant/<tenantId>`）或条目的 `cosec:<verb>`。条目的 id 是其资源中的一段，所以变更不能写入含 `/` 的 id；唯一的例外是权限策略 `perm:<app>/<id>` 中紧跟应用之后的那个 `/`，规则用 `perm:<app>/` 加末尾的 `*` 匹配它，`<id>` 与目录权限的 id 都不能含 `/`。在任何策略之前，先执行一条硬性规则：租户的主体只能操作自己租户的文档；平台文档和应用文档属于 `(platform)` 租户的主体。
+控制请求先经过宿主数据面管道（完成认证并允许访问该 API 路径），再以同一主体在应用 `cosec.control.app-id`（默认 `cosec-control`）内按 `cosec:<verb>` 对目标文档（`doc/platform`、`doc/app/<appId>`、`doc/tenant/<tenantId>`）或条目二次授权。条目 id 是资源路径中的单个片段，因此变更不能写入含 `/` 的 id（唯一例外是权限策略 `perm:<app>/<id>` 中紧跟应用后的 `/`，规则用 `perm:<app>/*` 匹配；`<id>` 与目录权限 id 均不得含 `/`）。在任何策略之前，租户隔离硬规则优先执行：租户主体只能操作本租户文档，`platform` 与 `app:*` 文档仅归 `(platform)` 主体所有。
 
-| 步骤 | 需要 |
+| 步骤 | 所需动作 |
 |---|---|
 | 读取文档、历史、差异 | `cosec:read` |
-| 提议、`apply`、rebase | 对写入或删除的每个条目需要 `cosec:write`，对写入的每个绑定的作用域、以及因此派生出新绑定的每个角色的作用域需要 `cosec:grant`；`apply` 和回滚还需要 `cosec:read` |
-| 开启影子窗口、发布 | `cosec:publish`；break-glass 的申请和吊销改为需要 `cosec:breakglass` |
+| 提议、`:apply`、`:rebase` | 对每个写入或删除的条目需要 `cosec:write`；对每个写入绑定的作用域以及派生新绑定的角色作用域需要 `cosec:grant`（`:apply` 与 `:rollback` 另需 `cosec:read`） |
+| 开启影子窗口、发布 | `cosec:publish`（break-glass 申请与吊销改为 `cosec:breakglass`） |
 | 跳过影子窗口 | `cosec:skip-shadow` |
 | 审批、驳回 | `cosec:approve` |
-| `simulate`、`explain`、`analyze` | 在决定该请求的租户文档上分别需要 `cosec:simulate`、`cosec:explain`（没有主体的请求是 `(0)` 的文档）；在所查询租户的文档上需要 `cosec:analyze` |
+| `simulate`、`explain`、`analyze` | 在决策租户文档上需要 `cosec:simulate` / `cosec:explain`（匿名请求为 `(0)`）；在查询租户文档上需要 `cosec:analyze` |
 
-`cosec:grant` 在每条绑定的作用域 `scope/<tenant>/<app>/<space>` 上检查：绑定任意 app 或任意空间时那一段为 `*`，默认空间为 `(default)`，所以限制在默认空间中授出的策略写 `scope/acme/order/(default)`。以 `(` 开头的空间 id 归 CoSec 所有，`(default)` 因而不会是你的空间。
+`cosec:grant` 按 `scope/<tenant>/<app>/<space>` 检查（`*` 表示任意应用/空间；默认空间写作 `(default)`，如 `scope/acme/order/(default)` —— 以 `(` 开头的空间 id 归 CoSec 保留）。
 
-可以把三个内置策略绑定给运维人员：`cosec:platform-admin`（对所有文档的所有动作）、`cosec:tenant-admin`（对自己租户文档的 `read`、`write`、`grant`、`publish`、`simulate`、`explain`、`analyze`、`shadow-read` 和 `skip-shadow`）和 `cosec:tenant-viewer`（同上，但没有 `write`、`grant`、`publish` 和 `skip-shadow`）。
+内置运维策略：
+- `cosec:platform-admin` —— 对所有文档拥有全部控制动作。
+- `cosec:tenant-admin` —— 对本租户文档拥有 `read`、`write`、`grant`、`publish`、`simulate`、`explain`、`analyze`、`shadow-read`、`skip-shadow`。
+- `cosec:tenant-viewer` —— 同 `cosec:tenant-admin`，不含 `write`、`grant`、`publish`、`skip-shadow`。
 
-| 方法和路径 | 作用 |
+| 方法和路径 | 用途 |
 |---|---|
-| `GET /documents?kind=tenant\|app&after=&limit=` | 有哪些租户或 app 文档，按页给出（[列出文档](#listing-documents)）。 |
-| `GET /documents/{key}` | 当前修订。`{key}` 为 `platform`、`app:<appId>` 或 `tenant:<tenantId>`。 |
-| `GET /documents/{key}/revisions?before=&limit=` | 修订历史，最新的在前（`limit` 为 1 到 200，默认 20）。 |
-| `GET /documents/{key}/revisions/{revision}` | 某个保留的修订；已不再保留时返回 `410`。 |
-| `GET /documents/{key}/diff?from=&to=` | 两个修订之间（[展开后](./role-permissions.md#roles)的文档）新增、删除和修改的策略与绑定，按原样的 `roles`，以及 `sections`：其余部分中不同的那些的名称，取自 `catalog`、`boundary`、`limits`、`attributes` 和 `rateLimits`，按此顺序，每个按其完整内容比较（都相同时为 `[]`）。 |
-| `GET /documents/{key}/revisions/{revision}/propagation` | 该修订传播到了哪里（[传播](#propagation)）。 |
-| `POST /documents/{key}:apply`、`POST /documents/{key}:rollback` | 从整份文档提议变更，或提议回到旧修订。 |
-| `POST /changes`、`GET /changes/{id}` | 提议变更；读取变更。 |
-| `POST /changes:check`、`POST /documents/{key}:check` | 不真正提议，得到一次提议或 `:apply` 会发现的结果（[只检查不提议](#checking-without-proposing)）。 |
-| `GET /changes?document=&state=&after=&limit=` | 一个文档、一个状态或两者共同限定的未完成变更（[查找未完成的变更](#finding-open-changes)）。 |
-| `POST /changes/{id}:rebase`、`:shadow`、`:skip-shadow`、`:approve`、`:reject`、`:abandon`、`:publish` | 推进变更。 |
-| `POST /break-glass`、`POST /break-glass/{change}:approve`、`DELETE /break-glass/{bindingId}?reason=` | 申请 break-glass、审批申请、吊销绑定（[安全模型](../guide/security-model.md#break-glass)）。吊销只在该绑定不再生效之后才返回 `200`，平台文档中没有该 id 的绑定时返回 `404`，其他情况（包括该 id 是普通绑定）返回 `409`（[抢占被占用的暂存槽](#taking-a-busy-slot)）。 |
-| `POST /simulate`、`POST /explain`、`POST /analyze` | 不做任何修改地决策或分析。 |
+| `GET /documents?kind=tenant\|app&after=&limit=` | 分页列出租户或应用文档（[列出文档](#listing-documents)）。 |
+| `GET /documents/{key}` | 当前修订（`platform`、`app:<appId>` 或 `tenant:<tenantId>`）。 |
+| `GET /documents/{key}/revisions?before=&limit=` | 修订历史，最新在前（`limit` 1–200，默认 20）。 |
+| `GET /documents/{key}/revisions/{revision}` | 保留的修订（已回收时返回 `410`）。 |
+| `GET /documents/{key}/diff?from=&to=` | [展开后](./role-permissions.md#roles)文档间增删改的策略与绑定、原始 `roles`，以及 `sections`（`catalog`、`boundary`、`limits`、`attributes`、`rateLimits` 中有差异的部分，按该顺序；无差异为 `[]`）。 |
+| `GET /documents/{key}/revisions/{revision}/propagation` | 修订在各实例的传播进度（[传播](#propagation)）。 |
+| `POST /documents/{key}:apply`、`POST /documents/{key}:rollback` | 提交整份文档变更或回滚到旧修订。 |
+| `POST /changes`、`GET /changes/{id}` | 提议或读取变更。 |
+| `POST /changes:check`、`POST /documents/{key}:check` | 仅做校验与授出分析，不落盘（[只检查不提议](#checking-without-proposing)）。 |
+| `GET /changes?document=&state=&after=&limit=` | 按文档、状态或两者查找未完成变更（[查找未完成的变更](#finding-open-changes)）。 |
+| `POST /changes/{id}:rebase`、`:shadow`、`:skip-shadow`、`:approve`、`:reject`、`:abandon`、`:publish` | 推进变更生命周期。 |
+| `POST /break-glass`、`POST /break-glass/{change}:approve`、`DELETE /break-glass/{bindingId}?reason=` | 申请、审批或吊销 break-glass（[安全模型](../guide/security-model.md#break-glass)）。吊销仅在绑定停止授权后返回 `200`，不存在返回 `404`，其余情况（含普通绑定）返回 `409`（[抢占被占用的暂存槽](#taking-a-busy-slot)）。 |
+| `POST /simulate`、`POST /explain`、`POST /analyze` | 只读决策模拟、历史回溯或访问审查。 |
+| `GET /instances` | 最近一小时上报过状态的 CoSec 实例（[存储的读方](#instances)）。 |
 
-路径参数（`{key}`、`{id}`、`{revision}`、`{bindingId}`）在路径划分为段之后做一次百分号解码：`tenant:acme%20west` 是租户 `acme west`，`tenant%3Aacme` 是 `tenant:acme`，编码的 `/`（`%2F`）是值的一部分，从不成为另一个段，`+` 仍是 `+`，编码两次的 `%25`（`%2520`）解码为 `%20` 而不是空格。畸形的转义（`%zz`、孤立的 `%`、不是 UTF-8 的字节）是 `400`。路由自己的词（`documents`、`revisions`、`:apply`）按原样匹配。
+路径参数（`{key}`、`{id}`、`{revision}`、`{bindingId}`）在按 `/` 分段后做一次百分号解码：`tenant:acme%20west` 解码为 `acme west`，`tenant%3Aacme` 为 `tenant:acme`，`%2F` 留在段内，`+` 保持 `+`，`%2520` 解码为 `%20`。畸形转义（`%zz`、孤立 `%`、非 UTF-8 字节）返回 `400`。固定路径段（`documents`、`revisions`、`:apply`）按字面精确匹配，且仅服务确切路径（末尾 `/` 为 `404`；空段在管道中即返回 `400`）。
 
-错误为 `application/problem+json`。`409` 还在 `conflict` 中说明是哪一种冲突（`CTL-80`）：`BASE_MOVED`（重新读取文档头，再重新提出或 rebase）、`SLOT_HELD`（另一个变更占着文档的暂存位，凡是 `detail` 点名它的地方，`heldBy` 也给出它：等待，或放弃它）、`STATE`（变更的状态不允许这一步）、`CANDIDATE_MOVED`、`WINDOW_OPEN`（等待窗口关闭）、`WINDOW_BLOCKED`（该变更永远不会发布）、`CONTENDED`（同样的调用再发一次可能成功）、`EXISTS`（该 id 处已有别的东西，而这一步需要的不是它）或 `OPEN_LIMIT`（文档的未结束变更已达 `cosec.control.revisions.max-count` 个，默认 50，或者连同新变更合计会超过 `max-count` 乘以文档上限，默认 400 MB，`detail` 会说明是哪一种；在写入新变更之前计数，所以同一时刻提出的变更可能都会通过；`heldBy` 给出最老的那个：放弃一个，或等它过期，`CTL-83`）。记录会超过最大请求体加文档上限（18 MB）的变更不会存储：返回 `422`，请拆分变更。到达上限时，先自动放弃你自己最老的、检查失败的变更（`DRAFT`，它无法修改）来腾出位置，所以反复提出失败变更的流水线不会锁住文档；不会为腾位置放弃别的变更，break-glass 也从不受这个上限约束。已结束的变更只保留有限的时间：一个文档保留最近的 `max-count` 个已结束变更，每小时的回收任务删除早于 `min-age`、且其变更发布的修订已不再保留的那些，之后 `GET /changes/{id}` 返回 `404`；变更发布的修订在自己的 `provenance` 中给出该变更、它的作者与审批人。请读 `conflict`，而不是措辞可能变化的 `detail`。冲突的成员见 `contract/control/conflict.json`。`400`、`409`、`410`、`412`、`422` 或 `428` 在 `detail` 中解释你自己的请求；`401`、`403`、`404`、`500` 或 `503` 不带详情，因此拒绝永远不会透露某个文档或变更是否存在。`400` 的 `detail` 是控制面自己的某项检查，或者点名解析不了的字段（`[mode] is not one of MERGE, REPLACE.`），从不带异常消息。路径、查询或请求体中任何位置的字符串带有落单 UTF-16 代理项（如 JSON 转义 `"\uD800"`）的请求，在路由读取它之前就是 `400`（`IDN-10`）：Redis key 会把它写成 `?`，指向另一个 id。存储的文档或记录解码失败（例如滚动升级期间较新版本写入的）是 `500`。背后没有主体的请求（包括管道匿名放行的请求），在读取请求体之前就是 `401`。只服务路由的确切路径：末尾带 `/` 的路径是 `404`，含空段的路径在到达之前就被管道以 `400` 拒绝。记录解码失败的变更（包括属于不能作为应用 id 的应用的变更），对每个调用方都是不带详情的 `503`（`SCP-10`）。原因由控制面所在的主机以 `INFO` 记入日志，带有问题响应中的 `requestId`（[故障排查](../operations/troubleshooting.md#control-plane-errors)）。
+**错误与上限**：
+- 所有错误均返回 `application/problem+json`。`400`、`409`、`410`、`412`、`422`、`428` 在 `detail` 中说明原因（从不泄露原始异常消息）；`401`、`403`、`404`、`500`、`503` 不带 `detail`，避免暴露资源是否存在。无主体的请求（即使管道匿名放行）在读取请求体前即返回 `401`。路径、查询或请求体中含落单 UTF-16 代理项在路由前返回 `400`。已存文档解码失败返回 `500`；变更记录解码失败返回无详情的 `503`。详细原因由控制面主机以 `INFO` 连同 `requestId` 记入日志（[故障排查](../operations/troubleshooting.md#control-plane-errors)）。
+- `409` 响应携带机器可读的 `conflict` 字段（`contract/control/conflict.json` —— 请读取 `conflict` 而非 `detail`）：`BASE_MOVED`、`SLOT_HELD`（`heldBy` 给出占槽变更）、`STATE`、`CANDIDATE_MOVED`、`WINDOW_OPEN`、`WINDOW_BLOCKED`、`CONTENDED`、`EXISTS` 或 `OPEN_LIMIT`（`heldBy` 给出最老变更）。
+- **未完成变更上限**：单文档最多保留 `cosec.control.revisions.max-count`（默认 50）条未完成变更，且总大小不超过 `max-count` × 8 MB（默认 400 MB）；单条变更记录超过 18 MB 时返回 `422`。达到上限时，自动放弃调用方自己最老的失败 `DRAFT` 以腾出名额（不自动放弃其他变更；break-glass 不受此限）。每份文档保留最近 `max-count` 条已结束变更；每小时回收任务清理早于 `min-age` 且其发布修订已不再保留的已结束变更（之后 `GET /changes/{id}` 返回 `404`，保留修订中的 `provenance` 仍完整记录）。
 
 ## 校验策略 {#validating-policies}
 
-每个提议在存为已检查之前，都会针对其文档的当前修订进行检查。检查结果列在变更的 `findings` 中，每项包含 `check`、候选中的 JSON `path`、`message`、对应的 HTTP `status` 和 `severity`：
+每项提议在进入 `CHECKED` 前都会针对当前文档头校验，结果写入 `findings`（含 `check`、JSON `path`、`message`、HTTP `status`、`severity`）：
 
-| 检查 | 状态码 | 发现 |
+| 检查 | 状态码 | 发现内容 |
 |---|---|---|
-| `V1` | 400 | 候选无法读回为文档。 |
-| `V2` | 400、422、503 | 文档超过 8 MB；某个计数会超出平台的[条目预算](./language.md#entry-budgets)且超过它所替换的头部修订的计数（`$.policies` 或 `$.bindings` 上的 `422`，写明预算、计数和限制值；变更没有提高的、已超出预算的计数是警告，`CTL-40`）；id 使用了保留前缀（`cosec:`、`g:`、`r:`）；变更写入的 id 含 `/`（`422`；权限策略的 `perm:<app>/<id>` 只含应用之后的那一个，`<id>` 与目录权限的 id 里都不能有，文档中已有这种 id 的条目可以保留或删除）；租户策略复用了平台策略的 id 但不是它的完全相同的副本（完全相同的副本是[分区流程](../operations/upgrading.md#partition-plan)的第一步；比较副本时不看其 `nomatch` DENY 的确认，因为副本带的是它自己作者的确认）；平台策略使用了某个租户文档已经定义或绑定的 id，或在某个租户文档持有它的副本时被修改，发现中列出这些文档（这类租户的文档读不到时为 `503`）；候选中任何位置的绑定所在的应用不能作为应用 id（空白、`*`、含 `:`、`/`、控制字符或落单的代理项、超过 128 个字符；位于 `$.bindings[i].app` 的 `400`：仍含有这种绑定的文档必须移除它，只移除它的变更是合法的）。 |
-| `COMPILE` | 422 | 某个策略、条件、模式、绑定或规则无法用平台的限制、平台声明的属性以及控制面主机的属性提供者声明的属性编译。 |
-| `REFERENCES` | 422 | 绑定指向的策略无处可解析，或指向平台边界（边界不能被绑定）；平台或应用变更删除了其他文档引用的策略（应用的简写形式派生出的策略也算），或把被引用的策略改成边界、把被引用的边界改成策略（`CTL-30`；自己定义了同 id 策略的租户不算）；平台或应用变更所基于的头部修订派生出的绑定超过角色授权上限（由 `cosec-migrate` 或恢复写入），变更删除了什么因而无法比较；租户的 `boundary` 不是平台边界。 |
-| `OPERATION` | 422 | 操作删除了不存在的内容，或设置了该文档没有的字段。 |
-| `IF_MATCH` | 412 | 条目已不再是操作的 `ifMatch` 所说的样子。 |
-| `V3`（警告） | | 平台的 `limits` 或 `attributes` 有变化：其他文档会在每个实例上重新编译，不再能编译的文档失败即拒绝。 |
-| `REFERENCES`（警告） | | 角色的含义可能比看上去更多：租户角色的 id 与其应用的某个系统角色相同（持有它的成员得到两者）；应用的系统角色的 id 也被另一个应用定义（角色不按应用签发的成员在两个应用中都持有它，`ROL-12`；它读取的其他应用的头部修订不算作变更检查时所依据的文档，读不到的应用单独给出一条警告）；指定了空间的角色列出只在默认空间生效的权限（[角色](./role-permissions.md#roles)）。 |
-| `ROUTES`（警告） | | 候选中含有被各服务已映射路由绕开的 `http:` DENY 语句或限流规则：这些路由的请求按其 `service:verb` 判定，不会遇到它们（[路由映射](../scenarios/route-maps.md)）。一个检查结果，给出数量和前五条。只有设置了 [`cosec.control.analysis.route-maps`](../operations/configuration.md#control-plane) 才会比较；未设置时，含有这类语句的候选会说明没有给出路由映射。 |
+| `V1` | 400 | 候选无法解码为文档。 |
+| `V2` | 400、422、503 | 文档超过 8 MB；计数抬升超过平台[条目预算](./language.md#entry-budgets)（`$.policies` 或 `$.bindings` 处 `422`；未抬升的存量超预算计数为 `WARNING`）；id 使用保留前缀（`cosec:`、`g:`、`r:`、`role:`）；写入条目 id 含 `/`（`422`，`perm:<app>/<id>` 应用后的 `/` 除外）；租户策略与平台策略 id 冲突且非完全副本（忽略 `nomatch` DENY 确认；完全副本是[分区方案](../operations/upgrading.md#partition-plan)的第一步）；平台策略与租户已定义/绑定策略 id 冲突，或在租户持有副本期间修改（租户文档不可读时 `503`）；绑定使用非法应用 id（`$.bindings[i].app` 处 `400`）。 |
+| `COMPILE` | 422 | 策略、条件、模式、绑定或限流规则在平台限制/属性及控制面主机 `AttributeProvider` 下编译失败。 |
+| `REFERENCES` | 422 | 悬空策略引用或绑定了边界；平台/应用变更删除被其他文档引用的策略（含简写派生权限）或切换被引用策略的边界标志；平台/应用基准头超出角色派生上限导致无法比较删除项；租户 `boundary` 未指向平台边界。 |
+| `OPERATION` | 422 | 删除不存在条目，或写入文档种类不支持的字段。 |
+| `IF_MATCH` | 412 | 条目摘要与 `ifMatch` 不一致。 |
+| `V3`（警告） | | 平台 `limits` 或 `attributes` 变更：所有实例将重编译应用/租户文档，编译失败的文档将失败即拒绝。 |
+| `REFERENCES`（警告） | | 角色遮蔽或无效权限：租户角色与所属应用系统角色重名；应用系统角色与其他应用重名（其他应用头不记入 `checkedWith`，读不到的应用另发警告）；带空间的租户角色引用仅默认空间生效的简写权限（[角色](./role-permissions.md#roles)）。 |
+| `ROUTES`（警告） | | `http:` DENY 或限流规则会被已映射服务路由绕过（[路由映射](../scenarios/route-maps.md)），报告总数与前五条。需配置 [`cosec.control.analysis.route-maps`](../operations/configuration.md#control-plane)（未配置时提示缺少路由映射）。 |
 
-有任何错误的变更停留在 `DRAFT`，不能暂存或发布；请提议一个新变更来修正。干净的变更为 `CHECKED`。变更在发布之前不会影响执行，而发布时会针对当时的文档重新编译候选。
+存在任意 `ERROR` 的变更停留在 `DRAFT`（不可暂存或发布，需重新提议修复）。无错误的变更成为 `CHECKED`。发布前一切不生效，`:publish` 时会按当前文档头重新编译。
 
 ### 只检查不提议 {#checking-without-proposing}
 
-`POST /changes:check` 接受 `POST /changes` 的请求体，`POST /documents/{key}:check` 接受 `:apply` 的请求体，应答提议会得到的结果（`CTL-78`）：它的 `state`（`CHECKED` 或 `DRAFT`）、`findings`、`escalations`（需要等人审批的内容）和 `base`（`contract/control/change-check.json`）。它不应答 `candidate`：提议将要发布的文档中会写明确认某条失效 DENY 的变更，而检查并不产生变更。它执行提议自己的步骤，除最后一步外全部执行。它不存储任何东西，不占用暂存槽位，不使用变更 id，也不写变更事件。在你存储自己的某样东西（例如 IAM 的事件）之前，用它来校验之后的提议会带上的内容。
+`POST /changes:check`（同 `POST /changes` 请求体）和 `POST /documents/{key}:check`（同 `:apply` 请求体）执行完整校验与授出分析但不持久化（`contract/control/change-check.json`）：返回 `state`（`CHECKED` 或 `DRAFT`）、`findings`、`escalations` 和 `base`（无 `candidate`，因确认 `nomatch` DENY 需写入变更 id）。不占暂存槽、不分配变更 id、不写变更事件。
 
-检查需要的权限与提议完全相同，被拒绝的方式也相同：不能提议的调用方也不能检查，因此检查不会比提议透露更多关于文档的信息；过期的 `base` 同样是 `409 BASE_MOVED`。服务端口和控制面门面为租户文档提供它（`ControlService.check`、`checkApply`；`ControlClient.check`、`checkApply`）。请求本身仍像控制 API 的任何调用一样被决策和记录。检查不是承诺：在你提议之前文档头可能已经移动。
+检查与提议执行完全一致的鉴权与 `409 BASE_MOVED` 规则（服务端口及 `ControlService.check`/`checkApply`、`ControlClient.check`/`checkApply` 均提供租户文档检查）。检查不锁定文档头，正式提议前头修订仍可能推进。
 
 ## 模拟请求 {#simulating-a-request}
 
-`simulate` 按执行时的方式，在当前文档上对一个描述出来的请求做决策，还可以同时在某个变更的候选上决策：
+`POST /simulate` 按数据面逻辑在当前文档（及可选变更候选）上求值模拟请求：
 
 ```json
 {
@@ -104,41 +111,28 @@ description: "通过控制面安全地修改策略：校验与编译错误、sim
 
 | 字段 | 含义 |
 |---|---|
-| `tenant` | 必填：主体的租户，即请求在其中决策的租户。匿名请求为 `(0)`。 |
-| `principal` | 主体 id；匿名请求时省略，执法在租户 `(0)` 上决策它。 |
-| `roles`、`policies` | 成员关系，按令牌声明的写法：`role` 或 `role@space`，以及附加策略的 id。 |
-| `app`、`space` | 声明的作用域；空间按数据面的方式与角色核对。 |
-| `action` | 必填，`service:verb`（未映射的 HTTP 请求为 `http:GET`）。`http` 动作按请求方法的方式读取：`http:HEAD` 按 `http:GET` 判定和分析，含小写字母的动词是 `400`（`PIP-18`）。 |
-| `resource` | 必填：`type/id`，或以 `/` 开头的 `http` 资源路径。`http` 路径与请求路径经同一个规范化：执法拒绝的路径（点号段、格式错误的转义、超过 2,048 个字符或每个 `/` 段 256 个）是 `400`，路径参数（`;v=2`）被去掉。类型化 id 受同样的长度限制。 |
-| `remoteIp`、`time` | 客户端地址，以及 ISO 时刻（默认：当前）。 |
-| `principalBindings`、`breakGlass` | 凭证能用到什么，默认都为 `true`（CoSec 自己的令牌）。模拟 API key 时把 `breakGlass` 设为 `false`；带角色上限的 key 还要把 `principalBindings` 设为 `false`：此时附加的策略和主体绑定不授予任何东西，它们的 DENY 照样生效。只接受布尔值。省略时，模拟 API key 的请求会用上这个 key 用不到的东西，因而可能显示执行时不会给出的放行，反过来则不会（DR1-F-11）：除 CoSec 自己的令牌以外，任何凭证都写明这两项。 |
+| `tenant` | 必填：决策所在租户（匿名请求为 `(0)`）。 |
+| `principal` | 主体 id；匿名请求省略（在 `(0)` 上决策；匿名请求指定其他 `tenant` 在检查 `(0)` 的 `cosec:simulate` 后返回 `400`）。 |
+| `roles`、`policies` | 成员关系（`role` 或 `role@space`）与附加策略 id。 |
+| `app`、`space` | 声明的作用域；空间成员关系按数据面规则检查。 |
+| `action` | 必填，`service:verb`（未映射 HTTP 为 `http:GET`）。`http:HEAD` 按 `http:GET` 执行；小写 `http` 动词返回 `400`。 |
+| `resource` | 必填：`type/id` 或以 `/` 开头的 HTTP 路径，按管道规则规范化（非法路径或超长类型化 id 返回 `400`；剥离 `;` 路径参数）。 |
+| `remoteIp`、`time` | 客户端 IP 与 ISO 时刻（默认当前时间）。 |
+| `principalBindings`、`breakGlass` | 控制凭证能力的布尔值（默认均为 `true`，对应 CoSec 令牌）。模拟 API key 时设 `breakGlass: false`；带角色上限的 API key 同时设 `principalBindings: false`（附加策略与主体 ALLOW 不再授权，其 DENY 仍生效）。对非令牌凭证务必显式设置两项，避免误报 Permit。 |
 
-响应包含 `enforced`、要求时的 `candidate`，以及 `differs`。每个决策为 `Permit`、`Deny`、`Indeterminate`（带 `cause`，即失败的种类）或 `Rejected`（作用域被拒绝，带 `reason`：`APP_MISMATCH` 或 `SPACE_NOT_MEMBER`），并给出做出决策的语句（`by`）和完整的候选追踪。其策略定义在你无权读取的文档中的语句会被省略并计入 `redacted`，即使应用它的绑定在你可以读取的文档里。`differs` 比较两个决策的内容，失败按其类型和消息比较，所以两侧相同的编译失败不算不同。
+响应包含 `enforced`、可选 `candidate` 与 `differs`。每侧决策给出 `Permit`、`Deny`、`Indeterminate`（附 `cause`）或 `Rejected`（附 `reason`：`APP_MISMATCH` 或 `SPACE_NOT_MEMBER`），以及 `by` 和求值追踪。定义在调用方无权读取文档中的语句会被隐藏并计入 `redacted`。`differs` 比较两侧结果（含失败类型与消息）。
 
-模拟读取执行时读取的文档：平台文档、租户文档，以及在请求在其应用中有角色、或租户文档把该应用的某个权限策略绑定给 `Anyone` 或某个主体时的应用文档（[策略语言](./language.md)）。对租户文档的变更，由候选决定这一点：添加了这种绑定的变更会读取应用文档，移除了最后一个这种绑定的变更则不再读取。无法编译的租户文档按未解析处理，因此与数据面一样，它的绑定不会让请求读取应用文档；对请求没有读取的文档给出 `candidate` 时为 `400`。
-
-模拟在请求作用域实际解析到的租户上授权并决策，也就是决定它的那份文档的租户：主体的租户，匿名请求则与数据面一样是 `(0)`。
-匿名请求指定其他任何 `tenant` 都是 `400`，这在检查 `(0)` 上的 `cosec:simulate` 之后；因此 `acme` 的管理员无法用匿名请求
-读取 `(0)` 文档上的决策。
-
-以不同的值两次发送它所读文档（条件、边界或限流 key 中）读取的某个头的请求是 `400`，与执法在决策前拒绝它一样（`PIP-12`）；
-相同的重复算一个值。回答不点名是哪个头。执法会拒绝的 `resource` 也是 `400`，`analyze` 的资源也一样处理。
-
-模拟没有令牌属性，也不获取外部属性：读取 `ext.*` 的语句会发现它不可用并按其 `onMissing` 处理，因此在这里通常为 Indeterminate。
-
-控制面对每份存储的文档按其内容只解码、编译一次：在同样的头上重复 `simulate`、`explain` 或 `analyze` 不会再次编译，头
-移动之后，在下次读到时编译。`candidate` 每次调用编译一次；explain 所在的保留修订像头一样按摘要保留，再次在它上面 explain 不会再编译。保留的内容按估计的堆限定在快照文档那四分之一堆的三分之一（2 GiB 时约 170 MB），每个宿主一个缓存，由 `simulate`、`explain`、`analyze` 与锁死检查共用（DR1-F-5）：一份文档解码后计其存储大小的
-4 倍，每个编译形态（按编译时的平台文档，至多两个）再计 8 倍，所以存储为 1 MB 的租户文档计 12 MB。估计超过其一半的文档（2 GiB 时存储超过约 7 MB）从不保留：每次读它的调用都解码、编译一次，与候选一样，
-因此它永远不会把其他文档挤出去。按租户限制控制 API，以限定这种文档的开销。要限制一个调用者的调用开销，请按租户限制控制 API
-（[限流](./rate-limiting.md#the-control-api)）。
+- **文档加载**：读取 `platform`、租户文档，以及请求在应用内有角色或租户文档将应用权限策略绑定给 `Anyone`/主体时的 `app:<app>`（租户候选以候选为准）。无法编译的租户文档视为未解析；为请求未读取的文档传入 `candidate` 返回 `400`。
+- **请求头与外部属性**：被所读文档引用的请求头若出现不同值的重复项，返回 `400` 且不点名请求头（相同值合并）。模拟不含令牌属性且不拉取 `ext.*`（按 `onMissing` 处理）。
+- **编译缓存**：控制面主机按摘要缓存已解码/编译的头修订与保留修订（供 `simulate`、`explain`、`analyze` 和锁死检查共用），上限为快照堆份额的 1/3（2 GiB 堆约 170 MB；单文档解码计 `4×` 存储大小，每种平台编译形态再计 `8×`，最多两种）。超过缓存一半（2 GiB 下存储约 7 MB）的文档不缓存，每次调用现编译。请用按租户限流保护计算密集路由（[限流](./rate-limiting.md#the-control-api)）。
 
 ## 用 explain 调试决策 {#debugging-a-decision-with-explain}
 
-`explain` 接受同样的 `request`（与 `simulate` 一样授权和检查），以及可选的 `at`：某个决策所用的文档修订，取自其审计事件的记录（`{"platform": 12, "app": 3, "tenant": 4}`）。只要这些修订仍被保留，它就在这些修订上求值（否则为 `410`，不点名文档也不点名修订：`at` 也指定了你可能无权读取的平台与应用文档的修订，DR1-F-13），并返回决策及其追踪，让你看到过去的请求为什么被这样决策。是否读取了应用文档，按执行时的方式、用所记录修订的租户文档来决定；它回答的修订就是它读取的修订：没有读取应用文档时没有 `app` 成员，绝不是 `null`。`explain` 回答的 `version` 可以原样作为 `at` 再发回去。其字段以及如何找到该请求，见[代码中的检查](../integration/checks.md)。
+`POST /explain` 接受相同的 `request`（鉴权与校验同 `simulate`）及可选的审计事件修订 `at`（`{"platform": 12, "app": 3, "tenant": 4}`）。它在这些保留修订上求值（任一已回收则返回 `410` 且不点名文档或修订），返回决策、追踪和 `version`（未读应用文档时省略 `app`；`version` 可直接回填为 `at`）。字段细节与定位方式见[代码中的检查](../integration/checks.md)。
 
 ## 变更 {#changes}
 
-变更是对一个文档的一组条目操作，基于你看到的修订（`base`）：
+变更是在单份文档 `base` 修订上应用的一组条目操作：
 
 ```json
 {
@@ -160,30 +154,31 @@ description: "通过控制面安全地修改策略：校验与编译错误、sim
 }
 ```
 
-| 操作 | 字段 | 作用 |
+| 操作 | 字段 | 效果 |
 |---|---|---|
-| `putPolicy` | `policy`，可选 `ifMatch` | 新增策略，或替换同 id 的策略。 |
+| `putPolicy` | `policy`，可选 `ifMatch` | 按 id 新增或替换策略。 |
 | `removePolicy` | `id`，可选 `ifMatch` | 删除策略。 |
-| `putBinding` | `binding`，可选 `ifMatch` | 新增绑定，或替换同 id 的绑定。 |
+| `putBinding` | `binding`，可选 `ifMatch` | 按 id 新增或替换绑定。 |
 | `removeBinding` | `id`，可选 `ifMatch` | 删除绑定。 |
-| `putRole` | `role`，可选 `ifMatch` | 新增角色，或整体替换同 id 的角色。适用于应用和租户文档。 |
+| `putRole` | `role`，可选 `ifMatch` | 整体新增或替换角色（应用与租户文档）。 |
 | `removeRole` | `id`，可选 `ifMatch` | 删除角色。 |
-| `putRateLimit` | `rateLimit`，可选 `ifMatch` | 添加限流规则，或在原位置替换同 id 的规则。 |
+| `putRateLimit` | `rateLimit`，可选 `ifMatch` | 新增或原地替换限流规则。 |
 | `removeRateLimit` | `id`，可选 `ifMatch` | 删除限流规则。 |
-| `putCatalog` | `catalog` | 设置应用文档的目录；没有 `catalog` 时删除目录。 |
-| `setLimits` | 包含全部六个条件限制的 `limits`，每个都是与文档中相同的正整数，以及任意[条目预算](./language.md#entry-budgets) | 整体设置平台的限制：未写出的预算取默认值；没有 `limits` 时恢复默认值。其他类型的值返回 `400`。 |
-| `setAttributes` | `attributes`，与文档中相同的数组 | 设置平台声明的属性；没有 `attributes` 时删除该字段。不是属性数组时返回 `400`。 |
+| `putCatalog` | `catalog` | 设置应用目录；省略 `catalog` 则删除目录。 |
+| `setLimits` | `limits`（全部 6 项正整数条件限制及可选[条目预算](./language.md#entry-budgets)） | 整体替换平台 `limits`（省略的预算恢复默认；省略 `limits` 全部恢复默认）。非整数返回 `400`。 |
+| `setAttributes` | `attributes`（数组） | 设置平台外部属性；省略则清空。非数组返回 `400`。 |
 
-一个变更最多带平台 `maxChangeOperations` 个操作（默认 20,000），控制 API 读取的请求体最多为 10 MB（文档上限再加 2 MB）：更大的变更在任何操作被检查之前即返回 `400`，请拆成几个变更提议（`CTL-41`，[条目预算](./language.md#entry-budgets)）。其他不携带文档的路由（`simulate`、`explain`、`analyze`、变更的各步、回滚、break-glass）最多读取 64 KB，更大的请求体在解析之前即返回 `400`（DR1-F-3）。带文档的路由在解析请求体之前，先在控制面的工作预算里持有它的权重（路径里点名文档的，先过租户隔离硬规则）；解码缓存放不下的文档的调用也是（`CTL-85`），不论读的是哪个文档，都记在调用方的租户名下：租户对平台或应用文档的修订做 `explain`，在它自己的轮次里等待，从不占平台运维的轮次（DR2-F-2）。放不下的调用按租户轮流等待，至多等管道超时的一半，否则答 `503` 加 `Retry-After: 1`，此时还没读取、没决定任何东西：请重试。有别的租户在等时，每个租户至多占预算的一半，所以一个租户循环写大文档不会挡住别的租户。一次调用无论分几块，合计至多算整个预算，所以最重的调用总能单独得到应答。
+**请求体大小与工作预算保护**：
+- 单次变更最多包含 `maxChangeOperations`（默认 20,000）个操作，携带文档的路由请求体上限 10 MB（超出在检查操作前即返回 `400`）。不带文档的路由（`simulate`、`explain`、`analyze`、生命周期步骤、`:rollback`、break-glass）请求体上限 64 KB（解析前返回 `400`）。
+- 解析文档请求体（或解码未缓存大文档）前，控制面会按调用方租户计入工作预算（路径含文档时先过租户隔离）。预算紧张时最多等待管道超时的一半，超时返回 `503` 及 `Retry-After: 1`。有其他租户等待时单租户最多占用一半预算；单次大请求最高计为整份预算，保证最重调用也能独自完成。
 
-`ifMatch` 是条目按文档写法的 SHA-256：只有条目仍是这个样子时操作才生效。不想手写操作时，`POST /documents/{key}:apply` 接受整份文档（`{"document", "mode", "note"}`），并提议把当前修订变成该文档所需的操作：`MERGE` 只新增和修改，`REPLACE` 还会删除文档中没有的内容。
-
-- **`MERGE` 保留文件里没有的内容。** 从文件中删掉的条目（例如收回的授权）仍然处于发布状态。变更会说明这一点：每个保留了条目的部分给出一个 `WARNING` 检查结果（检查 `OPERATION`），位于 `$.policies`、`$.bindings`、`$.roles` 或 `$.rateLimits`，并点名保留的 id。要删除它们，请用 `REPLACE` 应用。
-- **`REPLACE` 在文件读取时的修订上提议**，即文件头的 `revision`，而不是到达时的头修订。在修订 12 上读取、在修订 13 发布之后才应用的文件，会删掉修订 13 的条目，所以返回 `409`：读取头修订（`GET /documents/{key}`），把变化合并进文件，把它的 `revision` 设为头修订，再应用一次。从 git 应用的作业要发送它上次读取的修订。尚未发布的文档不比较文件头。`REPLACE` 删除的内容就是它的操作。
-
-设置租户的 `boundary` 或平台的默认边界请使用 `apply`。租户的边界属于平台：租户主体的 `REPLACE` 或回滚如果会删除或改变平台设定的边界，返回 `403`。限流规则变更如何授权和审批见[限流](./rate-limiting.md#publishing-rules)。
-
-`base` 已不是当前修订时返回 `409`。`onMissing: "nomatch"` 的 DENY 需要在 `confirmations` 中提供确认（`{"policy", "statement", "digest", "kind": "deny-nomatch"}`）；没有确认的变更无法发布。
+**乐观并发与整份应用**：
+- `ifMatch` 为已存储条目的 SHA-256，不匹配返回 `412`；过期 `base` 返回 `409 BASE_MOVED`。
+- `POST /documents/{key}:apply`（`{"document", "mode", "note"}`）按整份文档生成操作：
+  - `MERGE` 只增改不删除；每个保留了省略条目的节会报 `OPERATION` `WARNING` 并列出保留 id。
+  - `REPLACE` 同时删除省略条目，并核对文件头 `revision` 与当前头是否一致（未发布文档除外；头已移动返回 `409`）。
+- 使用 `:apply` 设置租户 `boundary` 或平台 `boundaries.default`。租户主体无权删除或修改平台设定的边界（`403`）。
+- `onMissing: "nomatch"` DENY 必须在 `confirmations` 中附带对应确认（`{"policy", "statement", "digest", "kind": "deny-nomatch"}`）方可发布。
 
 ```mermaid
 flowchart LR
@@ -201,49 +196,43 @@ flowchart LR
     X -->|rebase| D
 ```
 
-一个文档至多有一个暂存的变更（`SHADOWING`、`AWAITING_APPROVAL` 或 `READY`）；在它发布、放弃、驳回或过期之前，暂存另一个变更返回 `409`。变更在占用暂存槽之前就已进入暂存状态，所以仍在写候选的调用也占着暂存槽；写不成或被取消的调用会归还暂存槽，变更回到 `CHECKED`。窗口开始一分钟后候选已不在的 `SHADOWING` 变更（两次写入之间崩溃，或候选之后丢失）也一样：维护任务释放它的暂存槽，记一条 `FAILED` 变更事件，由作者重新暂存。窗口不会接着进行，因为候选不在期间实例没有采样。未完成的变更在提议后 `cosec.control.changes.expire-after`（默认 7 天）过期：此后第一次被读取时即为 `EXPIRED`：控制面每隔一小时读取一次每个文档的未完成变更，每隔 `cosec.control.shadow.min-duration` 的十五分之一（默认 1 分钟）读取一次 `SHADOWING` 的变更。作者可以对 `CONFLICTED`、`DRAFT` 或 `CHECKED` 的变更执行 `:rebase`，把它放到当前修订上，这会重新运行所有检查，并丢弃之前的审批和影子证据。作者或持有 `cosec:publish` 的人可以 `:abandon` 它；设置租户边界的变更只有平台主体能驳回或放弃，吊销仍在生效的 break-glass 绑定的变更只有其作者能放弃（`BRK-10`）。每次放弃都记一条 `ABANDONED` 变更事件，备注写明变更的作者；放弃 break-glass 变更需要一个 REQUIRED 变更监听器，由它先记下（没有时返回 `503`）。
+**生命周期与过期**：
+- 每份文档同一时间最多允许一个暂存变更（`SHADOWING`、`AWAITING_APPROVAL` 或 `READY`）；再暂存返回 `409 SLOT_HELD`。写候选失败或被取消时会归还槽位并退回 `CHECKED`；`SHADOWING` 启动一分钟后若候选缺失，维护任务释放槽位、记 `FAILED` 事件并退回 `CHECKED`。
+- 未完成变更在提议 `cosec.control.changes.expire-after`（默认 7 天）后过期（下次读取标为 `EXPIRED`；维护任务每小时扫描未完成变更，每 1/15 `shadow.min-duration` 即默认 1 分钟扫描 `SHADOWING` 变更）。
+- 作者可将 `CONFLICTED`、`DRAFT` 或 `CHECKED` 变更 `:rebase` 到当前头（重跑全部检查并清除旧审批与影子证据）。
+- 作者或 `cosec:publish` 持有者可 `:abandon` 变更（边界变更仅平台主体可放弃；生效中的 break-glass 吊销仅作者可放弃）。每次放弃都记 `ABANDONED` 事件并写明作者；放弃 break-glass 变更必须经过 `REQUIRED` 变更监听器（缺少时返回 `503`）。
 
 ### 变更的应答 {#what-a-change-answers}
 
-每个应答一个变更的路由（`POST /changes`、`GET /changes/{id}`、推进变更的每一步、`:apply`、`:rollback`，以及 break-glass
-的申请与审批）应答相同的成员：`id`、`key`（它的文档）、`base`（`revision` 和 `digest`）、`operations`（与你发送的一致）、
-`author`、`note`、`kind`、`state`、`findings`、`candidate`（审批所针对的候选的摘要）、`createdAt`、`updatedAt`；有了之后还有
-`skipShadow`（原因）、`publishedRevision`、`escalations`、`approval`（`approver`、`at`、`candidate`、`covers`，以及 `kind`，`PERSON` 或 `WORKLOAD`，即审批人凭证属于谁，种类出现之前记下的审批没有它，`APR-9`）、`shadow`
-（`window`，即发布者确认的窗口 id，`startedAt`，关闭后还有 `closed`）和 `confirmations`。窗口未关闭时，`GET /changes/{id}` 在 `shadow` 中加上确认该窗口的存活实例数（`acknowledged`）以及尚未确认的实例（`waitingFor`：`instances`，最多 20 个 id，已排序，`more` 为其余的数目），读自各实例的状态（[在影子模式下试运行变更](#trying-changes-in-shadow-mode)）。存储为自身工作保留的内容不出现在
-任何应答中：候选检查时所依据的各文档头、在其窗口上报过的实例，以及审批人持有的内容（`CTL-61`）。
+所有返回变更的路由（`POST /changes`、`GET /changes/{id}`、各推进步骤、`:apply`、`:rollback` 以及 break-glass 申请/审批）遵循同一契约（`contract/control/change.json`）：
 
-`escalations` 有上界，与变更的形状无关（`CTL-88`）：授予分析不能证明被包含的内容，每条策略的每条语句、每个原因一项，
-至多 200 项，其余合为一项 `TOO_LARGE`；其他各项各自点名文档的一个条目、文档本身或它的边界（[审批](#approval)）。
-上界见 [`contract/control/escalations.json`](https://github.com/Ahoo-Wang/CoSec/tree/main/contract/control/escalations.json)。
+- **始终返回**：`id`、`key`、`base`（`revision`，可选 `digest`）、`operations`、`author`（`tenant`、`principal`）、`note`、`kind`、`state`、`findings`、`createdAt`、`updatedAt`。
+- **按需返回**：`candidate`（供审批核对的摘要）、`skipShadow`（原因）、`publishedRevision`、`escalations`、`approval`（`approver`、`at`、`candidate`、`covers`，可选 `kind`：`PERSON` 或 `WORKLOAD`）、`shadow`（`window`、`startedAt`，关闭后含 `closed`，内有 `closedAt`/`blocked`/`insufficient`/`counts`/可选 `vanished`；未关闭时 `GET /changes/{id}` 另附 `acknowledged` 与 `waitingFor`，后者含最多 20 个已排序 `instances` 与 `more`）、`confirmations`、`origin`。
+- **永不暴露**：内部存储状态（`checkedWith` 头集合、已上报实例集、审批人权限快照）。
 
-由请求创建的变更还应答 `origin`，即其作者是如何被识别的（`CTL-70`）：
-- **变更的每个读者**都得到 `asserted` 和 `via.method`。`asserted` 为 true 表示主机相信了调用方声明的身份（`CoSec-Identity` 头），而不是自己验证凭证；`via.method` 是凭证的种类（`jwt`、`api-key`；服务以自己的主体经网络调用时为 `service`，经控制面门面的调用为 `in-process`）。
-- **对变更的文档持有 `cosec:approve`、或对平台文档持有 `cosec:read` 的读者**，还得到 `via.credential`（凭证的 id，从不是它的值）、`via.request`（请求的 id）和 `peer`（请求到达时连接的地址）。它们说明是哪个密钥或令牌、从哪里写了这个变更：这是为变更负责的人衡量它的依据。
-- **其他读者**（包括作者本人）完全得不到这些成员，连空成员也没有。无法作出决策的读者同样得不到：只有允许才算数。
+`escalations` 设有上界（`contract/control/escalations.json`）：授出分析按“策略语句 + 原因”分组（最多 200 组，每组至多 3 条截断至 256 字符的示例，超出归入一条 `TOO_LARGE`）；非授出分析项按受影响的条目、文档或边界逐一列出。
 
-`GET /changes` 的列表不含来源。
+`origin` 记录请求创建变更时的作者身份来源（`GET /changes` 列表不含此字段）：
+- **所有读方**可见 `asserted`（`true` 表示信任 `CoSec-Identity` 而非本机验签凭证）与 `via.method`（`jwt`、`api-key`、`service` 或 `in-process`）。
+- **对变更文档有 `cosec:approve` 或对 `platform` 有 `cosec:read` 的读方**额外可见 `via.credential`（仅 id，不含密钥）、`via.request` 与 `peer`（连接地址）。
+- **其他读方**（含作者本人及授权结果非 Permit 的读方）完全不可见上述三项。
 
-成员、类型以及哪些始终存在，见 [`contract/control/`](https://github.com/Ahoo-Wang/CoSec/tree/main/contract/control)，
-连同应答写出的封闭取值集合：`state`、`kind`、`severity`、升级项的 `reason`、窗口统计的结果，以及决策的 `decision`、
-`cause`、`reason` 和追踪项的 `effect`、`outcome`。应答与文件不一致时 CoSec 的测试会失败，所以取值只会在声明了变化的版本中改变。
+完整字段定义及封闭枚举集合（`state`、`kind`、`severity`、`escalationReason`、`shadowOutcome`、`decision`、`cause`、`reason`、`effect`、`outcome`、`conflict`、`approverKind`）见 [`contract/control/`](https://github.com/Ahoo-Wang/CoSec/tree/main/contract/control)，并由契约测试守护。
 
 ### 列出文档 {#listing-documents}
 
-`GET /documents?kind=tenant`（或 `kind=app`）列出该类型有哪些文档：`{"documents": [{"key": "tenant:acme"}, ...], "next": "ZG9jdW1lbnRzfHRlbmFudDphY21l", "asOf": "..."}`，按 key 排序。`limit` 为 1 到 200（默认 20），`after` 是上一页的 `next`，最后一页没有 `next`：它是一个令牌（[列表游标](#listing-cursors)）。它读取控制存储所索引的文档清单，从不读取文档本身，所以首次发布未完成的文档也可能被列出，读取它则返回 `404`。只看到自己文档的租户主体无需读取该清单：只读取一次存储是否为该文档的修订建立了索引。该清单是存储的整个成员集合（5 万个租户时约 2 MB），所以控制面主机至多每 5 秒读取一次，所有调用方共用这一次读取，并从中分页：`asOf` 说明读取的时间，此后创建的文档在下次读取前可能缺失。
+`GET /documents?kind=tenant`（或 `kind=app`）按 key 排序返回 `{"documents": [{"key": "tenant:acme"}, ...], "next": "...", "asOf": "..."}`（`limit` 1–200，默认 20；`after` 传上一页的 `next`）。接口读取控制存储索引（不读文档内容，因此首次发布未完成的文档也可能出现而读取时报 `404`），每台控制面主机至多每 5 秒刷新一次（`asOf` 标明读取时刻）。仅可见自身文档的租户主体直接检查本租户索引，不拉取全量列表。
 
-谁可以列出（`CTL-68`）：
-- **该类型的全部文档：** 对该层持有 `cosec:read` 的调用方，`kind=tenant` 为 `doc/tenant`，`kind=app` 为 `doc/app`。
-  - 这项读取权限只让你知道有哪些文档，不涉及任何文档的内容。它不授予任何文档的读取（包括平台文档），任何文档的读取也不授予它。
-  - `cosec:platform-admin` 通过 `doc/**` 授予它。针对 `doc/tenant/**` 的策略同样授予它（该模式的 `**` 覆盖该层）：能读取每个租户文档的人，列出它们也无妨。
-  - 只给服务主体列出权限：在 app `cosec-control` 中给它绑定一条带有 `{"effect": "allow", "action": "cosec:read", "resource": "doc/tenant"}` 语句的策略。
-- **只看到自己的文档：** 请求 `kind=tenant` 且可以读取自己租户文档的租户主体（`cosec:tenant-admin`、`cosec:tenant-viewer`）。
-- **其他调用方**得到不带详情的 `403`，与任何路由拒绝策略不允许的调用方一样：对每个这样的调用方答案相同，不透露存在哪些文档。
+鉴权规则：
+- **全量列表**：对该层拥有 `cosec:read`（`doc/tenant` 或 `doc/app`）。层读取只揭示存在性，不授予内容读取（`cosec:platform-admin` 与 `doc/tenant/**` 已含该权限；仅授予列表权限可在 `cosec-control` 绑定 `doc/tenant` 的 `cosec:read`）。
+- **仅自身文档**：请求 `kind=tenant` 且对本租户文档有 `cosec:read` 的租户主体。
+- **其余调用方**：无详情 `403`。
 
-其他 `kind` 返回 `400`，存储无法应答时返回 `503`。服务端口同样提供它，控制面门面也是（[`ControlService.documents`](../integration/checks.md#changing-policies-from-your-code)）。
+非法 `kind` 返回 `400`，存储故障返回 `503`。服务端口与 [`ControlService.documents`](../integration/checks.md#changing-policies-from-your-code) 同样提供。
 
 ### 查找未完成的变更 {#finding-open-changes}
 
-`GET /changes` 列出尚未结束的变更：`document=<key>` 列出一个文档的，`state=<STATE>` 列出处于某个非终态（`DRAFT`、`CHECKED`、`SHADOWING`、`AWAITING_APPROVAL`、`READY`、`CONFLICTED`）的，也可以两者都给。两者至少要给一个；`limit` 为 1 到 200（默认 50），`after` 是上一页的 `next`，最后一页没有 `next`：它是一个令牌（[列表游标](#listing-cursors)）。
+`GET /changes` 按 `document=<key>`、非终态 `state=<STATE>`（`DRAFT`、`CHECKED`、`SHADOWING`、`AWAITING_APPROVAL`、`READY`、`CONFLICTED`）或两者查询未完成变更（至少传其一；`limit` 1–200，默认 50；`after` 传上一页的 `next`）：
 
 ```json
 {
@@ -263,212 +252,178 @@ flowchart LR
 }
 ```
 
-每一项是摘要：变更本身用 `GET /changes/{id}` 读取。存储的记录无法读取的变更以它的 `id`、`key` 和状态 `UNREADABLE` 列出，从不省略。每一项的成员就是[变更应答](#what-a-change-answers)中同名的成员。只有 `GET /changes/{id}` 会向你展示的变更才会出现在列表中：你自己租户的文档（平台主体为任意文档）中，你写的或你可以读取其文档（`cosec:read`）的变更。列表不透露它省略了什么：一页只含你可见的变更（`CTL-55`）。
+每项摘要（`contract/control/change-summary.json`）对应 `GET /changes/{id}` 同名字段（无法解码的记录以 `id`、`key` 和 `state: "UNREADABLE"` 列出）。仅返回调用方在 `GET /changes/{id}` 下可见的变更（本人提议或对文档有 `cosec:read`，且满足租户隔离）。
 
-按状态列出在读取任何内容之前就作出决定，与[列出文档](#listing-documents)一样：
-- **租户主体**列出它自己租户文档的变更。
-- **平台主体**列出它对其作为层持有 `cosec:read` 的那些层：`doc/tenant` 对应租户文档的变更，`doc/app` 对应应用的，`doc/platform`（平台文档本身的读取）对应平台文档的变更。`cosec:platform-admin` 三者都持有。层的读取只允许列表去查看：每个变更仍然只在 `GET /changes/{id}` 会向你展示时才出现。
-- **其他调用方**得到不带详情的 `403`，什么也不读取。
-
-无论你能看到什么，每个请求至多读取四页变更。先达到这个上限时，它应答已找到的变更（一页较短或为空），并给出 `next`，从停下的位置继续。所以带 `next` 的空页不是结尾：一直沿着 `next` 走到它为 `null`。这个 `next` 可能指向你看不到的变更；它是位置（该变更的文档与 id）的编码，解码就能看到那个变更的 id：以 `limit=1` 逐个列出，租户的主体不需要 `cosec:read` 就能数出自己租户文档在各状态下的未完成变更，并得知它们的 id（DR1-E-8）。除此之外不透露这种变更的任何内容：按 id 读取它仍然是 `404`。不透明的位置留到 8.1。按文档列出只读取该文档的未完成变更，它的 `next` 总是你能看到的变更。
+按状态查询在读存储前先鉴权：租户主体只扫本租户；平台主体扫描其持有层 `cosec:read` 的层（`doc/tenant`、`doc/app`、`doc/platform`）；其余返回无详情 `403`。单次请求最多扫描四页底层记录，因此返回空页或短页但 `next` 非 `null` 时尚未结束，需继续翻页直至 `next` 为 `null`。`state` 游标以未加密的 base64url 编码扫描位置（文档与变更 id），因此无 `cosec:read` 的租户主体解码 `next` 可获知本租户未完成变更数量与 id（按 id 读取仍返回 `404`）。按文档查询只读该文档的未完成变更。
 
 ### 列表游标 {#listing-cursors}
 
-每个列表的 `next` 都是一个令牌：在任何控制面主机上，把它原样作为 `after` 传回。它不含服务端状态，不会过期，在查询中无需转义（`A-Z a-z 0-9 - _`）。它的内容不是契约：不要从中读出任何东西。它只是编码而非加密，对解码它的人什么也不隐藏。无法解码的令牌，或属于另一个列表的令牌（对 `GET /documents` 而言，还包括另一种类型的令牌），返回 `400`，从不从头开始列出。约定见 [`contract/control/cursor.json`](https://github.com/Ahoo-Wang/CoSec/tree/main/contract/control/cursor.json)。
+`next` 是无状态、不过期、URL 安全（`A-Z a-z 0-9 - _`）的 base64url 令牌，可在任意控制面主机原样传回 `after`（`contract/control/cursor.json`）。请勿依赖其内部格式（仅为编码，未加密）。无法解码或跨列表/跨 `kind` 混用的游标返回 `400`。
 
-未完成的变更保存在它们自己的集合中（[存储](../operations/storage.md#redis-keys)）。对更早预览版写入的存储，在 `cosec-migrate repair-references` 转换它之前，列表返回 `503`（`CTL-54`）。
+未完成变更保存在专用 Redis 集合中（[存储](../operations/storage.md#redis-keys)）。若存储的未完成变更索引尚未初始化，`GET /changes` 会返回 `503`，直到运行 `cosec-migrate repair-references` 完成修复。
 
 ## 在影子模式中试运行变更 {#trying-changes-in-shadow-mode}
 
-`POST /changes/{id}:shadow` 暂存一个 `CHECKED` 的变更并开启影子窗口。数据面实例用候选替换当前文档，对一部分线上请求再求值一次，并上报每个请求的结果；候选永远不会影响真实决策。候选只在读取了它所属文档的请求上比较（租户的候选在该租户的请求上，应用的候选在读取了该应用文档的请求上，平台的候选在所有请求上），并且只由已安装候选的基础修订的实例比较。租户的候选在请求于它发布后会读取的文档上比较：把某个应用的权限策略绑定给 `Anyone` 或某个主体的候选，会在请求原本没有读取应用文档时带入该应用已安装的文档；移除了最后一个这种绑定的候选则不带入。文档的失败也随之进出：候选不再读取的文档，其失败也不再计入，因此丢掉一个无法读取或无法编译的应用文档的候选，在请求当前为 503 时报告 `WIDENED`；候选开始读取的文档则带入它的失败。无法编译的文档的候选会连同失败一起替换它；某个实例读不到的文档的候选不在该实例上比较（`BASE_MISMATCH`：实例不知道它要替换的修订），因此请在存储恢复应答后再读取该窗口。
+`POST /changes/{id}:shadow` 暂存 `CHECKED` 变更并开启影子窗口。数据面实例（启用 `cosec-cocache` 与 `cosec.authorization.shadow.*`，默认采样 10 %）用候选文档对采样请求再求值一次，不影响真实决策。候选只在读取其文档的请求上、且仅由安装了候选基准修订的实例比较。租户候选按发布后实际会读取的应用文档集合比较（含新增或移除的应用文档的读/编译失败）；基准文档读不到时报告 `BASE_MISMATCH`。
 
 | 结果 | 含义 |
 |---|---|
-| `SAME` | 相同的决策，由相同的语句做出。 |
-| `BY_CHANGED` | 相同的决策，由另一条语句做出。 |
-| `OBLIGATIONS_CHANGED` | 相同的放行，由相同的语句做出，但适用的限流规则不同。 |
-| `BECAME_DENIED` | 执行时无法决定，候选拒绝。 |
-| `WIDENED` | 执行时没有允许，候选允许。 |
-| `NARROWED` | 执行时允许，候选不允许。 |
-| `BECAME_INDETERMINATE` | 执行时不是 Indeterminate，候选是，原因不是属性不可用。 |
-| `CANDIDATE_INDETERMINATE` | 候选读取了请求没有获取的外部属性（影子求值不获取任何属性）。 |
-| `CANDIDATE_ERROR` | 某个实例无法编译或求值候选，或无法读取候选让请求读取的应用文档。 |
-| `BASE_MISMATCH` | 实例安装的是该文档的另一个修订：不比较，不算样本。 |
+| `SAME` | 决策与命中语句完全一致。 |
+| `BY_CHANGED` | 决策一致，但命中语句不同。 |
+| `OBLIGATIONS_CHANGED` | Permit 与语句一致，但匹配的限流规则不同。 |
+| `BECAME_DENIED` | 线上无法决策，候选拒绝。 |
+| `WIDENED` | 线上未允许，候选允许。 |
+| `NARROWED` | 线上允许，候选不允许。 |
+| `BECAME_INDETERMINATE` | 线上非 Indeterminate，候选变为 Indeterminate（非外部属性缺失所致）。 |
+| `CANDIDATE_INDETERMINATE` | 候选读取了线上请求未获取的外部属性（影子求值不拉取外部属性）。 |
+| `CANDIDATE_ERROR` | 实例无法编译/求值候选，或无法读取候选新引入的应用文档。 |
+| `BASE_MISMATCH` | 实例安装的是其他基准修订（不计样本）。 |
 
-窗口在以下情况关闭：
+**窗口关闭条件**：
+- **立即阻塞**：任意实例上报 `CANDIDATE_ERROR` —— 变更永不可发布，请放弃。
+- **通过**：满 `cosec.control.shadow.min-duration`（15 分钟）、非 `BASE_MISMATCH` 样本达 `cosec.control.shadow.min-samples`（1,000），且所有存活影子实例均已确认窗口。
+- **证据不足**：达到 `cosec.control.shadow.max-duration`（24 小时）仍未满足样本、确认或无消失实例要求。
 
-- 任何实例上报 `CANDIDATE_ERROR` 时立即关闭，状态为*阻塞*：该变更永远不能发布；请放弃它；
-- 经过 `cosec.control.shadow.min-duration`（15 分钟），实例上报的非 `BASE_MISMATCH` 样本达到 `cosec.control.shadow.min-samples`（1,000），且每个存活实例都确认了该窗口（见下文）时；
-- 到达 `cosec.control.shadow.max-duration`（24 小时）而样本不足时，状态为*证据不足*。
+**存活实例确认与消失上报方**：
+- 各实例发现新暂存窗口后，会在请求路径之外主动编译候选（每轮最多花一个上报间隔编译，先到先编），即使本机尚无该文档流量，并在周期状态（默认每 10 秒）中确认。若实例的 `AttributeProvider` 与控制面不一致，会立即上报 `CANDIDATE_ERROR` 阻塞窗口。
+- **存活**指最近一分钟内写过状态（关闭影子或使用自定义 `CandidateSource` 的实例声明不参与影子，无需等待；无法解码的状态在 1 分钟内仍计为存活并阻塞通过）。未确认实例会记录日志 `Shadow window <w> of change <c> is waiting for the acknowledgement of [<instances>]` 并列在 `shadow.waitingFor`（`The staged list cannot be read` 与上升的 `cosec.shadow.staged.age` 提示读取异常；见[可观测性](../operations/observability.md#metrics)）。
+- 曾上报过窗口的实例必须持续上报直至关闭；若报告消失，窗口记日志 `Shadow window <w> of change <c> is waiting for [<instances>]`，到期以*证据不足*关闭并在 `vanished` 中列出。
+- 控制面维护任务每 1/15 `shadow.min-duration`（默认 1 分钟，单台控制面执行，先查最久未查）巡检未关闭窗口（截断时记 `looked at <k> of <n> windows`；不可读的影子记录每小时至多警告一次）。关闭后变更转入 `READY`、`AWAITING_APPROVAL` 或 `CONFLICTED`（头已移动）。
+- 候选撤回时实例补写最后一次报告（8 天后过期）；撤回从不影响后续占槽的其他变更。纯限流变更在影子窗口中无决策差异。
 
-**窗口通过之前，每个存活实例都要确认它**（`CTL-10`）。实例在暂存列表中读到窗口并编译了它的候选（或报告了 `CANDIDATE_ERROR`）之后，就在每隔一个报告间隔（默认 10 秒）写一次的状态中确认该窗口。只要还有最近一分钟内写过状态、且参与影子比较的实例没有确认，窗口就不会通过（关闭了影子比较的宿主，和 `CandidateSource` 是你自己的实现的宿主，都在状态中声明它不参与，不会被等待），并记录 `Shadow window <w> of change <c> is waiting for the acknowledgement of [<instances>]`，`GET /changes/{id}` 在 `shadow.waitingFor` 中点名这些实例。确认不是样本：样本仍只来自报告。两种不同的等待，以及各自的处理：
-
-- **在等待某个实例**（`waitingFor` 非空）：该实例运行的版本不发送确认（完成升级），或者它读不到暂存列表：它的日志写着 `The staged list cannot be read`，它的 `cosec.shadow.staged.age` 持续上升（[可观测性](../operations/observability.md#metrics)）。窗口期间启动的实例会在几个上报间隔内确认。
-- **在等待样本**（`waitingFor` 为空，样本低于最小值）：窗口所属文档的流量太少。等到 `max-duration`，或者给出原因跳过窗口。
-
-到达 `max-duration` 时，无论确认情况如何，窗口都以*证据不足*关闭，与样本不足时一样。
-
-**“存活”的含义。** 存活实例是最近一分钟内写过状态的实例。与 Redis 断开超过这一时长的实例不写状态，所以既不被等待，也不算作确认；它重新连上后装入已发布的修订，而它什么都没有比较过。关闭了影子的主机写入一个声明它不参与影子的状态。状态已存储却无法解码的实例（反复崩溃的版本、损坏的值，或滚动升级期间这台控制面主机读不了的格式）和任何实例一样，在最后一次写入后一分钟内是存活的（状态键剩下的寿命说明它是何时写入的），且什么都不确认：窗口等待它，`shadow.waitingFor` 点名它，而其他每个状态照常读取，`propagation` 把它算作最近的实例，不持有任何文档（`CTL-73`）。
-
-在窗口上报告过的实例必须一直报告到窗口关闭。报告不见了的实例（它停止服务，或它的报告在 Redis 故障切换中丢失）是缺失的证据，而不是零个决策：看到收窄请求的可能正是它。窗口会等待它，记录 `Shadow window <w> of change <c> is waiting for [<instances>]`，无论其他实例报告了什么；实例每隔一个报告间隔重写一次累计报告，所以仍在服务的实例会回来。到达 `max-duration` 时窗口以*证据不足*关闭，摘要的 `vanished` 点名消失的实例，绝不会通过（`CTL-56`）。
-
-控制面每隔 `cosec.control.shadow.min-duration` 的十五分之一（默认 1 分钟）检查一次未关闭的窗口，同一时间只由一个控制面实例执行，从最久未检查的窗口开始：被间隔截断的一轮记录 `looked at <k> of <n> windows`，下一轮从截断处之后开始。记录无法读取的影子中变更会被跳过，每小时至多以一条 `WARN` 点名一次，其他窗口照常检查。窗口关闭后，变更变为 `READY`，需要[审批](#approval)时变为 `AWAITING_APPROVAL`。如果期间文档修订发生变化，变更变为 `CONFLICTED`。数据面在启用 `cosec-cocache` 和 `cosec.authorization.shadow.*`（默认开启，采样读取了暂存文档的请求中的 10%）时参与。
-
-每个实例在暂存列表中看到某个窗口后，就编译该窗口的候选，无论它的流量是否读取该文档（`CTL-12`）。无法编译它的实例此时就报告 `CANDIDATE_ERROR`，窗口随即以阻塞状态关闭，不必等到该文档的某个请求。编译在请求路径之外进行，一次一个候选，从不拖住实例所执行的文档。每个报告间隔周期中，它最多花一个间隔编译，暂存最久的窗口优先，因此一次暂存上千个窗口的变更不会推迟任何上报：候选在暂存后的几个上报间隔内被编译，不一定在第一个间隔内。
-
-属性提供者及其声明的类型，在每个数据面实例和控制面主机上必须相同。控制面按自己的提供者检查候选；缺少其中某个提供者的实例无法编译读取其属性的候选，会报告 `CANDIDATE_ERROR`，窗口随即以阻塞状态关闭，该变更永远不会发布。跳过窗口的变更也跳过了这项检查：无法编译已发布文档的实例会对该文档失败即拒绝。
-
-窗口比较的是决策，所以只涉及[限流规则](./rate-limiting.md#publishing-rules)的变更在窗口中显示不出差异。
-
-窗口的候选暂存期间，实例每隔一个报告间隔（默认 10 秒：状态存活期的六分之一，[由计算得出](../operations/configuration.md#computed-not-configured)）写一次它对该窗口的报告。候选撤回之后（窗口关闭，或变更被放弃、驳回、发布或抢占），实例再写一次报告，然后忘掉这个窗口；报告在这最后一次写入 8 天后过期。变更只撤回自己的候选：期间另一个变更已占用暂存槽并暂存了自己的候选时，那个候选保留（`CTL-26`）。
-
-`POST /changes/{id}:skip-shadow` 带上 `reason`，可以不经窗口暂存一个 `CHECKED` 的变更；它需要 `cosec:skip-shadow`，修订会记录窗口被跳过。`cosec:tenant-admin` 只在自己租户的文档上持有它（`CTL-27`）。跳过窗口不改变审批：分析无法证明操作者已持有的授出仍要等待审批。只创建或吊销 break-glass 绑定的变更没有窗口。
+**跳过影子**：`POST /changes/{id}:skip-shadow`（需传 `reason` 与 `cosec:skip-shadow`；`cosec:tenant-admin` 仅在本租户持有）直接进入 `READY` 或 `AWAITING_APPROVAL`（不绕过审批，也不校验各主机属性提供者一致性）。break-glass 变更不走影子窗口。
 
 ### 抢占被占用的暂存槽 {#taking-a-busy-slot}
 
-一个文档的暂存槽同一时间只由一个变更持有：它在影子窗口中、等待审批或已就绪时都占着槽；同一文档的其他变更要等待（`409`）。紧急情况不能排队：有两类变更可以抢占槽。
+暂存槽被占用时，常规变更需等待（`409`），但两类紧急变更可直接抢占：
 
-- **吊销 break-glass**，只要该绑定尚未到期，总是可以。吊销仍在生效的绑定的变更持槽时，只有另一个这样的吊销能抢走它的暂存槽，也只有其作者能放弃它（`BRK-10`），所以被吊销的主体无法用自己的变更拖住它。吊销已过期的绑定并不紧急，因为该绑定已不授予任何权限：这样的吊销像普通变更一样等待暂存槽、持有暂存槽，吊销仍在生效的绑定的变更或只收窄的变更能抢走它，其他变更仍要等待。发布中途停住的吊销（其 REQUIRED 监听器的存储不可用）以 `READY` 留在槽中：再吊销一次该绑定会把它发布出去，其 `REVOKED` 事件写明是你、出于什么原因；看不到它的吊销人用自己的吊销变更抢走它的槽；`POST /changes/{id}:publish` 也能清掉它。两个吊销同时进行时可能互相抢占：以 `CONFLICTED` 结束的吊销（被抢占，或遇到已变化的头），或在提议、暂存之前头就变化了的吊销，只要其绑定仍在生效，就在新的头上再吊销一次，至多再试三次。`DELETE /break-glass/{bindingId}` 只在该绑定不再生效之后才返回 `200`，无论是谁删除的；平台文档中没有该 id 的绑定时（输错了 id，或已被删除）返回 `404`；该 id 的绑定不是 break-glass 绑定时（无论是否到期）返回 `409`（普通绑定请用变更删除）；其他情况返回 `409`，`detail` 写明你的变更所处的状态。返回 `404` 或遇到普通绑定时都不提议任何变更。没有生效的吊销永远不会看起来像已生效；反过来的情况可能出现一次：另一个调用恰在你的吊销提议时删除了同一个绑定，你的调用返回 `409`，重试则返回 `404`（`BRK-11`）。吊销只有经一个记录它的 REQUIRED 变更监听器才能发布；该监听器的存储不可用时，改为吊销该主体的令牌（`TokenRevoker.revokeSubject`），这不需要监听器。
-- **只收窄的变更**，由在该文档上持有 `cosec:skip-shadow` 的人暂存或跳过影子。每个操作都必须属于下列之一：删除一条绑定，被绑定的策略只含 ALLOW；把一条只含 ALLOW 的可附加策略改为不可附加，语句不变；新增一条只含 DENY 的策略，或新增一条指向这种策略的绑定。删除 DENY、把含 DENY 的策略改为不可附加、替换任何已有条目，或对租户与平台都定义的策略 id 所做的操作，都会放宽或可能放宽，与其他变更一样等待。
+- **生效中 break-glass 的吊销**：对未到期 break-glass 绑定总是立即抢占。仅另一条生效中 break-glass 吊销可抢占它，且仅作者可放弃它。已过期绑定的吊销按普通变更排队。若吊销在 `READY` 卡住（如 `REQUIRED` 监听器存储宕机），重新发起吊销或调用 `POST /changes/{id}:publish` 即可完成（无权读取卡住变更的吊销人用新变更抢占）；并发吊销遇 `CONFLICTED` 时在绑定仍生效期间自动重试最多 3 次。`DELETE /break-glass/{bindingId}` 仅在绑定停止生效后返回 `200`，不存在返回 `404`，非 break-glass 绑定或未决冲突返回 `409`（`404` 与普通绑定不创建变更）。`REQUIRED` 监听器存储不可用时，可改用 `TokenRevoker.revokeSubject` 吊销该主体令牌。
+- **纯收窄变更**（由持有 `cosec:skip-shadow` 者暂存或跳过影子）：每个操作都必须是删除纯 ALLOW 策略的绑定、取消纯 ALLOW 可附加策略的可附加标志且语句不变，或新增纯 DENY 策略及其绑定。删除/取消附加 DENY、替换现有条目或触及租户与平台同名策略的操作一律排队。
 
-拉黑一个主体、设备或地址不是文档变更：黑名单在请求时读取（[安全模型](../guide/security-model.md#blacklist)），不需要等待暂存槽。
+（黑名单拉黑在请求时生效，不修改文档也不占槽；见[黑名单](../guide/security-model.md#blacklist)。）
 
-原先持有槽的变更在槽转手之前就被标为 `CONFLICTED`，无论它此时处于哪个状态（其间可能已被审批或窗口已关闭），影子候选被撤回，并以 `FAILED` 记录，备注为 `preempted by <change>`；变基后可以再试。持有者因存储故障无法被标记时，它保留暂存槽，想抢占的变更被拒绝（`503`）；放弃了的抢占把持有者的失败记为 `conflicted by <change>, which did not take the slot`。修订链上已能看到其修订的 `READY` 持有者（写入成功但答复丢失的发布），由来取这个暂存槽的变更结算为 `PUBLISHED`，并以它的发布人身份记录，之后暂存槽空出：普通的暂存也能取得它。
-
-发布只在其变更仍持有暂存槽时继续：在写 `PUBLISHING` 记录之前检查一次，写头之前再检查一次；槽已不在时，记一条失败，写明 `another change took the staging slot before the head write`；那次检查之后头变化了时（取走槽的变更先发布了，或 bootstrap、迁移、旧实例写了头），写明 `the document moved before the head write`。最后一次读取与写头之间还隔着一次存储往返，再加上发布实例在这两步之间的任何停顿（例如 GC），被抢占的变更在这段时间里仍会发布；取走其暂存槽的变更随后在已变化的基准上冲突，它的失败记录写明先到的是哪个修订、由谁发布。写头时遇到的若是本变更自己的修订（同一变更的另一次发布刚刚写下），则不记失败，按变更当前的样子作答，由写下这个修订的那次发布来结算它。
+被抢占的变更标为 `CONFLICTED`、撤回候选并记 `FAILED` 事件（`preempted by <change>`）；标记失败则返回 `503`（或记 `conflicted by <change>, which did not take the slot`）。修订已入链的 `READY` 占槽者会先被结算为 `PUBLISHED` 再让槽。发布在 `PUBLISHING` 前与写头前两次核对占槽（失槽记 `another change took the staging slot before the head write`，头动记 `the document moved before the head write`）；最后一次写存储的极窄竞态下，抢占者随后在移动的基准上正常冲突。
 
 ## 审批 {#approval}
 
-任何人都不能授予超出自己权限的东西。变更被检查时，控制面以作者身份分析它授予了什么，凡是无法证明包含在作者自身权限之内的，都成为一项*升级*：
+任何人不能授予超出自身权限的访问。检查变更时，授出分析将每项新增或放宽的授权与作者有效权限比对，无法证明包含的记为*升级*：
 
 | 原因 | 含义 |
 |---|---|
-| `NOT_COVERED` | 没有作者的任何一条 ALLOW 被证明包含该变更授予的内容。 |
-| `DENY_OVERLAP` | 约束作者的某条 DENY 可能与之重叠。 |
-| `CROSS_TENANT` | 作者不在该文档的租户中。 |
-| `UNRESOLVED` | 新增或修改的绑定指向一条没有任何文档定义的策略，它授予什么无从判断。 |
-| `ANONYMOUS` | 授给默认租户 `(0)` 中的 `Anyone`：未认证的调用方都在这个租户中，授出也会作用于它们。 |
-| `UNREADABLE` | 授出触及的某个 app 文档读不到，作者在那里持有什么无从得知；或 app 列表不可信，而授出触及所有 app（[存储](../operations/storage.md#publishing-through-the-control-plane)）。 |
-| `TOO_LARGE` | 分析在走到这项授出之前，已用完一次分析允许的全部比较（四百万次；一份包含十二个应用全部系统角色的租户文档约需六万次），没比较到的内容无从得知（`CTL-49`）；走不到的所有授出合为一项。授出超过 80,000 个片段（每条被授出的 ALLOW 的每个动作乘每个资源，再乘到达它的每条绑定）的变更也只得到这一项：这样的变更在拆分之前就被计数，任何部分都不分析。超出前 200 条语句的那些语句中未被证明包含的片段，也合为这一项（见下）。请把变更拆小；只是重复策略原有语句的变更几乎不花成本，因为未变的策略或语句会被认出（`CTL-50`）。 |
-| `NOT_ANALYZED` | 由非信任根所做：放入任何内容、或删除一条 DENY 的平台或应用文档变更（`CTL-31`，每条策略或绑定一项，见下文），或租户边界变更。 |
-| `TENANT_BINDINGS` | 与应用文档的 `NOT_ANALYZED` 一起出现：变更新增或放宽了某条权限策略的 ALLOW 时，该策略触及的租户，每条策略一项（`tenants binding [<policy>] in app <app>`），写出语句、在该应用中绑定它的租户文档数，并列出前 20 个。它由反向引用索引计数，不读取任何租户文档，所以是上限（已删除绑定的文档，在其发布移除它之前仍可能被计入）。仅供参考：审批针对的是 `NOT_ANALYZED`，这一项从不代替它（`CTL-48`）；只有这一项变化时，已审批的变更不会退回 `AWAITING_APPROVAL`。 |
-| `BREAK_GLASS` | 新增或修改的 break-glass 绑定：总是需要第二个人。 |
-| `ROLE_CLASS` | 记在[角色类](#the-role-class)所解除的升级处：谁持有该授予，解除了什么。仅供参考：变更不因它而需要审批。 |
+| `NOT_COVERED` | 作者持有的单条 ALLOW 均无法证明包含该授权。 |
+| `DENY_OVERLAP` | 约束作者的某条 DENY 可能与该授权重叠。 |
+| `CROSS_TENANT` | 作者不在该文档所属租户中。 |
+| `UNRESOLVED` | 新增或修改的绑定指向任何文档都未定义的策略。 |
+| `ANONYMOUS` | 在默认租户 `(0)` 中授予 `Anyone`（波及匿名调用方）。 |
+| `UNREADABLE` | 受影响的应用文档不可读，或全应用授权时应用列表尚不完整（[存储](../operations/storage.md#publishing-through-the-control-plane)）。 |
+| `TOO_LARGE` | 分析触及比较上限（400 万次）、80,000 片段上限或 200 语句分组上限（见下）。请拆分变更；未改动的策略/语句几乎不占成本。 |
+| `NOT_ANALYZED` | 非信任根写入 `platform`/`app:*`、删除其中的 DENY（每条策略或绑定一项）或修改租户 `boundary`。 |
+| `TENANT_BINDINGS` | 伴随应用文档 `NOT_ANALYZED` 的参考项：通过反向引用索引统计绑定了被放宽权限策略的租户数上限及前 20 名（`tenants binding [<policy>] in app <app>`）。不替代 `NOT_ANALYZED`，其自身变化也不会令已有审批失效。 |
+| `BREAK_GLASS` | 新增或修改 break-glass 绑定（始终需第二人审批）。 |
+| `DETECTION_TIMED_OUT` | 仅在发布后 `REVIEW_NEEDED` 事件中出现，表示重分析超时。 |
+| `ROLE_CLASS` | [角色类](#the-role-class)解除 `CROSS_TENANT`/`NOT_COVERED`/`DENY_OVERLAP` 后的参考记录，无需审批。 |
+| `UNKNOWN` | 较新版本写入的未知原因（永不作纯参考项）。 |
 
-分析的升级项按组记录（`CTL-88`）：同一条策略的同一条语句中、因同一原因未被证明包含的片段是一项升级。它的 `subject`
-写出语句（`<policy>[<index>]`，或 `<policy> (does not resolve)`）、原因、它代表的片段数及其 SHA-256，`detail` 写出前三个
-片段，每个截到 256 个字符。超过 200 条语句之后，其余语句的片段合为一项 `TOO_LARGE`，同样计数并取摘要。审批覆盖的是它看到的
-那些 subject，所以一项中多一个、少一个或换一个片段，就是它不覆盖的 subject：变更要重新审批，与每个片段各为一项时一样。上界
-略去的部分从不是仅供参考的，角色类也不解除它。所以不论变更授出什么，分析的升级项都在几百 KB 之内。
+**分组与上界**：授出分析按“（策略语句，原因）”分组。`subject` 含语句位置（`<policy>[<index>]` 或 `<policy> (does not resolve)`）、原因、片段数与片段 SHA-256；`detail` 附前 3 条截断至 256 字符的示例。超出 200 条语句归入一条带计数和摘要的 `TOO_LARGE`。审批绑定精确的 `subject` 列表，片段任何增删改都需要重新审批。
 
-作者的权限是本次请求所带凭证的权限。带角色上限的凭证（带 `roles` 的 API key）不计入点名作者或作者附加的 ALLOW，只计入上限内的角色和 `Anyone` 绑定，与数据面一致；点名作者或作者附加的 DENY 仍然限制它可以授予的范围。break-glass 绑定从不计入任何人可以授予的范围。
+**作者权限求值规则**：
+- 以本次请求凭证为准：带角色上限的 API key 忽略点名主体的 ALLOW 与附加策略，但保留其 DENY；break-glass 绑定从不计入授权能力。
+- 令牌 `attributes` 的任意 JSON 类型均按文本比较（`true`、`3`），与数据面一致。
+- 带 `expiresAt` 的绑定只覆盖到期不晚于它的授权（否则以短缺 `EXPIRY` 升级；将策略改为可附加也会升级）。
+- 租户与平台同名策略保守按二义处理（不授予权限，且对作者按全拒绝 DENY 计）。
+- 读取应用列表中的全部应用文档以检查作者 DENY（读不到则报 `UNREADABLE`；运行 `cosec-migrate repair-references` 补全列表前，所有 `app: "*"` 绑定与附加策略均报 `UNREADABLE`）。
+- 删除与平台同名的租户策略按“将平台策略授予既有租户绑定/附加”分析。
+- 租户可单人删除自身 DENY；在 `platform` 或 `app:*` 删除 DENY（含 `removeRole` 或缩减 `putRole`）记为 `NOT_ANALYZED`（吊销 break-glass 除外）。
 
-分析读取作者权限的方式与执行时相同：
+**信任根与工作负载规则**：
+- 对文档持有 `cosec:approve` 的 `(platform)` 主体为**信任根**（默认跳过分析；开启 `cosec.control.approval.four-eyes=true` 后同样分析且需另一平台主体审批）。获授本租户 `cosec:approve` 的租户主体可审批他人变更，但自身变更仍需分析。租户 `boundary` 仅平台主体可设置、审批、驳回或放弃。
+- **工作负载永不是信任根，也永不能审批**（`403`）：凭证 `kind` 非 `person`（API key、`ControlCaller.service`、自定义工作负载认证器）一律视为工作负载，与 `method` 无关（[认证器](../architecture/extending.md#authenticators)）。
+- **分析边界**：平台写入租户文档的 DENY 仅具劝告性（租户管理员可删除——强制约束请用平台 `boundary` 或平台/应用文档）；带 `subject.id` 条件的 `Anyone` DENY 只限制执行、不限制授权（个人限制请直接绑定该主体）；关闭 four-eyes 时信任根不经分析。
 
-- **任意类型的 token 属性。** `subject.attributes.*` 上的条件把布尔值和数字当作它们的文本（`true`、`3`），数据面与分析都是如此。token 中写着 `"suspended": true` 的作者并不持有带条件 `not(eq(subject.attributes.suspended, "true"))` 的 ALLOW，因此不能去掉条件把它授出。
-- **会到期的绑定。** 作者经带 `expiresAt` 的绑定持有的权限只持有到那时，所以它只包含自身绑定不晚于它到期的授出。没有 `expiresAt` 的授出、到期更晚的授出、把策略设为可附加，都是升级；最接近的 ALLOW 以短缺 `EXPIRY` 报告。
-- **租户与平台都定义的 id。** 执行时，两条策略内容不同，这样的绑定或附加才因二义而被拒绝。分析不比较内容，把每个这样的 id 都当作二义，这只会减少权利：作者经它什么也不持有；它绑定到作者的地方，按拒绝一切的 DENY 计。
-- **每一份 app 文档。** app 文档绑定角色，所以无论变更是否点名该 app，它都可能在该 app 中拒绝作者某些东西。分析读取 app 列表列出的每一份 app 文档；读不到的那份，使触及它所在 app 的每个授出成为 `UNREADABLE`。app 列表完整之前（升级后，在 [`cosec-migrate repair-references`](../operations/upgrading.md#repair-the-back-reference-index) 运行之前），覆盖所有 app 的每个授出（app 为 `*` 的绑定或附加）都是 `UNREADABLE`，经条件收窄到变更没有点名的 app 的授出也是：分析从绑定的作用域取 app，不从条件中取。
-
-删除条目和收窄 ALLOW 不授予任何东西，只有一个例外：删除租户自己的一条策略，而平台也定义了同一个 id 时，租户中指向这个 id 的绑定，以及平台的策略可附加时对它的附加，都改为指向平台的策略。这按把平台的策略授给它们来分析。
-
-租户可以独自删除自己的 DENY：平台和各应用的 DENY 以及它的边界仍然约束着它。平台文档和应用文档之上没有这样的约束，所以删除其中一条 DENY 的变更需要第二个人（`CTL-31`）：每条含 DENY 的 `policy <id> of <document>`、每条所绑策略含 DENY 或找不到的 `binding <id> of <document>`，各是一项 `NOT_ANALYZED` 升级。两份文档按[展开后](./role-permissions.md#roles)的形式读取：删除角色，或用 `putRole` 去掉一项权限，按角色不再派生的每条绑定计。吊销 break-glass 绑定不算这样的删除：它结束的是一次应急，一个人即可（[break-glass](../guide/security-model.md#break-glass)）。
-
-对文档持有 `cosec:approve` 的平台主体是信任根：其自己的变更不做分析，除非开启了 `cosec.control.approval.four-eyes`，这时它们会像其他人的变更一样被分析。平台授予了其租户文档上 `cosec:approve` 的租户主体，审批别人的变更，它自己的变更要经分析。开启 four-eyes 时，信任根的变更需要审批的部分必须由另一位平台主体审批。租户的边界属于平台：只有平台主体能设置它（否则 `403`），也只有平台主体能审批、驳回或放弃设置边界的变更。
-
-工作负载的凭证无论其主体持有什么，都不是信任根，也从不审批（`IDN-34`）：API key、服务自己的身份（`ControlCaller.service`），以及任何没有声明自己是人的凭证（`IDN-44`）。决定的是种类，从不是凭证的方式：CoSec 签发的令牌带着它（`cosec.kind`），网关转发它（`auth.kind`），不是 `person` 或什么都没写的，都读作工作负载的。你自己的认证器构造的凭证就是它声明的那种（[认证器](../architecture/extending.md#authenticators)）：把机器客户端的凭证声明为工作负载的，并且不要给面向工作负载的认证器授予 `cosec:approve` 或 `cosec:platform-admin`。
-
-分析看不到的东西：
-
-- **平台写进租户文档的 DENY。** 它是劝告性的：它归租户，租户管理员可以先删除它，再授出它拒绝的东西（`CTL-87`）。要对租户强制一条限制，请用它的边界（只有平台主体能设置），或者平台或 app 的文档（[平台边界](../guide/security-model.md#platform-boundary)）。
-- **针对个人的限制。** 绑定到 `Anyone`、带 `subject.id` 条件的 DENY 限制的是该主体能做什么，而不是它能授出什么：分析把 `Anyone` 的 DENY 读作对每个被授予者同样生效。请把这条 DENY 绑定到该主体。
-- **信任根。** 不开启 four-eyes 时，它的变更完全不经分析；这时 break-glass 的两个人和时间上限也都约束不了它（[安全模型](../guide/security-model.md#break-glass)）。
-
-有升级的变更在窗口关闭或被跳过后停留在 `AWAITING_APPROVAL`。另一位持有 `cosec:approve` 的人通过 `POST /changes/{id}:approve` 审批，并带上他们评审过的 `candidate` 摘要（来自 `GET /changes/{id}`）；摘要不同返回 `409`，作者不能审批自己的变更。审批是人的行为：以工作负载的凭证（API key、服务自己的身份）认证的主体不能审批（`403`），凭证不带 id 的主体也不能（`403`），因为发布时不会计入它的审批。审批记录审批人的令牌（`jti` 与 `iat`）；变更发布之前，如果这个令牌，或审批人截至当时签发的全部令牌被吊销，审批就不再算数。没有记下凭证 id 的审批也不算数：升级到本版本之前做的、旧版本实例接受的，或用不带 id 的凭证给出的审批；请重新审批。审批还记下审批人的凭证属于谁，以记录它的主机读到的为准（`kind`，`APR-9`），发布时只有写明是人的审批才算数：8.0.0-beta.9 之前，或仍运行它的主机记下的审批没有写明，不算数，它的 `APPROVAL` 发现写着 `the approval does not say its approver was a person`；请重新审批。凭证不说明签发时间时（你的认证器没有设置 `issuedAt`），该主体的令牌只要有一次吊销，其审批就作废。审批人的访问令牌过期之后，`TokenRevoker.revoke` 不再接受它，只有 `revokeSubject` 能收回其审批。吊销按数据面管道的方式判断，但这里无法读取的存储不算"未吊销"：与其他读取失败一样返回 `503`（[认证](../integration/authentication.md#logout-and-revocation)），变更保留其审批，等存储恢复后再发布。吊销保留 `cosec.jwt.token-validity.refresh` 这么久，它不能短于 `cosec.control.approval.expire-after`，否则 starter 不会启动。成员关系来自成员关系提供者的审批人，发布时判定两次：一次按审批时持有且现在仍持有的角色，一次按提供者现在答复的全部内容；两次都必须放行，所以绑定在其后新获得角色上的 DENY 会让审批作废。`:reject` 带上 `reason` 结束该变更。审批在 `cosec.control.approval.expire-after`（72 小时）内有效，且只对该候选有效。`GET /changes/{id}` 显示谁审批、何时、为何审批，不显示审批人的凭证、成员关系、属性，以及其凭证能触及什么；这些只保存在存储中的变更记录里，任何变更事件都不带它们。break-glass 的审批先由 REQUIRED 变更监听器记录，再存入变更：之后存入失败时，记录中会有一条变更上没有的审批，由审批人重新审批。
+**审批与驳回**：
+- 另一位持有 `cosec:approve` 的自然人携带评审过的 `candidate` 摘要调用 `POST /changes/{id}:approve`（摘要不符返回 `409`；作者不可自审；`:reject` 附 `reason` 终止变更）。
+- 审批必须使用带 id 的 `PERSON` 凭证（否则 `403`），有效期为 `cosec.control.approval.expire-after`（72 小时）且仅对该候选有效，记录审批人凭证 `id`（`jti`）、`issuedAt`（`iat`）和 `kind`（`PERSON`/`WORKLOAD`）。
+- 发布时仅认 `kind = PERSON` 且带凭证 id 的审批（缺 `kind` 的旧审批报 `APPROVAL`：`the approval does not say its approver was a person: approve the change again`，需重审）。若审批人令牌或主体在发布前被吊销，审批作废（无 `issuedAt` 的凭证遇到任意主体吊销即作废；访问令牌过期后需用 `TokenRevoker.revokeSubject`）。此处吊销读取失败即拒绝返回 `503`（保留审批待恢复）；`cosec.jwt.token-validity.refresh` 不得短于 `cosec.control.approval.expire-after`，否则启动失败。
+- 对 `MembershipProvider` 审批人，发布时同时检查“审批时与当前角色的交集”及“当前全部成员关系”，确保新增角色上的 DENY 能使审批作废。
+- break-glass 审批先经 `REQUIRED` 变更监听器落盘。`GET /changes/{id}` 只展示审批人、时间与对象，从不暴露凭证、成员关系或属性。
 
 ### 角色类 {#the-role-class}
 
-把自己拥有的角色投影进租户文档的服务（例如 IAM），每次写入背后都没有人。租户文档上的 `cosec:manage-roles` 使这样的变更不因“由谁授予”而需要第二个人（`CTL-79`）：
+为了让外部 IAM 或角色同步服务无需人工逐条审批即可写入租户角色，可在租户文档上为其授予 `cosec:manage-roles`：
 
-- **只有角色，只有租户文档。** 变更只写入或删除角色（`putRole`、`removeRole`），不含其他任何操作；写入其他内容的变更会被整体分析。应用文档和平台文档从不属于这个类。
-- **从不包括控制面自身应用的角色**（`cosec.control.app-id`），也不包括没有应用的角色。这种角色的成员持有对本租户文档的控制调用，而由谁治理租户的策略应由人来任命：写入或删除这种角色的变更像任何人的变更一样被分析，并等人审批。`putRole` 会替换文档中同 id 的角色，所以写入的角色和被替换的角色都适用这一条。规则看的是角色的应用，而不是其动作的名字，这就足够了：角色的绑定限定在它的应用内，控制请求在控制应用中决策，所以其他应用的角色无论目录里的动作写成什么，都不允许任何控制调用。
-- **只解除关于由谁授予的疑问。** 这个类解除 `CROSS_TENANT`、`NOT_COVERED` 和 `DENY_OVERLAP`，并在它们的位置记下一条 `ROLE_CLASS`。`CROSS_TENANT` 是租户之外的服务投影它的角色；`NOT_COVERED` 是持有者分发它自己并不持有的目录权限，这正是管理角色的含义；`DENY_OVERLAP` 是约束作者的 DENY，它在请求被决策时仍约束它所约束的人，所以解除它不会授予任何 DENY 所禁止的东西。分析无法判断的内容（`UNREADABLE`、`UNRESOLVED`、`TOO_LARGE`）仍然要等人审批。
-- **其余一切照旧。** 对每个角色的 `cosec:write`、对角色派生的每个绑定的 `cosec:grant`，与任何人一样被决策。这个类看到变更的每一条升级，它不解除的升级（例如 break-glass 绑定的）会让整个变更继续等待。
-- **发布时再次决策。** 发布会以发布者的身份、在当前的各文档头上重新运行授予分析，这个类也随之重新决策：检查之后被撤回的授予会让变更回到 `AWAITING_APPROVAL`，即使它在此期间已经暂存。
+- **适用范围**：仅限租户文档且全部操作均为 `putRole` 或 `removeRole` 的变更。含任何其他操作，或涉及平台/应用文档，一律走完整分析。
+- **排除控制面应用**：绝不涵盖 `cosec.control.app-id` 的角色（写入、替换、删除均不行）或无应用角色；治理角色始终由人审批。
+- **解除范围**：仅解除 `CROSS_TENANT`、`NOT_COVERED` 和 `DENY_OVERLAP`，并在原处记录一条参考性 `ROLE_CLASS`。不确定性升级（`UNREADABLE`、`UNRESOLVED`、`TOO_LARGE` 等）仍需人工审批。
+- **完整鉴权与发布重检**：`cosec:write`、`cosec:grant` 及 `:publish` 重分析照常执行——发布前收回 `cosec:manage-roles` 会令变更退回 `AWAITING_APPROVAL`。
 
-这样的变更能授予什么，由格式而不是作者限定。租户的角色只派生本租户成员在其应用中、绑定到该应用文档所定义的权限策略的绑定，而这些策略由人在应用文档中审批。租户自己不能写 `perm:` 策略，角色也不能是 `"*"`。硬规则让这些成员只能触及本租户的文档，无论应用目录授予什么；租户的[边界](./language.md)限定他们被允许的范围。[检查](#checking-without-proposing)的应答相同：持有者得知写入不会等待，其他人得知它会等待什么。
+安全性由文档格式本身兜底：租户角色只能为本租户成员派生指向应用文档已审 `perm:` 策略的绑定（不可写 `"*"`），租户隔离将其限制在本租户内，租户[边界](./language.md#boundaries)框住一切允许。
 
 ## 发布与回滚 {#publishing-and-rolling-back}
 
-`POST /changes/{id}:publish` 发布一个 `READY` 的变更。无论结果如何，它都以 `200` 回答这个变更：看它的 `state`，只有为 `PUBLISHED` 时才是发布了，不能只看状态码（DR1-F-12；重新检查可能让它变成 `CONFLICTED`、`DRAFT` 或 `AWAITING_APPROVAL`，见下文）。如果它的窗口出现了 `WIDENED`、`NARROWED`、`BECAME_INDETERMINATE`、`BECAME_DENIED` 或 `OBLIGATIONS_CHANGED` 的请求，或以证据不足关闭，发布者必须确认这些数字，否则返回 `428`：
+`POST /changes/{id}:publish` 发布 `READY` 变更。务必检查响应中的 `state` —— 即使发布重检使其退回 `CONFLICTED`、`DRAFT` 或 `AWAITING_APPROVAL`，接口仍返回 `200`（仅 `PUBLISHED` 代表发布成功）。
+
+若影子窗口出现 `WIDENED`、`NARROWED`、`BECAME_INDETERMINATE`、`BECAME_DENIED`、`OBLIGATIONS_CHANGED`，或以证据不足关闭，发布请求体必须确认精确的非零计数，否则返回 `428`：
 
 ```json
 { "ack": { "window": "<window id>", "counts": { "SAME": 4180, "NARROWED": 3 } } }
 ```
 
-窗口 id 和计数在变更的 `shadow` 中；为零的计数可以省略。
+**防自锁检查（`V4`）**：对 `platform`、`tenant:(platform)` 或控制应用文档的变更，会按操作者当前请求与该文档上的 `cosec:publish` 做模拟求值。会锁死操作者时，提议给出 `V4` `WARNING`，发布返回 `422` 除非请求体显式传 `"lockout": true`（记入变更与确认人）。仅在操作者有权读取定义该策略的文档时才点名决策语句。局限：只检查发布者当前请求（不涵盖其他运维、未来过期、时间窗口、IP 变化、`ext.*` 属性，也不检查租户文档）。真发生锁死时用 [`cosec-migrate restore`](../operations/storage.md#recovering-from-a-lock-out) 恢复。
 
-对平台文档、平台租户的文档（`tenant:(platform)`）或控制应用的文档的变更，还会检查它发布之后，其操作者是否仍能到达控制面（检查 `V4`）。引擎在候选就位的情况下，判定操作者正在进行的请求（按管道判定它的方式：路径、主体、成员关系、请求头与时间），以及控制应用中对该文档的 `cosec:publish`。会把操作者挡在外面的变更，在提议时带有 `V4` `WARNING`；发布时针对发布者检查，除非发布者在发布请求体里以 `"lockout": true` 确认，否则返回 `422`；确认之后，变更会记录这一确认以及确认者。这条发现只在操作者能读取定义该策略的文档时才点名作出判定的语句，与 `simulate` 显示语句的方式相同（`CTL-51`）；否则只说哪个请求会被拒绝，不点名语句（DR1-F-13）。把控制 API 移到另一条路径、角色或策略是正当的交接：确认它，或者分两次变更完成（先加入新的入口并发布，再删除旧的）。被锁在外面之后的出路是 [`cosec-migrate restore`](../operations/storage.md#recovering-from-a-lock-out)。这项检查的局限：
+**发布重检与幂等结算**：
+- 以发布者身份在当前文档上重检条目权限、授出分析与审批（有效、未过期、匹配候选、非作者亦非发布者、审批人仍按原凭证约束持有 `cosec:approve`）。审批失效退回 `AWAITING_APPROVAL`；头或槽变化转 `CONFLICTED`；编译失败转 `DRAFT`。
+- 幂等恢复：写头成功但后续结算失败时返回 `503`（非 `409`）；重试 `:publish`（即使对已 `PUBLISHED` 或此前误标 `EXPIRED` 但修订已在链上的变更）会完成结算并释放槽位，不产生新修订；过期巡检也会把修订已生效的变更结算为 `PUBLISHED`。
+- 写头只对目标文档自身做 CAS。若其他被读文档在最后检查与写头间移动，发布后重分析会记录 `HEADS_MOVED` 或 `REVIEW_NEEDED` 而保留已发布修订（[一次发布比较什么](../operations/storage.md#what-a-publish-compares)）。
 
-- 只检查发布者自己的回路，使用正在进行的请求的事实。其他操作者可能被锁在外面。
-- 看不到之后发生的事：到期的绑定或令牌、去掉某个角色的成员关系提供者、窗口之外的 `time` 条件、换了的地址。
-- 不获取外部属性（`ext.*`）：读取它的语句按其 `onMissing` 判定。
-- 不检查租户自己的文档；平台的操作者可以修复它。
-
-随后发布会以发布者身份在当前文档上重新检查一切：发布者对每个条目的权限、授权分析，以及审批。审批必须覆盖此时发现的升级、未过期、针对此候选、既不来自作者也不来自发布者，且审批人仍持有 `cosec:approve`。审批人按其审批时所用的凭证重新检查：用带上限的 key 给出的审批，在发布时不计入审批人自己绑定中的 ALLOW；不是用 CoSec 自己的令牌给出的审批，不计入其 break-glass 绑定。审批不再成立时，变更回到 `AWAITING_APPROVAL`，不发布任何内容。文档已变化，或其间另一个变更取走了该文档的暂存槽时，变更为 `CONFLICTED`；候选无法针对当前文档编译时，变更为带有检查结果的 `DRAFT`。修订已写入但答复丢失的发布，重试时为 `PUBLISHED`：控制面在修订链上找到这个变更自己的修订（即使其上已有后来的修订），补做写入之后的步骤，并以修订记录的发布人身份记录事件。写入头之后无法完成后续步骤的发布（存储失败或超时，或结算期间变更被改动）返回 `503`，而不是 `409`：修订已经生效，再发布一次这个变更即可结算，不会增加修订。也可以不管它：到了过期时间，自己的修订正在生效的变更会被结算为 `PUBLISHED`，而不会记为 `EXPIRED`（DR1-E-7）；更早的预览版本这样记成 `EXPIRED` 的变更，再发布一次也会被结算。变更已经是 `PUBLISHED` 时也是如此：只有释放暂存槽失败时，再发布一次会释放暂存槽并记录这次发布，只记一次。
-
-写入时只比较该文档自己的头。检查读过的其他文档（例如同一时刻落地的平台变更）可能在发布的最后一次检查与写入之间变化；这时控制面重新分析这次变更，记 `HEADS_MOVED`，分析发现了无人审批的升级项时记 `REVIEW_NEEDED`。变更保持已发布：为什么这是安全的、如何复核这类事件，见[一次发布比较什么](../operations/storage.md#what-a-publish-compares)。
-
-要吊销某个修订，用 `{"revision": 11, "note": "..."}` 调用 `POST /documents/{key}:rollback`，它会提议一个 `ROLLBACK` 变更，把文档恢复为该修订时的样子。它和其他变更一样经过检查、窗口、审批和发布，所以恢复带 `onMissing: "nomatch"` 的 DENY 时要像提议一样带上 `confirmations`：旧修订中的确认是为另一个变更给出的。保留哪些修订、保留多久，见[存储](../operations/storage.md)。
+**回滚**：用 `{"revision": 11, "note": "..."}` 调用 `POST /documents/{key}:rollback` 会提议一条 `ROLLBACK` 变更，经由完整校验、影子、审批与发布流程将文档恢复至目标修订（恢复 `onMissing: "nomatch"` DENY 时同样需要新的 `confirmations`）。修订保留策略见[存储](../operations/storage.md)。
 
 ### 传播 {#propagation}
 
-`GET /documents/{key}/revisions/{revision}/propagation` 根据实例每隔几秒写入的状态（每个带
-`cosec-cocache` 的 CoSec 进程都写，`SNP-25`），说明一个已发布修订到达了哪些实例。发布从不等待它。
+`GET /documents/{key}/revisions/{revision}/propagation` 汇总各 `cosec-cocache` 进程每数秒上报的状态，展示修订到达进度（发布不等待传播）：
 
 ```json
 { "revision": 5, "installed": 3, "holding": 3, "recent": 50, "unknown": 0, "asOf": "2026-11-20T09:00:04Z" }
 ```
 
-`recent` 统计最近一分钟内写过状态的实例，`holding` 是其中持有该文档（任意修订）的实例，`installed` 是其中已装入
-`revision` 或更新修订的实例，`unknown` 是其中常驻记录（实例持有的文档，与它很小的状态分开存放的独立记录，`CTL-75`）缺失
-或无法解码的实例。实例只常驻它所服务的租户，所以 `installed` 等于 `holding`（而不是 `recent`）且 `unknown` 为 0 时没有任何
-实例落后；`holding: 0` 且没有 unknown 时表示没有实例持有该文档，第一个需要它的请求会按已发布的修订装入它。平台文档和某个
-app 的文档由服务它们的每个实例持有。实例持有的内容变化时，会在下一次写状态之前重写常驻记录，所以应答最多落后实例一个上报
-间隔。控制面主机对状态和常驻记录各自至多每 5 秒读一次，所以应答最多可能是 5 秒前的：`asOf` 说明读取的时间。读取失败时应答
-`503`，从不返回更早的结果（`CTL-62`）。判断影子窗口能否通过只读取很小的状态，从不读取常驻记录（`CTL-74`）。
+`recent` = 最近一分钟内上报的实例数；`holding` = 其中持有该文档任意修订的实例数；`installed` = 已装入 `revision` 或更新修订的实例数；`unknown` = 独立常驻记录缺失或不可解码的近期实例数。`installed == holding` 且 `unknown == 0` 即同步完成（`holding == 0` 表示暂无实例缓存该租户文档，首个请求会直接拉取最新修订）。实例在下次写状态前更新常驻记录；控制面主机至多每 5 秒读取一次（`asOf`），读取失败返回 `503`（不返回陈旧数据）。判断影子窗口通过只读小状态，不读常驻记录。
 
 ### 存储的读方 {#instances}
 
-`GET /instances` 列出最近一小时内报告过状态的每个 CoSec 进程（`CTL-89`、`SNP-25`）：每个带 `cosec-cocache` 的进程都报告，不论流水线模式、是否参与影子，并带上它运行的 CoSec 发布版本。这是滚动升级中新的一侧看见旧的一侧：以后的版本从这里读出哪些实例还在运行更早的版本。它属于平台运维人员（按读取平台文档授权）；服务端口不提供它。
+`GET /instances`（需平台读权限，服务端口不开放）列出最近一小时上报过状态的每个 `cosec-cocache` 进程（`contract/control/instances.json`），便于滚动升级观测：
 
 ```json
 {
   "instances": [
-    { "instance": "gateway-7c9f.k2", "release": "8.0.0-beta.9", "formatLevel": 1, "at": "2026-11-20T09:00:01Z", "live": true, "shadows": true },
+    { "instance": "gateway-7c9f.k2", "release": "8.1.2", "formatLevel": 1, "at": "2026-11-20T09:00:01Z", "live": true, "shadows": true },
     { "instance": "iam-0.m4", "formatLevel": 1, "at": "2026-11-20T08:20:13Z", "live": false, "shadows": false }
   ],
   "unreadable": [],
-  "releases": { "8.0.0-beta.9": 1, "unknown": 1 },
+  "releases": { "8.1.2": 1, "unknown": 1 },
   "asOf": "2026-11-20T09:00:04Z"
 }
 ```
 
-`live` 表示在 `asOf` 之前一分钟内写过状态，也就是影子窗口和 `propagation` 统计的实例；其余是一小时内报告过、可能仍在用已装入的文档服务的实例。状态里没有写发布版本的实例（8.0.0-beta.9 之前的版本）没有 `release`，`releases` 把它和 `unreadable` 中的每个实例（状态无法解码）一起计为 `unknown`。控制面主机在读方的版本多于一个、且版本集合变化时记一行 `Instances of <n> release(s) read this store in the last hour: ...`，`cosec.control.instances.releases` 是上次读取时的版本数（[可观测性](../operations/observability.md#metrics)）。状态最多每 5 秒读取一次，与 `propagation` 相同。
+`live` 表示状态写于 `asOf` 前 1 分钟内。未上报 `release` 的旧主机及状态无法解码的 `unreadable` 均计入 `releases.unknown`。当一小时内存在多个版本且版本集合变化时，控制面主机记日志 `Instances of <n> release(s) read this store in the last hour: ...`，并上报指标 `cosec.control.instances.releases`（[可观测性](../operations/observability.md#metrics)）。缓存周期同 `propagation`（至多 5 秒）。
 
 ## 访问审查 {#access-reviews}
 
-`POST /analyze` 列出在某租户中谁可能被允许或拒绝对某资源执行某动作：
+`POST /analyze` 查询在指定租户中谁可能被允许或拒绝对某资源执行某动作：
 
 ```json
 { "query": { "tenant": "acme", "app": "order", "space": "team-a", "action": "order:read", "resource": "order/42" } }
 ```
 
-响应列出 `allows` 和 `denies`：平台文档、租户文档以及（给出 `app` 时）应用文档中，能在所查询租户生效、作用域符合查询、且其策略有语句匹配该动作和资源的每个绑定，包括其文档、主体、应用、空间、策略和语句序号。`conditional` 标记带有条件的语句或策略，或带有时间窗口（`expiresAt`）的绑定，条件和窗口都不会被求值。`breakGlass` 标记 break-glass 绑定，即最强的授权，它作为 `cosec:root` 的放行列出，并带上其 `expiresAt`：它属于平台主体，所以出现在平台租户的审查中。省略 `app` 和 `space` 时匹配任意应用或空间的绑定。你无权读取（`cosec:read`）的文档计入 `hidden`，所查询的租户文档也一样，指向这些文档中策略的绑定计入 `opaque`：`cosec:analyze` 让你能提出这个问题，不让你读取回答它的绑定（`CTL-51`）。作用域为所查询应用的租户绑定，在你可以读取该应用文档时，会解析到该应用的权限策略，与执行时一样。内置控制面策略（`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer`）的绑定按 CoSec 为它们定义的语句列出，从不计入 `opaque`；租户的两个为 `conditional`，因为它们只对调用者自己的租户授权。附加策略不会列出：它们取决于每个主体的成员关系。绑定是否在该租户生效，按引擎查找它的方式判断：主体绑定只对该租户的主体生效，指定了租户的角色绑定只在该租户生效，未指定租户的角色绑定和 `Anyone` 在每个租户生效。所以平台中给 `principal:globex/bob` 的绑定不会列在 `acme` 下。
+返回 `allows` 和 `denies`，列出 `platform`、目标租户及（给出 `app` 时）该应用文档中匹配的绑定，含文档、授予对象、应用、空间、策略与语句序号：
+
+- `conditional` 标记带条件的语句/策略或带 `expiresAt` 的绑定（不求值）。
+- `breakGlass` 标记平台 break-glass 绑定（在 `(platform)` 审查中作为 `cosec:root` 的允许项附 `expiresAt` 列出）。
+- 省略 `app` 或 `space` 匹配任意应用或空间的绑定。
+- 调用方无权 `cosec:read` 的文档（含目标租户）计入 `hidden`，指向其中的绑定归入 `opaque`（`cosec:analyze` 仅允许提问，不泄露无权读取的绑定）。内置控制面策略（`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer`）始终展开其语句而不计入 `opaque`（租户内置策略标为 `conditional`）。
+- 不包含附加策略（取决于各主体成员关系）。绑定按引擎规则过滤租户（例如平台给 `principal:globex/bob` 的绑定不会出现在 `acme` 审查中）。
 
 ## CI 中的策略 {#policies-in-ci}
 
-用 [JSON Schema](./language.md#json-schema) 校验文档文件，然后用 `cosec-document` 中控制面和每个实例所用的读取器和编译器编译它们：
+先用 [JSON Schema](./language.md#json-schema) 校验，再用 `cosec-document` 编译：
 
 ```kotlin
 import me.ahoo.cosec.model.decision.DocumentKind
@@ -478,18 +433,18 @@ import java.io.File
 
 val platform = PolicyDocumentCodec.decode(DocumentKind.PLATFORM, "", File("platform.json").readBytes())
 val acme = PolicyDocumentCodec.decode(DocumentKind.TENANT, "acme", File("tenant-acme.json").readBytes())
-// 平台的 limits 和声明的属性，与控制面检查候选文档时一致。
+// 使用平台的 limits 与声明属性，与控制面检查一致。
 val compiler = PolicyDocumentCompiler.forPlatform(platform)
 compiler.validate(platform)
 compiler.validate(acme)
 compiler.checkReferences(acme, platform)
 ```
 
-`decode` 抛出 `SnapshotFormatException`，`validate` 抛出 `DocumentCompileException`，其中包含每个错误及其 JSON 路径。
+`decode` 抛出 `SnapshotFormatException`，`validate` 抛出 `DocumentCompileException`（附全部错误与 JSON 路径）。
 
 ### 测试决策 {#testing-decisions}
 
-`cosec-testkit` 在单元测试中断言文档的决策，使用的就是每个实例运行的引擎：
+`cosec-testkit` 在 JUnit 单元测试中用真实授权引擎断言场景：
 
 ```kotlin
 dependencies {
@@ -497,14 +452,14 @@ dependencies {
 }
 ```
 
-按 `cosec-migrate convert` 写出的布局存放文档，每个场景一个 JSON 文件：
+按 `cosec-migrate convert` 布局存放文档，并配一场景一 JSON 文件：
 
 ```text
 src/test/resources/policies/
   documents/
     platform.json
     apps/order.json
-    tenants/acme.json             id 经过 URL 编码：acme-west 为 tenants/acme%2Dwest.json
+    tenants/acme.json             id 经过 URL 编码：(0) 为 tenants/%280%29.json，"acme west" 为 tenants/acme+west.json
   scenarios/
     a-reader-reads-an-order.json
     nobody-deletes-an-order.json
@@ -524,7 +479,7 @@ class PolicyTest {
 }
 ```
 
-`tenants/acme.json` 把角色 `reader` 绑定到 `order:read` 上的 ALLOW，并把每个主体绑定到 `order:delete` 上名为 `orders are never deleted` 的 DENY 时，下面两个场景通过：
+示例场景：
 
 ```json
 {
@@ -552,26 +507,22 @@ class PolicyTest {
 }
 ```
 
-一次运行不会因为错误的原因通过。文档无法编译时 `load` 失败；目录里没有 `platform.json` 时也失败（每个请求都读它；要在没有它的情况下测试，就在那里写一份空文档）；目录里有测试工具不会读取的内容时同样失败：`platform.json`、`apps/`、`tenants/` 与 `report.json` 之外的 `.json` 文件或目录，或者 `apps/`、`tenants/` 中不是 `.json` 的文件。目录里有租户文档时，在没有文档的租户中判定的场景（例如租户 `acme` 的文件写成了 `Acme.json`）会失败；有应用文档时，在没有文档的应用中判定的场景也会失败；有意如此的场景要写明 `"withoutDocument": ["tenant"]` 或 `["app"]`。默认租户 `(0)`（匿名请求的租户）可以没有文档；不含任何租户文档的目录，像只有平台文档的部署那样，在没有租户文档的情况下判定每个请求。`tests` 为目录下每个 `.json` 文件生成一个以其路径命名的测试，一个都没有时失败。`convert` 缩短过文件名的文件（id 长于文件名的上限：截断、`~`、id 的 SHA-256）所装的 id，以其旁边 `report.json` 记录的为准；缺少该报告时 `load` 失败。`check(file)` 和 `check(name, json)` 检查单个场景，`evaluate(json)` 只返回决策而不检查，其 `describe()` 按 `expect` 的写法给出结果；`PolicyTestKit.of(platform, apps, tenants)` 接受 JSON 文本形式的文档。
+严格防误过：`load` 在遇到编译错误、缺少 `platform.json`、`platform.json`/`apps/`/`tenants/`/`report.json` 以外的额外文件/目录、`apps/` 或 `tenants/` 内的非 `.json` 文件、缺少 `report.json` 的缩短文件名，或场景引用了非空 `tenants/`/`apps/` 中不存在的租户/应用且未写 `withoutDocument`（默认租户 `(0)` 可缺省）时均直接失败。无 `.json` 场景文件时 `tests` 失败。另提供 `check(file)`、`check(name, json)`、`evaluate(json)`（其 `describe()` 与 `expect` 同语法）以及接受 JSON 字符串的 `PolicyTestKit.of(platform, apps, tenants)`。
 
 | 场景字段 | 含义 |
 |---|---|
 | `description` | 自由文本。 |
-| `credential` | 必填。主体：`tenant` 与 `id`（都必填）、`roles`（`role` 或 `role@space`）、`policies`（附加策略）、`attributes`；匿名调用方用 `"anonymous": true`。 |
-| `membershipProvider` | `MembershipProvider` 返回的成员关系，按管道的方式与凭证中的合并：按空间分组的 `roles`（`{"": ["reader"]}`）和 `attachments`；或 `{"fails": "message"}`。 |
-| `request` | 必填：`action` 与 `resource`（`type`、`id`；`attributes` 会被拒绝，因为没有宿主给资源设置属性：`DOC-10`）、`space`、`hostApp`、`time`（ISO 时刻）、`ip`、`device`、`blocked`、`headers`、`attributes`（`request.attributes.*`）。 |
-| `withoutDocument` | `["tenant"]`、`["app"]` 或两者：场景有意在没有文档的租户或应用中判定，而目录中有其他该类文档。 |
-| `expect` | `decision`：`Permit`、`Deny`、`Indeterminate`、`Rejected` 或 `InvalidRequest`，以及 `by`（作出决策的语句；隐式拒绝为 `null`）、`cause`、`reason` 或 `refused`（`action`：含小写字母的 `http` 方法；`resource`：管道拒绝的路径，或超出请求路径上限的类型化 id；`header`：文档读取的请求头以不同的值发送）。必填：没有 `decision` 的 `expect` 是错误，因为它无论决策如何都会通过。 |
+| `credential` | 必填：`tenant` 与 `id`（均必填）、可选 `roles`、`policies`、`attributes`；匿名调用方写 `{"anonymous": true}`。 |
+| `membershipProvider` | 与 `credential` 按管道规则合并：按空间分组的 `roles`（`{"": ["reader"]}`）与 `attachments`，或 `{"fails": "message"}`。 |
+| `request` | 必填：`action`、`resource`（`type`、`id`；拒绝 `attributes`），可选 `space`、`hostApp`、`time`（ISO 时刻）、`ip`、`device`、`blocked`、`headers`、`attributes`（`request.attributes.*`）。 |
+| `withoutDocument` | `["tenant"]`、`["app"]` 或两者，声明有意在缺少文档的租户/应用中求值。 |
+| `expect` | 必填 `decision`（`Permit`、`Deny`、`Indeterminate`、`Rejected` 或 `InvalidRequest`），可选 `by`（隐式拒绝为 `null`）、`cause`、`reason` 或 `refused`（`action`、`resource` 或 `header`）。仅比较写出的字段；拼错字段直接报错。 |
 
-`http.origin.host` 和 `http.referer.host` 读取 `headers` 的方式与实例一致：取 `Origin` 或 `Referer` URL 的主机并折叠为 ASCII 小写，`https://EXAMPLE.com` 即 `example.com`。`cosec-testkit` 会带上其 API 用到的依赖（引擎和 JUnit 的 `DynamicTest`）：应用只需声明上面那一条依赖。场景和文档以文本或文件传入，测试工具的 API 不含任何 Jackson 类型。
-
-只比较 `expect` 写出的字段：`{"decision": "Permit"}` 不论哪条语句允许都通过，写上 `by` 则固定为某条语句，并整体比较。拼错的字段是错误，不会被忽略。
-
-测试工具只评估决策。文档的编译方式与实例相同：使用平台文档的 `limits` 和它声明的 `ext.*` 属性。只由宿主的 `AttributeProvider` 声明的属性在测试工具中无法编译，而且不运行任何提供者，所以读取 `ext.*` 的语句会发现它不可用并按其 `onMissing` 处理。限流规则不运行；请求直接给出动作和资源，不经过路由映射。测试工具按执行读取请求的方式读取它们（`PIP-15`、`PIP-18`）：`http:HEAD` 按 `http:GET` 判定，所以 `http:HEAD` 上的语句什么也匹配不到；`http` 路径会被规范化；管道回答 `400` 的（含小写字母的方法、带点段的路径、文档读取的请求头以不同的值发送：`PIP-12`；只在大小写上不同的请求头名是同一个请求头）是 `{"decision": "InvalidRequest"}`。依赖外部属性值的决策可用 [`simulate`](#simulating-a-request) 试验，它按控制面主机的提供者编译。
+`http.origin.host` 与 `http.referer.host` 从 `headers` 派生（ASCII 小写），`http:HEAD` 按 `http:GET` 求值，HTTP 路径做规范化，管道 `400` 情形（小写 HTTP 方法、点段、被读取的冲突重复请求头）返回 `InvalidRequest`。不运行限流与路由映射；仅编译 `platform.json` 中声明的 `ext.*`（按不可用走 `onMissing`——依赖外部提供者请用 [`simulate`](#simulating-a-request)）。公开 API 不暴露任何 Jackson 类型。
 
 ### 用真实管道测试代码 {#testing-your-code-against-a-real-pipeline}
 
-`PolicyTestKit` 断言文档的决策，`PipelineFixture` 则运行决策前后的其余部分：用你的文档，构建基于每个实例运行的编译器、快照源和引擎的真实 `Pipeline`。当被测代码读取已放行请求的 `SecurityContext`，或处理函数的结果取决于 CoSec 回答的状态码和 problem 时使用它。它是 `@ExperimentalCoSecApi`，与 `PolicyTestKit` 一样；测试工具中只有请求上下文是稳定的（[测试你的应用](#testing-your-application)）。
+`PipelineFixture`（同 `PolicyTestKit` 标为 `@ExperimentalCoSecApi`）基于你的文档组装真实 `Pipeline`，用于测试 HTTP 状态码、problem 响应、`SecurityContext`、路由映射、限流与自定义 `DecisionListener`：
 
 ```kotlin
 @file:OptIn(ExperimentalCoSecApi::class)
@@ -591,7 +542,7 @@ class OrderPermissionsTest {
         PipelineFixture.load(Path.of("src/test/resources/policies/documents")).use { fixture ->
             val request = fixture.request("GET", "/orders/1", reader)
             check(fixture.evaluate(request).status == 200)
-            // 处理函数为已放行的请求读取到的上下文；进一步的检查经过同一个管道。
+            // 已放行请求的处理器上下文；后续检查走同一管道。
             val context = fixture.securityContext(request)
             check(AuthorizationChecker(fixture.pipeline).check(context, "http:DELETE", "/orders/1").not())
         }
@@ -599,56 +550,48 @@ class OrderPermissionsTest {
 }
 ```
 
-这里的 `runBlocking<Unit>` 是有意写的。JUnit 不会运行返回值的测试方法，也不报告任何东西：如果代码块的最后一次调用返回了值（断言库的调用通常如此），方法就会返回它，构建保持绿色，测试却被跳过。每个写成 `runBlocking` 表达式的测试都应这样写。
+请使用 `runBlocking<Unit>`，避免 JUnit 因测试方法返回非 `Unit` 断言值而静默跳过。
 
-`PipelineFixture.of(platform, apps, tenants)` 接受 JSON 文本形式的文档。文档无法编译时，构建夹具就会失败。`Principal` 说明请求是谁，如同令牌一样：`tenant`、`roles`（`role` 或 `role@space`）、`policies`、`app` 和 `attributes`；不提供时请求是匿名的。它只替换凭证检查：状态码、`SecurityContext` 和决策都来自管道。用完关闭夹具，通常一个测试类一个。
-
-`of` 和 `load` 还接受 `routes`、`listeners` 与 `rateLimiter`。限流规则默认在夹具自己的 `LocalRateLimiter` 中计数，与 starter 一样，所以超出限制的请求为 `429`；在测试中传入 `LocalRateLimiter(clock = { now })` 可以跨越窗口。`securityContext` 给出的上下文在 `end(context)` 结束它之前一直处于进行中，就像主机在响应完成时结束它那样；测试在响应之后检查的代码时，先结束它（[代码中的权限检查](../integration/checks.md#how-a-check-relates-to-the-request-pipeline)）。有路由映射（`RouteMapCodec.load`）时，请求带有你的服务的动作和资源，与配置了 `cosec.authorization.routes.location` 的宿主一样；没有时，它的动作是其路径上的 `http:<METHOD>`。监听器收到管道产生的事件：`REQUIRED` 监听器在 `evaluate` 返回前收到，`BEST_EFFORT` 监听器在夹具关闭时收到。你自己的 `DecisionListener` 就这样测试（[决策监听器](../architecture/extending.md#decision-listeners)）。
-
-`PipelineFixture.unreadable(routes, listeners)` 是一个无法读取文档的宿主：对存储的每次读取都失败，因此每个请求都是 `503 unavailable`，没有请求被允许。让你的路由在它上面运行，证明存储不可用时它们失败关闭。
-
-`IdentityHeader` 写出网关转发的 `CoSec-Identity` 头，用于在前面没有网关的情况下测试运行在网关之后的服务（`cosec.pipeline.mode=gateway`）。它可以为一个主体、任意一个 `Identity`，或网关为一个真实令牌转发的内容写出头。`forSubject` 说明的是人的令牌，`forWorkload`（参数相同）说明的是工作负载的令牌（`IDN-44`）：服务、机器、声明为工作负载的登录。工作负载不论角色授予什么，都不能审批变更、不是控制面的信任根，也没有 break-glass；用 `forWorkload` 测试网关后面的服务拒绝它什么。
-
-**每个请求生成一个头。**头在某一时刻生成，只在很短的时间内有效：当它比 `cosec.pipeline.identity.max-age`（默认 `60s`）加 `cosec.authentication.revocation.skew`（`5s`）更旧时，服务会以 `401` `token-expired` 拒绝它，不论里面的凭证还能有效多久（`forSubject` 的 `validFor` 默认是一小时；它是凭证的有效期，不是头的）。保存在字段或常量里的头，对几秒内结束的测试能用，对要等待的测试就会失败，而这个 `401` 看起来像是服务的缺陷。生成头很便宜：每个请求生成一个。`forSubject` 接受 `clock`，用来测试头的年龄本身（[网关之后的服务](../integration/web.md#services-behind-the-gateway)）。
-
-`PipelineFixture.Principal(id, tenant, roles, policies, app, attributes)` 说明请求是以谁的身份认证的：令牌会携带的那些事实。`tenant` 是主体的租户（省略时为默认租户 `(0)`）；`roles` 对默认空间写 `role`，对某个空间写 `role@space`；`policies` 是附加给它的策略；`app` 是它的凭证声明的应用（省略时没有）；`attributes` 是签名的主体属性，在条件里读作 `subject.attributes.<name>`。它等价于令牌，不是 API key，所以 key 的角色上限和 break-glass 都不适用。
-
-`PermittedRequest.withToken(token, verifier, revocations)` 的 `revocations` 没有默认值：在没有任何东西被吊销的测试里传 `RevocationReader.NONE`。要测试被吊销的令牌，传一个报告它已被吊销的读取器：`withToken` 会抛出 `IllegalArgumentException`，和对无效或已过期的令牌一样，所以测试不会带着一个它没有要求的匿名上下文继续下去。
-
-**下一步：** 把测试过的策略发布到存储中，见[存储](../operations/storage.md)。
+核心能力：
+- **构建**：`PipelineFixture.load(dir)` 或 `PipelineFixture.of(platform, apps, tenants, routes, listeners, rateLimiter, authenticator)`（编译错误立即失败；用毕关闭）。传入自定义 `authenticator` 可保留自有凭证体系（此时 `fixture.authorization(...)` 与 `fixture.request(..., principal)` 会抛异常）。
+- **`PipelineFixture.Principal(id, tenant, roles, policies, app, attributes)`**：模拟已认证令牌（默认租户 `(0)`、`role`/`role@space`、附加策略、凭证应用、`subject.attributes.*`；非 API key，无角色上限或 break-glass 排除）。省略即为匿名请求。
+- **路由映射、限流、监听器与生命周期**：传入 `RouteMapCodec.load(...)` 启用业务动作，传入 `LocalRateLimiter(clock = { now })` 控制时间窗口（默认自带 `LocalRateLimiter`），传入自定义 `DecisionListener`（`REQUIRED` 在 `evaluate` 返回前执行，`BEST_EFFORT` 在关闭时刷完）。调用 `end(context)` 模拟响应结束后的上下文回收（[代码中的检查](../integration/checks.md#how-a-check-relates-to-the-request-pipeline)）。
+- **故障测试**：`PipelineFixture.unreadable(routes, listeners)` 模拟存储不可读（全部返回 `503 unavailable`），验证路由失败即拒绝。
+- **网关头（`IdentityHeader`）**：为 `cosec.pipeline.mode=gateway` 服务生成转发的 `CoSec-Identity` —— `forSubject(...)` 表示自然人令牌，`forWorkload(...)` 表示工作负载（不可审批、非信任根、无 break-glass）。**请为每个请求现造请求头**：超过 `cosec.pipeline.identity.max-age`（`60s`）+ `cosec.authentication.revocation.skew`（`5s`）的头无论 `validFor` 多长都会被拒为 `401 token-expired`（可传 `clock` 测试过期；见[网关之后的服务](../integration/web.md#services-behind-the-gateway)）。
+- **真实令牌**：`PermittedRequest.withToken(token, verifier, revocations)` 必须显式传入 `RevocationReader`（未吊销测试传 `RevocationReader.NONE`；无效、过期或已吊销令牌抛出 `IllegalArgumentException`）。
 
 ### 测试你的应用 {#testing-your-application}
 
-测试处理器或读取调用方的函数，需要一个由 CoSec 管道构造的 `SecurityContext`：自 `PIP-27` 起，读取入口只返回这种上下文，手工构造的上下文读作根本没有上下文。工具包提供三种。它们是稳定的，下面的 `IdentityHeader` 和 `CoSecTestBindings` 也是，所以只用到它们的测试不需要 opt-in：
+读取 `SecurityContext` 的代码要求上下文由 CoSec 管道签发（手工构造或 mock 的上下文会被拒绝，避免测试静默退回匿名）。`PermittedRequest`、`IdentityHeader` 与 `CoSecTestBindings` 为稳定 API，无需 opt-in：
 
-| 形式 | 用途 | 上下文携带什么 |
+| 工厂方法 | 适用场景 | 上下文内容 |
 |---|---|---|
-| `PermittedRequest.forSubject(subject, tenant, app, space, roles)` | 用策略做决定的主机（`enforce`）上已登录的调用方 | 与 `PipelineFixture.securityContext` 对同一主体给出的上下文相同：没有凭证（`subject.method` 为 `testkit`），没有会话，`forwardedIdentity` 为 null |
-| `PermittedRequest.withIdentity(header)` | 网关后面的服务（`gateway` 模式），使用 `IdentityHeader` 生成的头 | 身份网关从该头构造的内容：`forwardedIdentity` 是转发的身份 |
-| `PermittedRequest.withToken(token, verifier, revocations)` | 需要真实令牌会话的代码（租户切换） | `TokenAuthenticator` 从该令牌构造的内容 |
+| `PermittedRequest.forSubject(subject, tenant, app, space, roles)` | `enforce` 模式下的已认证调用方 | 同 `PipelineFixture.securityContext`：`subject.method` = `testkit`，无会话，`forwardedIdentity` = `null` |
+| `PermittedRequest.withIdentity(header)` | `gateway` 模式服务，配合 `IdentityHeader` | 身份网关解码后的上下文，填充 `forwardedIdentity` |
+| `PermittedRequest.withToken(token, verifier, revocations)` | 依赖真实令牌会话的代码（如租户切换） | `TokenAuthenticator` 构造的上下文 |
 
-工具包用 `CoSecTestBindings` 把上下文放到你的代码读取的地方，每个栈一个：`me.ahoo.cosec.testkit.webflux` 和 `me.ahoo.cosec.testkit.webmvc`。它们只用于测试，在 `cosec-testkit` 中：在生产中，每个上下文都由适配器绑定，别的东西都不绑定。每个绑定方法都拒绝管道没有构造的上下文，所以测试永远不会在不声明的情况下以匿名身份运行；请求已结束的上下文在那里同样被拒绝（`PIP-29`）。绑定需要测试的 classpath 上有你的 Web 栈的适配器，测试这种处理器时本来就有；工具包不带来任何适配器：
+`CoSecTestBindings`（`me.ahoo.cosec.testkit.webflux` 或 `me.ahoo.cosec.testkit.webmvc`，需测试 classpath 含对应 Web 适配器）用于在测试中绑定上下文，并拒绝手工构造或已结束的上下文：
 
 ```kotlin
 dependencies {
-    testImplementation(platform("me.ahoo.cosec:cosec-bom:<version>"))   // 或者你的构建已经导入的 BOM
+    testImplementation(platform("me.ahoo.cosec:cosec-bom:<version>"))   // 或现有 BOM
     testImplementation("me.ahoo.cosec:cosec-testkit")
 }
 // 不用 BOM 时：testImplementation("me.ahoo.cosec:cosec-testkit:<version>")
 ```
 
-**在 CoSec 自己的过滤器后面测试处理器。** `filter(gate)` 就是 starter 注册的过滤器，运行在测试管道之上。切片测试不需要 CoSec 的自动配置：它需要的是过滤器。在 `@WebFluxTest` 或 `@WebMvcTest` 的测试配置中把它声明为 Bean（Spring MVC 上为 `SecurityContext` 参数加上 `SecurityContextArgumentResolver`），或者像下面这样把它交给 `WebTestClient` 和 `MockMvc`。这些示例就是工具包的测试 `TestingYourWebFluxApplicationTest` 和 `TestingYourWebMvcApplicationTest`：
+**在 CoSec 过滤器之后测试处理器**（对应 `TestingYourWebFluxApplicationTest` 与 `TestingYourWebMvcApplicationTest`）：
 
 ```kotlin
-@file:OptIn(ExperimentalCoSecApi::class)   // 为了 PipelineFixture 和 Pipeline.behindGateway：其余都是稳定的
+@file:OptIn(ExperimentalCoSecApi::class)   // 仅用于 PipelineFixture 与 Pipeline.behindGateway
 
 import me.ahoo.cosec.annotations.ExperimentalCoSecApi
 import me.ahoo.cosec.testkit.IdentityHeader
 import me.ahoo.cosec.testkit.PermittedRequest
 import me.ahoo.cosec.testkit.PipelineFixture
-import me.ahoo.cosec.testkit.webflux.CoSecTestBindings   // Spring MVC 上为 me.ahoo.cosec.testkit.webmvc.CoSecTestBindings
+import me.ahoo.cosec.testkit.webflux.CoSecTestBindings   // Spring MVC 为 me.ahoo.cosec.testkit.webmvc.CoSecTestBindings
 
-// WebFlux：工具包的文档和主体，位于真实的过滤器之后
+// WebFlux：真实过滤器后加载工具包文档与主体
 PipelineFixture.of(tenants = mapOf("acme" to documents)).use { fixture ->
     val client = WebTestClient.bindToRouterFunction(routes)
         .webFilter<WebTestClient.RouterFunctionSpec>(CoSecTestBindings.filter(fixture.pipeline))
@@ -659,7 +602,7 @@ PipelineFixture.of(tenants = mapOf("acme" to documents)).use { fixture ->
     client.get().uri("/orders/1").exchange().expectStatus().isUnauthorized
 }
 
-// Spring MVC，网关后面的服务：身份网关，以及网关转发的头
+// Spring MVC（网关之后的服务）：身份网关 + 转发头
 val mvc = MockMvcBuilders.standaloneSetup(Orders())
     .addFilters<StandaloneMockMvcBuilder>(CoSecTestBindings.filter(Pipeline.behindGateway()))
     .setCustomArgumentResolvers(SecurityContextArgumentResolver())
@@ -668,38 +611,33 @@ mvc.get("/orders/1") { header(IdentityHeader.NAME, IdentityHeader.forSubject("al
     .andExpect { status { isOk() } }
 ```
 
-**`gateway` 模式服务的 Spring Boot 测试要声明边界。** 这样的服务在 `cosec.pipeline.identity.only-gateway-can-reach=true`
-声明除网关外没有任何东西能访问它之前不会启动（`STA-7`），测试的上下文也不例外。在测试中这个声明是真的：只有测试自己的客户端访问服务。
-`IdentityHeader.ONLY_GATEWAY_CAN_REACH` 就是这条属性赋值，只用于测试：
+**`gateway` 模式下的 Spring Boot 测试**：自动配置要求设置 `cosec.pipeline.identity.only-gateway-can-reach=true` 才允许启动。测试中请使用 `IdentityHeader.ONLY_GATEWAY_CAN_REACH`（切勿复制到生产配置；见[网关之后的服务](../integration/web.md#services-behind-the-gateway)）：
 
 ```kotlin
 @SpringBootTest(properties = [IdentityHeader.ONLY_GATEWAY_CAN_REACH])   // 或 @TestPropertySource(properties = [...])
 class OrdersServiceTest
 ```
 
-自己启动应用的测试用同样的方式声明：
+编程式启动应用时同理：
 
 ```kotlin
-SpringApplicationBuilder(OrdersApplication::class.java).properties(IdentityHeader.ONLY_GATEWAY_CAN_REACH)  // builder
-runApplication<OrdersApplication>("--" + IdentityHeader.ONLY_GATEWAY_CAN_REACH)                          // `--` 参数
-mapOf(IdentityHeader.ONLY_GATEWAY_CAN_REACH_KEY to "true")                                                // 属性映射：单独的键
+SpringApplicationBuilder(OrdersApplication::class.java).properties(IdentityHeader.ONLY_GATEWAY_CAN_REACH)
+runApplication<OrdersApplication>("--" + IdentityHeader.ONLY_GATEWAY_CAN_REACH)
+mapOf(IdentityHeader.ONLY_GATEWAY_CAN_REACH_KEY to "true")
 ```
 
-在部署中，这个声明由运维人员在网络使它成真之后做出（[网关之后的服务](../integration/web.md#services-behind-the-gateway)）；
-永远不要从测试里照抄。像上面那样只运行 CoSec 过滤器的测试，不启动 CoSec 的任何自动配置，也就不需要它。
-
-**读取调用方的函数**，手工绑定：
+**单元测试读取调用方的函数**：
 
 ```kotlin
 val alice = PermittedRequest.forSubject("alice", tenant = "acme", roles = setOf("reader"))
-// WebFlux：Reactor 上下文，或者 exchange
+// WebFlux：Reactor 上下文或 exchange
 StepVerifier.create(CoSecTestBindings.withSecurityContext(currentUser(), alice)).expectNext("alice").verifyComplete()
 CoSecTestBindings.bind(exchange, alice)
-// WebFlux，协程代码：上下文在协程的 Reactor 上下文中，所以它等待的 Mono 能读到
+// WebFlux 协程：注入协程的 Reactor 上下文，挂起等待的 Mono 均可读取
 val user = CoSecTestBindings.withSecurityContext(alice) { currentUser().awaitSingle() }
-// Spring MVC：CoSecSecurityContextHolder，之后恢复原样；或者请求
+// Spring MVC：CoSecSecurityContextHolder（执行后自动恢复）或 HttpServletRequest
 CoSecTestBindings.withSecurityContext(alice) { currentUser() }
 CoSecTestBindings.bind(request, alice)
 ```
 
-已经有自己凭证的测试套件（自己的令牌约定，或请求里带的真实令牌）可以保留它们：`PipelineFixture.of(..., authenticator = yours)`（以及 `load`）用你的认证器而不是夹具的令牌来决定请求是谁。这样的夹具不签发令牌，所以 `fixture.authorization(principal)` 和 `fixture.request(..., principal)` 会抛出异常。
+**下一步：** 把测试过的策略发布到存储中，见[存储](../operations/storage.md)。

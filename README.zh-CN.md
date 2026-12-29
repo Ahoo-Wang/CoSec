@@ -19,7 +19,7 @@
 
 - **策略即数据。** 平台、应用和租户文档都是 JSON：语句作用于动作和资源，条件带类型（角色、租户、应用和空间、IP 段、时间窗口、
   外部属性），绑定说明每条策略适用于谁。每个实例把文档编译成从 Redis 读取的快照，发布的变更无需重启即可生效。
-- **拒绝处处优先。** 任何文档中命中的 DENY 都压过所有 ALLOW；未匹配的请求一律拒绝；无法做出决策的请求失败即拒绝，返回 `503`；有两个已写明的例外：吊销存储不可读时，除非设置 `cosec.authentication.revocation.fail-closed: true`，请求的令牌会被接受；快照滞后超过上限后，只有 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户返回 `503`（[安全模型](https://cosec.ahoo.me/zh/guide/security-model#the-two-documented-exceptions)）。
+- **拒绝处处优先。** 任何文档中命中的 DENY 都压过所有 ALLOW；未匹配的请求一律拒绝；无法做出决策的请求失败即拒绝，返回 `503`；有两个已写明的默认失败即放行例外（请求校验阶段吊销存储不可读时默认放行，除非设置 `cosec.authentication.revocation.fail-closed: true`；以及未设 `strictFailure` 的限流规则），外加有界快照重载连续性（超过 `fail-closed.max-lag` 后仅 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户返回 `503`，见[安全模型](https://cosec.ahoo.me/zh/guide/security-model#the-two-documented-exceptions)）。
 - **多租户与角色权限。** 租户拥有自己的文档，每个应用发布自己的权限目录并按空间把权限授予角色，平台边界限定任何租户能放行的范围。
 - **可审查的变更。** 控制面在发布前校验、模拟变更，并用线上流量做影子验证；保留修订记录，可以回滚。
 - **限流。** 按 IP、按用户或共享的配额写成文档中的规则，只由被放行的请求消耗，由 Redis 全集群计数，并返回 `RateLimit-*` 和
@@ -28,7 +28,7 @@
   `application/problem+json`。
 - **高性能且不阻塞。** 每个请求的流程开销约 2 µs，不阻塞事件循环。
 - **可审计。** 每个请求都有一个决策事件（审计日志、Kafka、Micrometer、OpenTelemetry），并记录做出决定的语句和绑定。
-- **Kotlin API。** 用 Java 编写的应用与其他应用一样配置 starter、编写文档，但 CoSec 的类型是为从 Kotlin 调用设计的（签名中的值类、挂起的 SPI），从 Java 调用它们不是 8.0 的目标。
+- **Kotlin API。** 用 Java 编写的应用与其他应用一样配置 starter、编写文档，但 CoSec 的类型是为从 Kotlin 调用设计的（签名中的值类、挂起的 SPI），从 Java 调用它们不是 8.x 的目标。
 
 ## 如何做出决策
 

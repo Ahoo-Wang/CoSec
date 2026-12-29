@@ -1,59 +1,58 @@
 ---
 title: "扩展 CoSec"
-description: "把自己的认证器、成员关系来源、属性提供者、决策监听器、限流器、存储和路由映射接入 8.0 的 Pipeline。"
+description: "将自定义认证器、成员关系来源、属性提供者、决策监听器、限流器、存储和路由映射接入 8.x Pipeline。"
 ---
 
 # 扩展 CoSec {#extending-cosec}
 
-面向需要 CoSec 未内置行为的开发者。本页列出 8.0 Pipeline 和控制面的所有扩展点、每个扩展点必须保证的性质，以及 starter 如何接入它们。这些保证来自[架构不变量](./overview.md#invariants)：阻塞线程或隐藏失败的扩展，会削弱每一个决策。
+面向需要 CoSec 未内置行为的开发者。本页列出 8.x Pipeline 与控制面的所有扩展点、每个扩展点必须遵守的契约，以及 starter 如何装配它们。这些契约源于[架构不变量](./overview.md#invariants)：阻塞线程或隐藏失败的扩展会削弱每一次决策。
 
 ## 扩展点 {#extension-points}
 
-使用 starter 时，声明一个 Spring bean 就能扩展 CoSec。有些扩展点收集该类型的所有 bean；其余的是单个 bean，替换 starter 的默认实现（`@ConditionalOnMissingBean`）。不使用 Spring 时，用 `Pipeline.builder(authenticator, store)` 在你的文档存储之上构建管道，把实现交给构建器（`memberships`、`attributes`、`listener`、`rateLimiter`、`ids`），并在第一个请求之前调用 `awaitDocuments()`。构建器是 `@ExperimentalCoSecApi`（[稳定性等级](#stability-levels)）；测试用 `PipelineFixture`（`cosec-testkit`）获得真实管道。
+使用 starter 时，声明 Spring Bean 即可扩展 CoSec：部分扩展点收集该类型的全部 Bean，其余接收单个 Bean 并替换 starter 默认实现（`@ConditionalOnMissingBean`）。不使用 Spring 时，可通过 `Pipeline.builder(authenticator, store)`（`memberships`、`attributes`、`listener`、`rateLimiter`、`ids`）构建 `Pipeline`，并在处理请求前调用 `awaitDocuments()`。构建器标为 `@ExperimentalCoSecApi`（[稳定性等级](#stability-levels)）；测试可通过 `PipelineFixture`（`cosec-testkit`）获取真实 Pipeline。
 
-扩展点用 Kotlin 实现。数据面的端口是 `suspend` 函数，id（`TenantId`、`AppId`、`PrincipalId`）是值类，所以签名中带有它们的方法在 JVM 中有一个哈希后缀的名字（`memberships-hPxUw84`），Java 无法声明这样的方法。Java 应用配置 starter、读取调用方，并用 `checkMono`（WebFlux）或 `checkBlocking`（WebMvc）做检查；流水线、令牌签发和吊销都是挂起函数，Java 无法调用。它用 Kotlin 编写对 CoSec 端口的实现。公共与 SPI 签名中的时长、时刻和时钟都是 `java.time` 的，从不是 `kotlin.time` 的（`KotlinTimeSignatureTest`）。
+扩展点须使用 Kotlin 实现。数据面端口均为 `suspend` 函数且签名包含值类 id（`TenantId`、`AppId`、`PrincipalId`），在 JVM 上会生成带哈希后缀的方法名（如 `memberships-hPxUw84`），Java 无法声明。Java 应用可照常配置 starter、读取调用方并用 `checkMono`（WebFlux）或 `checkBlocking`（WebMvc）执行检查，但 SPI 实现需使用 Kotlin。公共与 SPI 签名中的时长、时刻与时钟统一采用 `java.time`（`KotlinTimeSignatureTest`）。
 
-| 扩展点 | 模块、包 | 实现它来 | starter 接收 |
+| 扩展点 | 模块、包 | 用途 | starter 装配方式 |
 |---|---|---|---|
-| `Authenticator` | `cosec-spi`，`spi.authn` | 接受另一种凭证，或替换令牌与 API key 认证。 | 一个 bean，替换内置实现 |
-| `TokenStore`、`RevocationReader` | `cosec-spi`，`spi.token` | 把被吊销的令牌存放在 Redis 以外的地方。 | 各一个 bean |
-| `ApiKeyReader` | `cosec-spi`，`spi.apikey` | 从内存或 Redis 以外的地方查找 API key。 | 一个 bean |
-| `MembershipProvider` | `cosec-spi`，`spi.membership` | 为凭证不携带角色和附加策略的主体提供它们：带 provider 标记的令牌，以及每个 API key。说明主体是否已知且处于启用状态。 | 一个 bean；启用 API key 时必需 |
-| `MembershipLoader` | `cosec-cocache`，`cocache` | 加载 `CoCacheMembershipProvider` 放在每个实例自己内存中的成员关系，从不放进 Redis（`MEM-5`）。 | 一个 bean，没有 `MembershipProvider` 时包装进 `CoCacheMembershipProvider` |
-| `AttributeProvider` | `cosec-spi`，`spi.attribute` | 为条件提供外部属性（`ext.<provider>.<name>`）。 | 所有 bean |
-| `AuditEventSink` | `cosec-spi`，`spi.audit` | 接收每次决策的扁平审计记录。 | 所有 bean，作为 `BEST_EFFORT` 监听器 |
-| `RateLimiter` | `cosec-spi`，`spi.ratelimit` | 在 Redis 或内存以外的地方计数限流许可。 | 一个 bean，替换内置实现 |
-| `SnapshotDocumentStore` | `cosec-spi`，`spi.snapshot` | 把策略文档存放在 Redis 以外的地方。8.0 中为实验性（`@ExperimentalCoSecApi`）：它的形状跟随唯一的后端，批量或整库的条件读已在计划中。 | 一个 bean，不使用 `cosec-cocache` 时 |
-| `IdGenerator` | `cosec-spi`，`spi.id` | 让请求 id、令牌 id 和变更 id 使用你自己的格式。`cosec-cosid` 基于 CosId 5 实现了它。 | 一个 bean，替换 `RandomIdGenerator` |
-| `Authentication` | `cosec-login`，`login` | 校验另一种登录凭证，并说明其令牌的内容。通过抛出异常拒绝。 | 所有 bean，按其支持的凭证类型注册 |
-| `TenantSwitch` | `cosec-login`，`login.token` | 说明用户在要切换到的租户和应用中拥有什么，以及新令牌属于哪个应用（[切换租户和应用](../integration/authentication.md#switching-tenant-and-app)）。通过抛出异常拒绝。 | 无：把 `SwitchTenantAuthentication(tokenVerifier, tokenFamilies, tokenRevocation, YourCredentials::class.java, yourSwitch)` 声明为 `Authentication` bean；你的凭证携带切换所出示的令牌对 |
-| `MembershipRefresh` | `cosec-login`，`login.token` | 在令牌刷新时说明用户现在拥有什么，让变更后的角色生效（[刷新令牌](../integration/authentication.md#refreshing-tokens)）。抛出 `TokenVerificationException` 以拒绝（`401`）；其他任何异常都是错误（`500`）；null 保留声明。 | 无：把它传给 `RefreshTokenAuthentication`；starter 的刷新路由使用 `MembershipRefresh<RefreshTokenCredentials>` Bean，没有时启动失败，直到 `cosec.jwt.session.memberships-on-refresh=from-token` 保留令牌的成员关系（`STA-8`） |
-| `TokenConverter` | `cosec-login`，`login.token` | 以其他格式签发令牌。 | 一个 bean，替换 `JwtTokenConverter` |
-| `SocialUserPrincipalConverter` | `cosec-social`，`social` | 把提供方的用户转换成你的主体。 | 一个 bean，替换 `DirectSocialUserPrincipalConverter` |
-| `SocialStateStore` | `cosec-spi`，`spi.social` | 把社交登录签发的 OAuth state 存在 Redis 以外的地方：`put` 记下一个 state 及其绑定值的哈希，`take` 原子地取走它，因此一个 state 只能用一次。两者都是挂起函数：基于阻塞客户端实现时，在你自己的调度器上调用它。存储失败时抛出异常。同一个包里的 `InMemorySocialStateStore` 供测试和单实例使用。 | 一个 bean，替换 `cosec-cocache` 的 `RedisSocialStateStore` |
-| `BlacklistSource` | `cosec-runtime`，`runtime.attribute` | 说明哪些主体、地址和设备被拦截。 | 一个 bean，包装进 `BlacklistAttributeProvider` |
-| `DecisionListener` | `cosec-runtime`，`runtime.event` | 观察每一个决策：审计、告警、分析。 | 所有 bean |
-| `BridgeContextContributor` | `cosec-runtime`，`runtime.event` | 把线程本地上下文（日志、追踪）带进 Pipeline。 | 所有 bean |
-| `ProblemRenderer` | `cosec-runtime`，`runtime.http` | 用你的框架自己的 problem 目录写出拒绝的响应体（[Problem 渲染器](#problem-renderer)）。 | 一个 bean，替换 CoSec 自己的响应体；两个则启动失败 |
-| `Headers`、`Cookies` | `cosec-runtime`，`runtime.http` | 从你自己的传输层把请求的头和 cookie 交给管道（[管道在适配器之外](#pipeline-outside-the-adapters)）。 | 无：放进你交给 `Pipeline.evaluate` 的 `HttpFacts` |
-| `ChangeListener` | `cosec-control`，`control.audit` | 观察或把关控制面变更。 | 所有 bean，使用 `cosec-control` 时 |
-| 路由映射 | `cosec-document`，`document.route` | 让请求得到作用于类型化资源的 `service:verb` 动作。 | `cosec.authorization.routes.location` |
+| `Authenticator` | `cosec-spi`，`spi.authn` | 支持其他凭证格式，或替换内置的令牌与 API key 认证。 | 单个 Bean，替换内置组合认证器 |
+| `TokenVerifier` | `cosec-spi`，`spi.token` | 校验其他格式或签名方案的访问令牌与刷新令牌（纯计算，无 I/O）。 | 单个 Bean，替换 `JwtTokenVerifier` |
+| `TokenStore`、`RevocationReader` | `cosec-spi`，`spi.token` | 在 Redis 之外存储与查询已吊销令牌。 | 各一个 Bean，替换 `CoCacheTokenStore` 及其读取器 |
+| `TokenFamilyStore` | `cosec-spi`，`spi.token` | 在 Redis 之外保存刷新令牌会话。 | 单个 Bean，替换 `CoCacheTokenFamilyStore` |
+| `TokenRevoker` | `cosec-spi`，`spi.token` | 自定义登出与按主体批量吊销逻辑。 | 单个 Bean，替换 `StoreTokenRevoker` |
+| `ApiKeyReader` | `cosec-spi`，`spi.apikey` | 在内存或 Redis 之外查找 API key。 | 单个 Bean |
+| `MembershipProvider` | `cosec-spi`，`spi.membership` | 为 API key 和带 provider 标记的令牌提供角色与附加策略，并报告主体是否存在及启用。 | 单个 Bean；启用 API key 时必需 |
+| `MembershipLoader` | `cosec-cocache`，`cocache` | 为 `CoCacheMembershipProvider` 加载仅缓存在各实例内存中的成员关系（绝不写入 Redis）。 | 单个 Bean；无 `MembershipProvider` 时自动包装 |
+| `AttributeProvider` | `cosec-spi`，`spi.attribute` | 为条件提供外部属性（`ext.<provider>.<name>`）。 | 全部 Bean |
+| `AuditEventSink` | `cosec-spi`，`spi.audit` | 接收每次决策的扁平审计记录。 | 全部 Bean，包装为 `BEST_EFFORT` 监听器 |
+| `RateLimiter` | `cosec-spi`，`spi.ratelimit` | 在 Redis 或本地内存之外计数限流许可。 | 单个 Bean，替换内置限流器 |
+| `SnapshotDocumentStore` | `cosec-spi`，`spi.snapshot` | 在 Redis 之外存储策略文档。8.x 中为 `@ExperimentalCoSecApi`（规划了批量/全局条件读取）。 | 单个 Bean（未引入 `cosec-cocache` 时） |
+| `IdGenerator` | `cosec-spi`，`spi.id` | 自定义请求 id、令牌 id 与变更 id 生成（`cosec-cosid` 适配 CosId 5）。 | 单个 Bean，替换 `RandomIdGenerator` |
+| `SocialStateStore` | `cosec-spi`，`spi.social` | 在 Redis 之外存储一次性 OAuth state（`put` 存入绑定哈希，原子 `take`，均挂起）。内置 `InMemorySocialStateStore` 供测试与单实例使用。 | 单个 Bean，替换 `RedisSocialStateStore` |
+| `Authentication` | `cosec-login`，`login` | 校验某类登录凭证并返回令牌主体；抛出异常表示拒绝。 | 全部 Bean，按支持的凭证类型分发 |
+| `TenantSwitch` | `cosec-login`，`login.token` | 切换租户或应用时解析目标成员关系与应用（[切换租户和应用](../integration/authentication.md#switching-tenant-and-app)）；抛出异常拒绝。 | 无：将 `SwitchTenantAuthentication(tokenVerifier, tokenFamilies, tokenRevocation, YourCredentials::class.java, yourSwitch)` 声明为 `Authentication` Bean |
+| `MembershipRefresh` | `cosec-login`，`login.token` | 刷新令牌时加载最新成员关系（[刷新令牌](../integration/authentication.md#refreshing-tokens)）。抛 `TokenVerificationException`（`401`）拒绝；其他异常返回 `500`；返回 `null` 保留原声明。 | 无：传入 `RefreshTokenAuthentication`；starter 的刷新路由接收 `MembershipRefresh<RefreshTokenCredentials>` Bean，否则除非设置 `cosec.jwt.session.memberships-on-refresh=from-token`，启动失败 |
+| `TokenConverter` | `cosec-login`，`login.token` | 以其他格式签发令牌。 | 单个 Bean，替换 `JwtTokenConverter` |
+| `SocialUserPrincipalConverter` | `cosec-social`，`social` | 将社交登录提供方的用户转换为你的主体。 | 单个 Bean，替换 `DirectSocialUserPrincipalConverter` |
+| `BlacklistSource` | `cosec-runtime`，`runtime.attribute` | 报告被拦截的主体、客户端 IP 与设备。 | 单个 Bean，包装为 `BlacklistAttributeProvider` |
+| `DecisionListener` | `cosec-runtime`，`runtime.event` | 观察每一次决策（审计、告警、分析）。 | 全部 Bean |
+| `BridgeContextContributor` | `cosec-runtime`，`runtime.event` | 将线程本地上下文（日志、追踪）传入协程管道。 | 全部 Bean |
+| `ProblemRenderer` | `cosec-runtime`，`runtime.http` | 使用宿主框架的 problem 目录渲染拒绝响应体（[Problem 渲染器](#problem-renderer)）。 | 单个 Bean，替换 CoSec 默认响应体（声明两个则启动失败） |
+| `Headers`、`Cookies` | `cosec-runtime`，`runtime.http` | 从自定义传输层向管道提供请求头与 Cookie（[管道在适配器之外](#pipeline-outside-the-adapters)）。 | 无：通过 `HttpFacts` 传给 `Pipeline.evaluate` |
+| `ChangeListener` | `cosec-control`，`control.audit` | 观察或把关控制面变更。 | 全部 Bean（引入 `cosec-control` 时） |
+| 路由映射 | `cosec-document`，`document.route` | 将 HTTP 路由映射为 `service:verb` 动作与类型化资源。 | `cosec.authorization.routes.location` |
 
-包名都在 `me.ahoo.cosec` 之下。签名只需要模型和契约的端口放在 `cosec-spi`，连同它们的值类型和内存实现（`InMemorySnapshotDocumentStore`、`InMemoryMembershipProvider`、`InMemoryApiKeyStore`）；它只依赖 `cosec-model`、`cosec-api`、`cosec-annotations` 和 kotlinx-coroutines，所以实现其中一个端口不需要 CoSec 的其他东西。签名带有某一层自身类型的端口留在那一层：`DecisionListener` 接收 runtime 的 `DecisionEvent`，`ChangeListener` 接收控制面的事件。控制面的存储在 8.0 中不是扩展点：`ControlStore` 及其记录，以及 `spi.shadow` 的影子窗口端口（`CandidateStore`、`ShadowReportSink`、`ShadowReportReader` 及其值）都是 `@InternalCoSecApi`，starter 装配唯一的实现：Redis 上的 `CoCacheControlStore` 和 `CoCacheShadowReports`（[控制面存储](#control-store)）。
+所有包均位于 `me.ahoo.cosec` 之下。仅依赖模型与契约的端口位于 `cosec-spi`（附带内存实现 `InMemorySnapshotDocumentStore`、`InMemoryMembershipProvider`、`InMemoryApiKeyStore`）；依赖某层自身类型的端口（`DecisionListener`、`ChangeListener`）留在对应层。控制面存储（`ControlStore` 及 `spi.shadow` 端口）为 `@InternalCoSecApi`，不属于扩展点（[控制面存储](#control-store)）。
 
-这些接口都带有 `@CoSecSpi`：修改其中一个（而不是实现它），会破坏每个实现了它的应用（[稳定性等级](#stability-levels)）。
+上表每个接口均带有 `@CoSecSpi`，由 `SpiMarkerTest` 守护。
 
-适配器本身调用的是 `RequestGate`（`cosec-runtime`）：`Pipeline`，或者在 CoSec 网关后面的服务上
-（`cosec.pipeline.mode=gateway`）是 `IdentityGate`。它不是扩展点：两者都通过 `StatusMapping` 构造每个结果，自己写的
-gate 会成为第二条决策路径。编译器守住这一点：实现 `RequestGate` 需要 `@InternalCoSecApi` 的 opt-in（`@SubclassOptInRequired`），而应用从不这样做。
+Web 适配器调用 `RequestGate`（enforce 模式为 `Pipeline`，`gateway` 模式为 `IdentityGate`）。`RequestGate` 不是扩展点（`@SubclassOptInRequired(InternalCoSecApi::class)`），确保不会出现绕过 `StatusMapping` 的第二决策路径。登录层中的 `CompositeAuthentication`（`@Primary`）与 `TokenCompositeAuthentication` 也支持被自定义 Bean 替换；控制面授权 Bean 有意禁止替换，重复声明会导致启动失败。
 
-starter 登录部分的两个 bean 也可以替换，尽管它们不是扩展点：登录路由使用的 `CompositeAuthentication`，以及随后签发令牌对的 `TokenCompositeAuthentication`。应用定义了同类型的 bean 时，它们各自退让，所以你自己的 bean 是唯一的一个（starter 的 `CompositeAuthentication` 带 `@Primary`，两个会产生歧义）。控制面的授权 bean 是有意不可替换的：存在另一个时启动失败。
-
-要把这些 SPI bean，或自定义 `GatewayFilter`、`ReactorServiceInstanceLoadBalancer` 等 Spring Cloud Gateway 扩展挂载到现成的 `cosec-gateway-server` 镜像而无需重新构建镜像，请通过[外部插件](../operations/deployment.md#external-plugins)挂载扩展 jar。网关扩展遵循[过滤器顺序](../integration/web.md#filter-order)，并按[访问安全上下文](../integration/web.md#accessing-the-security-context)所述读取已校验的 `SecurityContext`。
+如需向现成的 `cosec-gateway-server` 镜像挂载上述 SPI Bean 或 Spring Cloud Gateway 扩展（如自定义 `GatewayFilter`、`ReactorServiceInstanceLoadBalancer`）而不重建镜像，请通过[外部插件](../operations/deployment.md#external-plugins)挂载扩展 jar。网关扩展遵循[过滤器顺序](../integration/web.md#filter-order)，并按[访问安全上下文](../integration/web.md#accessing-the-security-context)读取已校验的 `SecurityContext`。
 
 ## 管道在适配器之外 {#pipeline-outside-the-adapters}
 
-自己的传输层（内部端口、WebSocket 握手、自定义服务器）像 Web 适配器那样把请求读成 `HttpFacts`，再调用 `Pipeline.evaluate`，得到一个 `Outcome`。被拒绝的请求有 `status`、用 `ProblemEncoder` 写出的 `problem` 和要设置的 `headers`。被放行的请求（`proceed`）携带该请求的上下文 `Outcome.security?.securityContext`：你的代码读取的 `SecurityContext`，也是 `AuthorizationChecker` 唯一接受的那种（[代码中的权限检查](../integration/checks.md)）：
+自定义传输层（内部端口、WebSocket 握手、自定义服务器）将请求读入 `HttpFacts` 后调用 `Pipeline.evaluate`。被拒绝的 `Outcome` 包含 `status`、`headers` 以及可用 `ProblemEncoder` 编码的 `problem`；放行的 `Outcome`（`proceed`）提供 `Outcome.security?.securityContext`，即 `AuthorizationChecker` 唯一接受的 `SecurityContext`（[代码中的权限检查](../integration/checks.md)）：
 
 ```kotlin
 pipeline.evaluate(facts).use { outcome ->
@@ -63,127 +62,115 @@ pipeline.evaluate(facts).use { outcome ->
     val security: SecurityContext = checkNotNull(outcome.security).securityContext
     val mayCancel = AuthorizationChecker(pipeline).check(security, "order:cancel", "order/42")
     handle(security, mayCancel)
-} // the request has ended: a check of `security` is now false (PIP-26)
+} // 请求已结束：此后对 `security` 的检查均返回 false
 ```
 
-关闭 `Outcome` 会结束请求（`PIP-26`）：之后对其上下文的每次检查都为 `false`，与 Web 适配器的响应完成之后一样。在响应完成时关闭它。对于比处理器活得更久的响应（流式响应体、握手之后的 WebSocket 会话），在响应的完成回调里关闭，而不是在处理器返回时，否则请求会在流还在写出时就结束，流中的检查都为 `false`：
+关闭 `Outcome` 即结束该请求：之后对其 `SecurityContext` 的检查一律返回 `false`，与 Web 适配器响应结束后一致。若响应生命周期长于处理器（流式响应、WebSocket 会话），请在连接/流结束回调中关闭 `Outcome`，不要在处理器返回时关闭：
 
 ```kotlin
 val outcome = pipeline.evaluate(facts)
-connection.onClose { outcome.close() } // 完成、失败和取消都一样
+connection.onClose { outcome.close() } // 完成、失败与取消均触发
 ```
 
-关闭被拒绝的 `Outcome` 不做任何事，关闭两次也无害。从不关闭它的传输，会让请求在其上下文被持有期间一直处于进行中。CoSec 的 Web 适配器自己结束它们绑定的请求：使用它们的应用不需要关闭任何东西。
-
-这个上下文只属于该请求，与 Web 适配器绑定的那个一样。`Pipeline.evaluate`、`Outcome`、`HttpFacts`、`Headers`、`Cookies`、`ProblemEncoder` 和 `RequestSecurity` 是稳定的；不使用 Spring 构建 `Pipeline` 是实验性的（[稳定性等级](#stability-levels)）。在这样的端口上运行管道，就是服务验证它在该端口收到的令牌的方式，而不是手工调用 `TokenVerifier`，后者会跳过吊销检查（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。
+关闭被拒绝的 `Outcome` 或重复关闭均无副作用；CoSec 内置 Web 适配器会自动关闭其绑定的请求。`Pipeline.evaluate`、`Outcome`、`HttpFacts`、`Headers`、`Cookies`、`ProblemEncoder` 与 `RequestSecurity` 均为稳定 API；不使用 Spring 构建 `Pipeline` 为实验性 API（[稳定性等级](#stability-levels)）。在自定义端口上运行管道是校验令牌的正确方式——直接调用 `TokenVerifier` 会跳过吊销检查（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。
 
 ## 稳定性等级 {#stability-levels}
 
-发布模块的每个公共声明都属于四个等级之一。标记在 `cosec-annotations`（`me.ahoo.cosec.annotations`）中：
+发布模块的每个公共声明均属于四个稳定性等级之一（`me.ahoo.cosec.annotations`）：
 
-| 标记 | 承诺什么 | 你该怎么做 |
+| 标记 | 承诺 | 使用方式 |
 |---|---|---|
-| 无 | 稳定。从 8.0 GA 起，删除或修改它是破坏性变更，只在主版本中发生。 | 直接使用。 |
-| `@CoSecSpi` | 应用要实现、而不只是调用的接口：上面的扩展点。与其余部分同样稳定；次版本新增的成员带默认实现，已有的实现照常编译。 | 实现它。 |
-| `@ExperimentalCoSecApi` | 公开，但可能在次版本中改变或移除，发布说明会写明。8.0 中包括：不使用 Spring 构建管道（`Pipeline.builder`、`PipelineBuilder` 及其设置 `PipelineSettings`、`SnapshotSettings` 和 `IdentityForwardingSettings`，带 `GatewayIdentitySettings` 的 `Pipeline.behindGateway`，以及 `awaitDocuments`）；`SnapshotDocumentStore`（[快照文档存储](#snapshot-document-stores)）；测试工具的策略与管道测试（`PolicyTestKit` 及其场景格式、`PipelineFixture`、`AttributeRequests`、`EngineOutcome`、`RequestFacts` 及其异常）；`cosec-control-sdk`（`ControlService`、`ControlClient`、`ControlCaller`、`ControlRefusedException` 及其值）和 `HttpControlService`（`cosec-control-http`）；求值轨迹（`me.ahoo.cosec.engine.trace`、`DecisionEvent.evaluationTrace`）。 | 用 `@OptIn(ExperimentalCoSecApi::class)` opt in，否则编译器会警告。 |
-| `@InternalCoSecApi` | 公开只是为了让 CoSec 自己的模块互相调用。没有任何承诺：任何版本都可能改变。其中包括：控制面的存储（`ControlStore` 及其记录、除 `ChangeEvent` 携带的值以外的 `control.change.*`、`CoCacheControlStore`），`spi.shadow` 的影子窗口端口与值及 `CoCacheShadowReports`，以及社交登录的提供方（`JustAuthProvider`）。 | 不要使用。它要求 error 级别的 opt-in，只有 CoSec 自己的源码这样做。 |
+| 无 | 稳定。自 8.0 GA 起，破坏性变更仅发生在主版本。 | 直接使用。 |
+| `@CoSecSpi` | 供应用实现的接口（上文扩展点）。保持稳定；次版本新增成员必带默认实现。 | 实现它。 |
+| `@ExperimentalCoSecApi` | 公开，但次版本可能修改或移除（会在发布说明中写明）。8.x 中包括：无 Spring 构建 Pipeline（`Pipeline.builder`、`PipelineBuilder`、`PipelineSettings`、`SnapshotSettings`、`IdentityForwardingSettings`、`Pipeline.behindGateway`、`GatewayIdentitySettings`、`awaitDocuments`）；`SnapshotDocumentStore`；测试工具策略/Pipeline API（`PolicyTestKit`、`PipelineFixture`、`AttributeRequests`、`EngineOutcome`、`RequestFacts`）；`cosec-control-sdk`（`ControlService`、`ControlClient`、`ControlCaller`、`ControlRefusedException`）与 `HttpControlService`；求值轨迹（`me.ahoo.cosec.engine.trace`、`DecisionEvent.evaluationTrace`）。 | 使用 `@OptIn(ExperimentalCoSecApi::class)`。 |
+| `@InternalCoSecApi` | 仅用于 CoSec 模块间调用，无兼容性承诺（如 `ControlStore`、除 `ChangeEvent` 值外的 `control.change.*`、`CoCacheControlStore`、`spi.shadow`、`CoCacheShadowReports`、`JustAuthProvider`）。 | 禁止使用（error 级 opt-in，仅限 CoSec 自身源码）。 |
 
-不带标记即为稳定，应用最常用的有：适配器契约（要调用的 `RequestGate`、`HttpFacts`、`Headers`、`Cookies`、`Outcome`、`Problem`、`ProblemEncoder`、`ProblemRenderer`、`RequestSecurity`、`Pipeline.evaluate`）；测试工具的请求上下文（`PermittedRequest`、测试工具的 `IdentityHeader`，以及 WebFlux 和 Web MVC 的 `CoSecTestBindings`），所以测试读取调用方的处理器不需要 opt-in；`document.identity.IdentityHeader`，它写出服务或服务端口读取的 `CoSec-Identity` 头；以及变更事件（`ChangeListener`、`ChangeEvent` 及其携带的值）。
+无需 opt-in 的核心稳定 API 包括：适配器契约（调用侧 `RequestGate`、`HttpFacts`、`Headers`、`Cookies`、`Outcome`、`Problem`、`ProblemEncoder`、`ProblemRenderer`、`RequestSecurity`、`Pipeline.evaluate`）；测试工具请求上下文（`PermittedRequest`、测试工具 `IdentityHeader`、`CoSecTestBindings`）；`document.identity.IdentityHeader`；以及变更事件（`ChangeListener`、`ChangeEvent` 及其值类型）。
 
-这些承诺由构建守住。每个发布的库模块把自己的公共 ABI 存在一个转储文件里，即模块目录下的 `api/<project>.api`
-（`cosec-spi` 的是 `core/spi/api/spi.api`）；`check` 运行 Kotlin Gradle 插件的 `checkKotlinAbi`，编译出的模块与转储不一致时失败。
-`cosec-migrate` 没有转储：它是命令行工具，契约是命令行，它的类不是库 API。
-`@InternalCoSecApi` 声明不进转储；实验性声明在转储里，所以它们的变化同样会出现在评审中。转储只列签名、不列注解，所以哪些接口是
-SPI 要从源码、API 文档和本页看；`test/architecture` 的 `SpiMarkerTest` 在 `cosec-spi` 的公共接口或上表列出的类型缺少
-`@CoSecSpi` 时失败。
-
-有意修改公共签名时，重新生成该模块的转储，并与改动一起提交：
+除 `cosec-migrate` 外，每个发布库模块在 `api/<project>.api` 保存公共 ABI 转储并由 `checkKotlinAbi` 校验（`@InternalCoSecApi` 不入转储，`@ExperimentalCoSecApi` 入转储以便评审）。有意变更公共签名时运行：
 
 ```bash
 ./gradlew :spi:updateKotlinAbi
 ```
 
-像评审代码一样评审转储的 diff：新增一行是新的 API；删除或修改一行会破坏该声明的调用方或实现。从 8.0 GA 起，删除或修改转储中任何一行的
-PR 都是破坏性变更，标题要带 `!`
-（[`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md#3-commits-and-pull-request-titles)）。
-唯一的例外是 `@ExperimentalCoSecApi` 声明的行：删除或修改它不是破坏性变更，不需要 `!`，PR 描述要写明改了哪些实验性声明。
+删除或修改稳定行属于破坏性变更，PR 标题必须带 `!`（[`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md#3-commits-and-pull-request-titles)）；变更 `@ExperimentalCoSecApi` 行无需 `!`，但须在 PR 描述中说明。
 
 ### 会增长的集合 {#sets-that-grow}
 
-对封闭集合做穷尽匹配，在次版本新增成员时就编译不过，已经编译好的二进制遇到新值会抛 `NoWhenBranchMatchedException`。所以每个扩展都把这些集合当作开放的：对它们的 `when` 要有 `else`，监听器和存储实现也不依赖集合是完整的。
+以下类型视为开放集合——在 `when` 表达式中务必保留 `else` 分支，监听器、日志读取方与消费者也应兼容未知值：
 
-| 集合 | 增长方式 |
+| 集合 | 可能增长的方式 |
 |---|---|
-| `AuthnResult.RejectReason` | 新的拒绝原因，例如新的令牌检查 |
-| `ProblemType` | 新的 problem，例如 `413` 或 `415` |
-| `Obligation` | 新的义务种类 |
-| `Cause` | 决策为 Indeterminate 的新原因，例如一个会失败的新端口；`DecisionListener` 从决策事件中读到它 |
-| `ChangeEvent.Kind` | 新的变更事件种类 |
-| `OutcomeSummary.Reason` | 答复结果的新原因，例如新一种义务的拒绝 |
-| `DecisionEvent.Kind` | 请求结束的新方式，例如一个能在决策之前拒绝的新阶段 |
-| `StatementRef`、`BindingRef` | 新一种做出决策的规则，或策略作用于请求的新方式 |
-| `AuditDecision`、`AuditReasonCode`、`AuditEventKind`、`AuditVia` | 随写出它们的集合增长：`AuditDecision` 来自 `OutcomeSummary.Reason`，`AuditReasonCode` 来自它、`AuthnResult.RejectReason` 和 `Cause`，`AuditEventKind` 来自 `DecisionEvent.Kind`，`AuditVia` 来自 `BindingRef`。`AuditEventSink`、日志读取方或 Kafka 消费者要接受它不认识的值 |
-| `Escalation.Reason` | 变更需要第二个人的新原因；旧版本的读方把不认识的原因读作 `UNKNOWN` |
+| `AuthnResult.RejectReason` | 新的凭证拒绝原因 |
+| `ProblemType` | 新的 problem 类型（如 `413`、`415`） |
+| `Obligation` | 新的 Permit 后义务种类 |
+| `Cause` | 新的 `Indeterminate` 原因 |
+| `ChangeEvent.Kind` | 新的控制面生命周期事件种类 |
+| `OutcomeSummary.Reason` | 新的结果原因（如新义务拒绝） |
+| `DecisionEvent.Kind` | 新的请求结束方式 |
+| `StatementRef`、`BindingRef` | 新的决策规则或绑定来源 |
+| `AuditDecision`、`AuditReasonCode`、`AuditEventKind`、`AuditVia` | 随上述集合同步扩展的值 |
+| `Escalation.Reason` | 新的越权原因（旧版读方将未知值映射为 `UNKNOWN`） |
 
-这里没有列出的集合在 8.0 GA 之后不会增加成员。公共 `data class` 只会是不会增长的值，即形状固定的记录（`PublicApiStabilityTest` 读取已评审的清单）；可能增长的记录是普通类，新增字段时增加一个构造器。决策值（`Decision`、`Cause`、`Obligation`、`ViewVersion`）因此是普通类：没有 `copy`，也不能解构。
+公共 `data class` 仅限固定形态的值（`PublicApiStabilityTest.REVIEWED_VALUES`）；可扩展类型（`Decision`、`Cause`、`Obligation`、`ViewVersion`、`ChangeEvent` 值）均为普通 final 类，新增字段通过次构造器添加，不破坏 `copy` 或解构。
 
 ## 每个扩展都遵守的规则 {#rules-every-extension-follows}
 
-Pipeline 在请求路径上调用每个 SPI，常常是在 Netty 事件循环上。登录契约运行在你的登录端点上，线程也相同。这里的每个 SPI 都遵守同一份契约：
+数据面 SPI 运行在请求路径上（常见于 Netty 事件循环），登录契约运行在登录端点上：
 
-- **永远不阻塞调用线程。** 这些 SPI 都是 `suspend` 函数（快照存储返回 `CompletableFuture`）。使用挂起式客户端没有问题。基于阻塞客户端（JDBC、阻塞式 HTTP 客户端）的实现，要用 `runInterruptible(myDispatcher) { ... }` 把调用移到自己的有界执行器上，并按该依赖设定大小：使用 `Dispatchers.IO.limitedParallelism(n)` 或你自己的执行器，就像 `JustAuthProvider` 那样。裸的 `Dispatchers.IO` 与进程内其他代码共享，`RuntimeBoundaryTest` 也禁止在 `cosec-runtime` 中使用它。
-- **被取消时停下。** 超时是协作式的：到了 SPI 的超时或 `cosec.pipeline.timeout`，Pipeline 取消调用，并等它返回之后才应答 `503`。`withContext(myDispatcher)` 停不下阻塞调用，所以挂住 30 秒的 JDBC 查询会让请求等 30 秒，而不是它的 300 ms 超时；在 WebMvc 上还会占住一个请求线程。`runInterruptible` 在取消时中断线程；对不响应中断的调用，再给客户端设置它自己的超时（JDBC 查询超时、HTTP 读取超时）。
-- **用抛出异常报告失败。** 查找失败时，永远不要返回“什么都没有”：空的成员关系、缺失的属性或“未吊销”，都可能把拒绝变成放行。Pipeline 把抛出的异常或超时变成 `Indeterminate`，除非有 DENY 匹配，否则应答 `503`。
-- **给出的 id 是文本。** SPI 给出的 id（主体、租户、凭证 id、角色、空间、策略 id）不能带落单的 UTF-16 代理项：Redis key 会在它的位置写 `?`，与另一个 id 共用一个 key（`IDN-10`）。`AuthenticatedPrincipal` 与 `ApiKey` 在构造时拒绝它，所以给出这种 id 的认证器或 API key 存储会抛出异常，带这种 id 的 `MembershipProvider` 答复也会失败：都是 `503`。判断用 `Identifiers.isWellFormed`（`cosec-model`）；把 id 写进异常消息或日志行时用 `Identifiers.printable`，它不会让 id 伪造出一行。
-- **给出某个人。** 主体 id 从不空白，既不为空也不只含空白字符（`IDN-38`）：`PrincipalId` 在构造时拒绝它，所以给出这种 id 的认证器会抛出异常，管道答 `503`，同上。凭证指向的不是任何人时，改为返回 `Rejected`，让客户端得知它的凭证无效。id 不会被 trim：`" alice "` 是它自己的 id。
-- **不要捕获取消。** 客户端离开会取消请求的协程。重新抛出 `CancellationException`，也不要用 `runCatching` 包裹挂起调用。
-- **保持廉价。** 每次调用都有超时（见[配置](../operations/configuration.md)）；整个请求受 `cosec.pipeline.timeout` 约束。不挂起的本地应答不切换线程，也不设定时器。
+- **绝不阻塞调用线程。** SPI 均为 `suspend` 函数（`SnapshotDocumentStore` 返回 `CompletableFuture`）。调用阻塞客户端（JDBC、阻塞 HTTP）须使用 `runInterruptible(myDispatcher) { ... }` 切至专属有界调度器（`Dispatchers.IO.limitedParallelism(n)` 或自建执行器，如 `JustAuthProvider`），切勿直接使用裸 `Dispatchers.IO`。
+- **响应取消。** 超时是协作式的：Pipeline 会取消协程并等待其返回再应答 `503`。`withContext` 无法中断阻塞 I/O，须配合 `runInterruptible` 与客户端自身的查询/读超时。
+- **通过抛异常报告失败。** 查找失败切勿返回“空”或“未吊销”——那可能将 Deny 变为 Permit。异常与超时均转为 `Indeterminate`（无 DENY 命中即返回 `503`）。
+- **返回规范且非空白的 id。** 任何 id（主体、租户、凭证、角色、空间、策略）均不得含落单 UTF-16 代理项（在 Redis 键中会变为 `?` 导致键冲突），主体 id 也不得为空白（`AuthenticatedPrincipal`、`ApiKey`、`PrincipalId` 构造时即抛异常 → `503`）。未指向有效主体的凭证应返回 `Rejected`。id 不做 trim（`" alice "` 与 `"alice"` 不同）。校验与安全输出请用 `Identifiers.isWellFormed` 与 `Identifiers.printable`（`cosec-model`）。
+- **不要吞掉取消。** 始终重新抛出 `CancellationException`，避免用 `runCatching` 包裹挂起调用。
+- **保持低开销。** 每次调用受 `cosec.pipeline.timeout` 内的阶段预算约束；不挂起的本地命中无线程切换和定时器开销。
 
 ## 认证器 {#authenticators}
 
-`Authenticator` 把请求的凭证（`Credentials.token`、`Credentials.apiKey`）变成 `AuthnResult`：
+`Authenticator` 将 `Credentials`（`token`、`apiKey`）转换为 `AuthnResult`：
 
-| 结果 | 何时 | 之后 |
+| 结果 | 条件 | 后续行为 |
 |---|---|---|
-| `Authenticated(principal, method)` | 凭证有效。 | 以该主体求值请求；`method` 是 `Identity.Method`（`JWT`、`API_KEY` 或你自己的名称），写入审计。 |
-| `Anonymous` | 没有凭证。 | 以匿名主体求值请求。 |
-| `Rejected(reason)` | 凭证无效、过期或已吊销。 | 以匿名主体求值请求；被拒绝时以该原因应答 `401`。 |
-| `Unavailable(cause)` | 依赖失败。 | `503`。抛出异常按同样方式处理。 |
+| `Authenticated(principal, method)` | 凭证有效。 | 按 `principal` 求值；`method`（`Identity.Method`：`JWT`、`API_KEY` 或自定义名称）写入审计。 |
+| `Anonymous` | 无凭证。 | 按匿名主体求值。 |
+| `Rejected(reason)` | 凭证无效、过期或已吊销。 | 按匿名主体求值；被拒绝时返回 `401` 并附带 `reason`。 |
+| `Unavailable(cause)` | 依赖故障。 | `503`（抛异常效果相同）。 |
 
-`AuthenticatedPrincipal` 包含 id、租户、成员关系来源（令牌的声明，或[成员关系提供者](#memberships)）、属性和 `credential`。条件以 `subject.attributes.<name>` 读取这些属性。主体保留你交出的映射的只读视图，不做复制，该请求之后的每一次检查都依据它：交出后不要再修改这个映射，并且只放入不可变的值（字符串、布尔值、数字，以及由它们组成的不可变列表和映射）。`credential`（`Identity.Credential`：它的方法、种类、凭证的 id 及其过期时间，从不包含凭证的值）是网关随身份一起转发的内容：在网关上，没有它的主体会被放行，但不会以已认证身份转发给任何后端；凭证没有过期时间的主体会让请求以 `500` 失败。
+`AuthenticatedPrincipal` 包含 `id`、`tenant`、`app`（[应用](../integration/authentication.md#apps)，可选）、成员关系来源、`attributes`（`subject.attributes.<name>`）与 `credential`。交出后切勿修改属性映射，且仅存放不可变值（字符串、布尔、数字及不可变集合）。`credential`（`Identity.Credential`：`method`、`kind`、`id`、`expiresAt`，绝不含密钥）由网关转发：缺少它时放行请求不会以已认证身份转发；缺少 `expiresAt` 时网关返回 `500`。
 
-**每个凭证都声明它属于谁**（`IDN-44`）：`Identity.Credential.Kind.PERSON` 或 `WORKLOAD`，是必需参数、没有默认值，所以你的认证器要为它造的每个凭证作出选择。工作负载的凭证从不审批变更、从不是控制面的信任根、也没有 break-glass；人的凭证按策略的授予可以。机器客户端的凭证（client credentials、mTLS、服务账号）声明为工作负载的，人的登录（SSO、SAML、LDAP）声明为人的。方法（`Identity.Method("ldap")` 或任何名字）只是审计用的标签，不决定任何事。名为 `API_KEY` 或 `SERVICE` 的凭证按构造就是工作负载的：把它声明为人的会被拒绝（`IllegalArgumentException`）。没有凭证的主体是工作负载。
+**凭证种类、工作负载、审批与 break-glass：**
 
-[break-glass](../guide/security-model.md#break-glass) 绑定是否适用按来源和种类判断：只有经 `TokenAuthenticator`、由 CoSec 自己的 `JwtTokenVerifier` 校验过、并读作人的（`cosec.kind`，`IDN-46`）令牌能得到它。你的认证器返回的主体，无论凭证使用自己的方式（例如 `Identity.Method("ldap")`）还是没有凭证，永远得不到 break-glass；你自己的 `TokenVerifier` 认可的令牌也得不到，即使经过 `TokenAuthenticator`（此时凭证以认证器的 `method` 命名，默认为 `token`）。方式 `JWT` 保留给 CoSec 的令牌，break-glass 保留给人的：你用它构造的 `AuthenticatedPrincipal` 会被拒绝（`IllegalArgumentException`，即 `503`），因此任何认证器都无法凭名字冒充 CoSec 的令牌（`BRK-8`）。
+- 每个 `Identity.Credential` 必须显式指定 `Kind.PERSON` 或 `Kind.WORKLOAD`（无默认值）。`method`（如 `Identity.Method("ldap")` 或 `Identity.Method("oauth-client")`）仅是审计标签，不决定信任级别。
+- `WORKLOAD` 凭证（含 `API_KEY`、`SERVICE`——声明为 `Kind.PERSON` 会抛 `IllegalArgumentException`——以及无凭证主体）绝不能审批变更、充当控制面信任根或使用 break-glass。请将机器客户端（client credentials、mTLS、服务账号）标记为 `Kind.WORKLOAD`，切勿授予 `cosec:approve` 或 `cosec:platform-admin`。
+- [break-glass](../guide/security-model.md#break-glass) 仅适用于经 `TokenAuthenticator` 由 CoSec `JwtTokenVerifier` 校验的 `Kind.PERSON` 令牌。`Identity.Method.JWT` 为保留方式：用其构造 `AuthenticatedPrincipal` 会抛 `IllegalArgumentException`（`503`）。
+- 控制面审批会记录 `credential.id`（无 id 的审批无效）。自定义认证器构造的主体缺少 `issuedAt`，因此任意 `subjectRevokedBefore` 都会使其审批作废。
 
-控制面在审批时还会读取主体的两项事实（[测试策略](../policies/testing.md#approval)）。`workload`（`IDN-34`、`IDN-44`）：主体的凭证不是人的（种类不是 `PERSON`）、主体没有凭证，或是 CoSec 的 API key 认证器证明的 API key 时为真；工作负载从不审批，也从不是信任根。方式什么也不决定（见上文）：你的认证器以自己的方式名（比如 `oauth-client`）证明的机器客户端，只要其凭证写明 `Kind.WORKLOAD`，不论叫什么都是工作负载；人的登录不论用什么名字都是人的。面向工作负载的认证器在它构造的主体里写 `Identity.Credential(Identity.Method("oauth-client"), Identity.Credential.Kind.WORKLOAD, id, expiresAt)`（或 `Identity.Method.SERVICE`），并且不授予它 `cosec:approve` 或 `cosec:platform-admin`（DR1-C-3）。凭证的 id：审批会记下它，没有 id 的审批不算数。你构造的主体没有 `issuedAt`，所以其令牌的任何一次吊销（`subjectRevokedBefore`）都会让它的审批作废。
+认证器可读取令牌（来自 `Authorization`，开启 `cosec.pipeline.allow-query-token` 或 `allow-cookie-token` 时也读取查询参数或 Cookie）和 API key（`cosec.pipeline.api-key-header`）。
 
-认证器只能看到 Pipeline 读作凭证的内容：令牌（`Authorization` 请求头；开启 `cosec.pipeline.allow-query-token` 时其次是同名查询参数；开启 `cosec.pipeline.allow-cookie-token` 时再次是 Cookie）和 API key 请求头（`cosec.pipeline.api-key-header`）。
-
-starter 的默认实现是 `CompositeAuthenticator`：带 API key 的请求只由 API key 认证器判断（开启 `cosec.api-key.enabled` 时），其他请求由 JWT 的 `TokenAuthenticator` 判断。**你的 `Authenticator` bean 会替换掉这一切，连同每一项 `cosec.authentication.revocation.*` 设置**：starter 把这些设置交给它自己构建的 `TokenAuthenticator`，你构建的 `TokenAuthenticator` 要说明读不到吊销时是否接受令牌，即 `acceptUnavailableRevocations`，这是没有默认值的必填参数（`PIP-7`）；偏差取构造函数的 5 秒，除非你传入运维设置的值。要接受另一种令牌格式并保留内置认证，自己构建内置认证器，像 starter 那样取每一项设置，并委托给它们：
+starter 默认装配 `CompositeAuthenticator`（开启 `cosec.api-key.enabled` 且存在 API key 时走 `ApiKeyAuthenticator`，否则走 JWT `TokenAuthenticator`）。**声明自定义 `Authenticator` Bean 会整体替换组合认证器，并绕过 `cosec.authentication.revocation.*` 装配。** `TokenAuthenticator` 强制要求传入 `acceptUnavailableRevocations`（无默认值），默认偏差为 5 秒。若需扩展额外令牌格式同时保留内置认证与吊销配置，请组合并委托：
 
 ```kotlin
 @Bean
 fun cosecAuthenticator(
-    signing: JwtSigning,                       // starter 的密钥，来自 cosec.jwt
-    verifier: ObjectProvider<TokenVerifier>,   // 你自己的校验器（若已注册）；starter 优先使用它
-    tokenStore: TokenStore,                    // cosec-cocache 的存储：它的 `reader` 就是 starter 的吊销读取器
-    unchecked: UncheckedRevocations,           // starter 中统计未经吊销检查而被接受的令牌的计数器
-    keys: ApiKeyReader,                        // Redis API key 的读取器；使用内存存储时是 InMemoryApiKeyStore.reader
+    signing: JwtSigning,                       // starter 基于 cosec.jwt 的签名密钥
+    verifier: ObjectProvider<TokenVerifier>,   // 若已注册自定义 TokenVerifier
+    tokenStore: TokenStore,                    // cosec-cocache 存储，其 `reader` 检查吊销
+    unchecked: UncheckedRevocations,           // 吊销存储不可用期间放行令牌的计数器
+    keys: ApiKeyReader,                        // Redis 读取器，或 InMemoryApiKeyStore.reader
     @Value("\${cosec.authentication.revocation.skew:5s}") skew: Duration,
     @Value("\${cosec.authentication.revocation.fail-closed:false}") failClosed: Boolean,
 ): Authenticator {
     val builtIn = CompositeAuthenticator(
         TokenAuthenticator(
             verifier.getIfAvailable { JwtTokenVerifier(signing, skew) },
-            (tokenStore as CoCacheTokenStore).reader,   // 若你有自己的 RevocationReader bean，用它
-            acceptUnavailableRevocations = !failClosed,  // 必填：true 表示读不到吊销时接受令牌
+            (tokenStore as CoCacheTokenStore).reader,   // 或你自己的 RevocationReader Bean
+            acceptUnavailableRevocations = !failClosed,  // 必填：遵循运维的 fail-closed 配置
             revocationSkew = skew,
             unchecked = unchecked,
         ),
         ApiKeyAuthenticator(keys),
     )
-    val sessions = SessionTokenAuthenticator() // 你自己的 Authenticator，处理 "Session ..." 令牌
+    val sessions = SessionTokenAuthenticator() // 处理 "Session ..." 令牌的自定义 Authenticator
     return Authenticator { credentials ->
         if (credentials.token?.startsWith("Session ") == true) {
             sessions.authenticate(credentials)
@@ -194,30 +181,33 @@ fun cosecAuthenticator(
 }
 ```
 
-这个写法读取运维的 `cosec.authentication.revocation.fail-closed`，所以你构建的认证器与 starter 的判断一致：写死 `true` 会让运维选择拒绝的部署在吊销存储故障时接受令牌，而且没有任何日志。这三项设置要保留，否则吊销方面的加固就丢了（[这个例外](../guide/security-model.md#the-two-documented-exceptions)）。
+务必保留这三项吊销设置：硬编码 `acceptUnavailableRevocations = true` 会静默覆盖运维的 `fail-closed: true` 策略（[已写明的例外](../guide/security-model.md#the-two-documented-exceptions)）。
 
-自定义的 `TokenVerifier` 返回 `VerifiedToken`（`me.ahoo.cosec.spi.token`），一个由它校验过的声明构成的不可变值：`id`、`principal`、`tenant`、`app`（令牌的 `aud`）、`kind`、`roles`、`policies`、`attributes`、时间和成员关系标记。`kind` 是必需的，没有默认值（`IDN-46`）：令牌属于谁，由你的校验器从令牌的声明读出，比如 client credentials 令牌是工作负载的。`TokenAuthenticator` 由它造出的凭证就是这个种类，所以工作负载的令牌从不审批变更、从不是信任根；令牌没有说明时，声明 `WORKLOAD`，能做的更少的那种。CoSec 自己的校验器读 `cosec.kind`：`person` 是人的，没有这个声明或是任何其他值的令牌是工作负载的，从不拒绝。它的构造函数对任何令牌都不允许的声明（以 `(` 开头的 id、空白主体、空租户、落单代理项、不可能的应用）抛出 `TokenVerificationException`，所以无论哪个校验器读取，`verify` 都会拒绝。
+**自定义 `TokenVerifier` 规则：**
 
-令牌的 JWS `crit` 头列出读方必须理解才能读取这个令牌的头参数（RFC 7515 §4.1.11，`IDN-47`）。你的校验器拒绝 `crit` 列出任何它不理解的参数的令牌：签名校验通过后，抛出 `TokenNotUnderstoodException`，管道答 `503` `unavailable`（这不是对令牌的拒绝：校验方比签发方旧）；对格式不对的 `crit` 抛出 `TokenVerificationException`。JWT 库未必替你做这件事：`java-jwt` 忽略 `crit`。会这样做的库用它自己的错误拒绝：捕获它并抛出 `TokenNotUnderstoodException`，绝不抛 `TokenVerificationException`，这样令牌被答成不可用（`503`），客户端保留会话，而不是被答成无效（`401`）。你自己校验令牌的端点（刷新、登出）同样把 `TokenNotUnderstoodException` 答成 `503`。8.0 中 CoSec 自己的校验器不理解任何关键参数。
+- 纯计算（无 I/O、不阻塞）。不在此检查吊销——`TokenAuthenticator`、`RefreshTokenAuthentication` 与 `TokenRevoker` 统一通过 `TokenRevocation` 和 `RevocationReader` 检查。
+- 返回不可变 `VerifiedToken`（`me.ahoo.cosec.spi.token`），必须显式给出 `kind`（无法证明属于人时默认 `WORKLOAD`；CoSec 校验器读取 `cosec.kind`，非 `person` 一律视为 `WORKLOAD`）。非法声明（以 `(` 开头的 id、空白主体、空租户、落单代理项、非法应用）会抛 `TokenVerificationException`。
+- 拒绝携带 `act` 委托声明的令牌：抛出 `DelegationUnsupportedException`（自定义 `Authenticator` 返回 `AuthnResult.Rejected(DELEGATION_UNSUPPORTED)`）。
+- 验签通过后强制检查 JWS `crit`（RFC 7515 §4.1.11）：遇到不理解的关键头参数抛出 `TokenNotUnderstoodException`（`503` `unavailable`，保留客户端会话），格式错误则抛 `TokenVerificationException`（`401`）。注意 `java-jwt` 会忽略 `crit`；若所用库对 `crit` 抛出自有异常，应转换为 `TokenNotUnderstoodException`，并在自定义刷新/登出端点中同样映射为 `503`。8.x 中 CoSec 自身校验器不理解任何关键参数。
 
-按契约，`TokenVerifier` 是纯计算：不做 I/O，不做任何阻塞的事，因为流水线在请求的线程上调用它。令牌是否被吊销不由它回答：`TokenAuthenticator`、刷新（`RefreshTokenAuthentication`）和 `TokenRevoker` 都通过挂起式的 `RevocationReader` 读取，并共用同一个判断 `TokenRevocation`。只有 CoSec 自己的校验器签发的令牌才能使用 break-glass。带 `act` 声明的令牌绝不能成为主体（`IDN-4`）：自定义的 `TokenVerifier` 遇到它时抛出 `DelegationUnsupportedException`，`TokenAuthenticator` 把它变成 `token-invalid` 拒绝；自行读取令牌的自定义 `Authenticator` 则返回 `AuthnResult.Rejected(DELEGATION_UNSUPPORTED)`，而不是以它的 `sub` 作为主体。令牌、声明和成员关系对用户意味着什么，见[认证](../integration/authentication.md)。
+面向用户的令牌与声明语义见[认证](../integration/authentication.md)。
 
 ## 凭证与吊销 {#credentials-and-revocation}
 
 | 扩展点 | 契约 |
 |---|---|
-| `TokenStore` | 吊销的写入侧，由 CoSec 自己的 `TokenRevoker` 调用，你的代码从不直接调用：`revoke(tokenId, ttl)` 接收令牌的 `jti`（`VerifiedToken.id`），不是令牌本身，所以 `revoke(accessToken, ttl)` 会写入一个以有效凭证命名的键，却什么也没吊销。应用通过 `TokenRevoker` 登出用户或吊销主体（[登出与吊销](../integration/authentication.md#logout-and-revocation)）。存储的方法是 `revoke(tokenId, ttl)`、`revokeSubject(tenant, principal, issuedBefore, ttl)`，两者都是挂起函数，不阻塞。条目必须比它吊销的刷新令牌存活得更久。无法吊销某主体全部令牌的存储从 `revokeSubject` 抛出异常，紧急吊销因此绝不会悄悄失效。 |
-| `TokenFamilyStore` | 刷新令牌的会话（[会话](../integration/authentication.md#sessions)）：`create`、`read`，以及只在读到的版本之上 `replace` 一个令牌族，跨实例原子。读取失败或写入无法确认时抛出异常。只在登录、刷新和登出时读写。令牌族的 `expiresAt` 是上界：记录再也不能刷新时就可以丢掉，CoSec 的存储在刷新令牌有效期之后就这样做。每个主体在每个租户保留 `TokenFamilyStore.SESSIONS_PER_PRINCIPAL` 个最近开始的会话：再 `create` 一个时删除最早的那个（`IDN-35`）。保存令牌族的每个成员，包括 `root`：切换会读回它，没有它时切换被拒绝（`IDN-36`）。 |
-| `RevocationReader` | 吊销的读取侧，每个已认证请求都会调用：`isRevoked(tokenId)`、`subjectRevokedBefore(tenant, principal)`。两者都是挂起函数，不得阻塞。每次读取都必须在它自己的时限内应答或失败，存储无法及时读取时抛出 `RevocationUnavailableException`：CoSec 除认证器的时限外不给你的读取器任何时限，一次永不结束的读取会让请求在认证超时（`cosec.pipeline.timeout` 的 20 %）时返回 `503`，无论 `cosec.authentication.revocation.fail-closed` 如何。CoSec 自己的读取器用吊销读取超时（认证超时的 30 %）限制每次读取。 |
-| `ApiKeyReader` | `findByHash(hash): ApiKey?`，挂起函数。未知的 key 返回 null；查找失败时抛出异常（请求应答 `503`）。 |
+| `TokenStore` | 吊销写入侧，由 `TokenRevoker` 调用（应用代码切勿直接调用）：`revoke(tokenId, ttl)` 接收 `jti`（`VerifiedToken.id`）而非原始令牌串；`revokeSubject(tenant, principal, issuedBefore, ttl)` 按时间点批量吊销主体令牌。两者均挂起且不阻塞；条目 TTL 必须长于对应刷新令牌有效期；不支持主体级吊销时从 `revokeSubject` 抛异常。 |
+| `TokenFamilyStore` | 刷新令牌会话（[会话](../integration/authentication.md#sessions)）：`create`、`read` 及跨实例原子的条件替换 `replace`。仅用于登录、刷新与登出；读失败或写未确认须抛异常。`expiresAt` 为寿命上界（刷新有效期过后即可回收）。每个 `(tenant, principal)` 保留最近开始的 `TokenFamilyStore.SESSIONS_PER_PRINCIPAL`（64）个会话，超出时在 `create` 中淘汰最早会话。必须持久化 `root` 字段，确保租户切换会话仍绑定原始登录会话。 |
+| `RevocationReader` | 吊销读取侧，每个已认证请求都会调用：挂起函数 `isRevoked(tokenId)` 与 `subjectRevokedBefore(tenant, principal)`。须自行限制单次读超时并在超时或不可用时抛出 `RevocationUnavailableException`——CoSec 仅施加认证超时（`cosec.pipeline.timeout` 的 20 %），超时必返 `503` 且不受 `fail-closed` 影响。CoSec 内置读取器单次读预算为认证超时的 30 %。 |
+| `ApiKeyReader` | 挂起函数 `findByHash(hash): ApiKey?`。未知 key 返回 `null`；查找失败抛异常（`503`）。 |
 
-使用 `cosec-cocache` 时，starter 装配 `CoCacheTokenStore` 及其读取器。不使用时，除非你注册了 `TokenStore` 和 `RevocationReader`（或设置 `cosec.jwt.enabled=false`），JWT 会让启动失败。注册 `RevocationReader.NONE` 是明确选择不吊销任何令牌。
+使用 `cosec-cocache` 时 starter 装配 `CoCacheTokenStore` 及其读取器；否则启用 JWT 时须自行注册 `TokenStore` 与 `RevocationReader` Bean（或关闭 `cosec.jwt.enabled=false`）。注册 `RevocationReader.NONE` 表示显式关闭吊销检查。
 
-`RevocationReader` 只报告它知道的事实：存储无法读取时，它抛出 `RevocationUnavailableException`，绝不回答“未吊销”。这意味着什么由调用方决定：`TokenAuthenticator` 校验请求的令牌时放行该令牌，这是失败即拒绝的两个有文档说明的例外之一；会签发令牌的刷新则失败（`IDN-14`）。`RevocationReader` 抛出的其他任何异常都应答 `503`。这些例外列在[安全模型](../guide/security-model.md)中。
+存储不可读时 `RevocationReader` 须抛 `RevocationUnavailableException`（绝不返回“未吊销”），由调用方决定行为（`TokenAuthenticator` 默认放行请求校验除非 `fail-closed: true`；刷新失败；其他异常一律 `503`；见[安全模型](../guide/security-model.md#the-two-documented-exceptions)）。
 
 ## 成员关系 {#memberships}
 
-令牌以声明的形式携带主体的角色和附加策略；如果它们变化频繁或放不进令牌，令牌改为携带 provider 标记。API key 从不携带它们（RFC 0009 §4）。对这些主体，Pipeline 询问 `MembershipProvider`：
+令牌可将角色与附加策略写入声明，或在变动频繁、体积受限时改为携带 provider 标记；API key 始终使用 `MembershipProvider`：
 
 ```kotlin
 fun interface MembershipProvider {
@@ -225,29 +215,29 @@ fun interface MembershipProvider {
 }
 ```
 
-- 返回 `MembershipAnswer.Known(Memberships(Memberships.Source.PROVIDER, roles, attachments))`：按空间组织的角色（默认空间用 `SpaceId.DEFAULT`）和附加策略 id，保持顺序。其他来源会被拒绝。
-- 不认识的主体返回 `MembershipAnswer.Unknown`，已停用的主体返回 `active = false` 的成员关系：此时凭证被拒绝（`token-invalid`），如同其认证器拒绝了它（`IDN-3`）。不要对未知主体返回空的成员关系：那表示一个没有角色的已知主体，它的 API key 会继续有效。答案是密封类型，所以提供者必须说明它指的是哪一种。
-- 查找失败时抛出异常。失败、超时（成员关系超时，即 `cosec.pipeline.timeout` 的 10 %）或没有提供者，都让请求得到 `503`，绝不当作“未知”，也绝不当作“没有角色”：没有角色也就意味着绑定到角色的 DENY 都不适用。
-- API key 的上限（`MembershipSource.Provider.cap`）由 Pipeline 的 `MembershipResolver` 在你的应答之后应用：返回主体的成员关系，而不是某个 key 的。
+- 已知主体返回 `MembershipAnswer.Known(Memberships(Memberships.Source.PROVIDER, roles, attachments))`，角色按空间分组（默认空间用 `SpaceId.DEFAULT`），附加策略保序。
+- 未知主体返回 `MembershipAnswer.Unknown`，已停用主体返回 `active = false`（均以 `token-invalid` 拒绝凭证）。切勿对未知主体返回空成员关系，否则其 API key 会继续生效。
+- 查找失败抛异常。失败、超时（`cosec.pipeline.timeout` 的 10 %）或缺少提供者均返回 `503`，绝不当作“无角色”（否则会跳过角色 DENY）。
+- 返回主体完整成员关系，API key 的角色上限随后由 `MembershipResolver` 施加。
 
-`InMemoryMembershipProvider`（`cosec-spi`）用于测试；对没有放入的主体返回 `Unknown`。`CoCacheMembershipProvider`（`cosec-cocache`）把你的 `MembershipLoader` 的应答放在每个实例自己的内存中，从不放进 Redis，所以每个实例为它服务的主体各自询问你的加载器（`MEM-5`）；`MembershipLoader.load` 遵守同样的约定，`Unknown` 不会被缓存，耗时超过填充超时（在 starter 中为成员关系超时，即 `cosec.pipeline.timeout` 的 10 %）的加载会失败，以便下一个请求重试。主体的成员关系变化时调用它的 `invalidate`。你声明了 `MembershipLoader` bean 且没有 `MembershipProvider` 时，starter 注册 `CoCacheMembershipProvider`；否则把你需要的那个声明为 bean。启用 API key 时必须有一个（`IDN-6`）。
+`InMemoryMembershipProvider`（`cosec-spi`）用于测试。`CoCacheMembershipProvider`（`cosec-cocache`）将 `MembershipLoader` 结果仅缓存在实例本地内存（绝不写入 Redis），不缓存 `Unknown`，加载超时（`cosec.pipeline.timeout` 的 10 %）即失败，并提供 `invalidate`。声明 `MembershipProvider` 或 `MembershipLoader` Bean 即可（启用 API key 时必需）。
 
 ## 外部属性 {#external-attributes}
 
-条件可以直接读取请求、主体和作用域。其他任何东西（来自目录服务的部门、风险评分、客户端所在地区）都来自 `AttributeProvider`：
+条件可直接读取请求、主体与作用域属性，其余外部事实由 `AttributeProvider` Bean 提供：
 
 ```kotlin
 @Component
 class DirectoryAttributeProvider(private val directory: DirectoryClient) : AttributeProvider {
     override val attributes = listOf(AttributeDeclaration("ext.directory.department", AttributeType.STRING))
 
-    override val timeout: Duration = Duration.ofMillis(200) // java.time；null 表示使用属性超时（cosec.pipeline.timeout 的 6 %）
+    override val timeout: Duration = Duration.ofMillis(200) // java.time；null 表示使用 cosec.pipeline.timeout 的 6 %
 
     override suspend fun fetch(request: AttributeRequest, names: Set<String>): Map<String, Any> {
         if (!request.subject.authenticated) {
-            return emptyMap() // 缺省：与它的比较结果为 false
+            return emptyMap() // 缺失：比较结果为 false
         }
-        val department = directory.departmentOf(request.tenant.value, request.subject.id) // 挂起；失败时抛出异常
+        val department = directory.departmentOf(request.tenant.value, request.subject.id) // 挂起；失败时抛异常
         return if (department == null) emptyMap() else mapOf("ext.directory.department" to department)
     }
 }
@@ -257,22 +247,22 @@ class DirectoryAttributeProvider(private val directory: DirectoryClient) : Attri
 { "eq": ["ext.directory.department", "finance"] }
 ```
 
-- **声明每个属性**，形式为 `ext.<provider>.<name>`，并给出类型：`STRING`、`BOOL`、`STRING_SET` 或 `IP`。每个路径在所有提供者中只能声明一次。这些声明构成文档编译所依据的属性目录：读取了无人声明的 `ext.` 路径的策略无法编译。平台文档也可以声明这个目录，让控制面和每个实例保持一致。
-- **在每个主机上注册相同的提供者。** 控制面按平台的声明和它自己主机的提供者检查变更，每个实例按自己的提供者编译。某个实例缺少提供者时，读取它的变更在该实例上会失败：该实例报告 `CANDIDATE_ERROR` 并阻塞影子窗口（[部署网关服务](../operations/deployment.md#before-the-first-request)）。
-- **取值。** 按路径返回值，类型与声明一致：`String`、`Boolean`、`Set<String>`，`IP` 则是 `IpAddress`（`cosec-model`；`IpAddress.parse` 从文本读取）。没有返回的路径是*缺省*。类型错误的值、抛出的异常或超时，会让被请求的属性*不可用*，读取它们的每个语句按其 `onMissing` 设置处理（[策略语言](../policies/language.md)）。
-- **阶段。** B 阶段属性（默认）只在引擎的计划表明本请求可能读取它时才获取，发生在作用域解析之后。A 阶段属性在每个请求上都获取，发生在作用域之前，与成员关系一起获取。只有决定要加载什么的属性才用 A 阶段，例如黑名单。`AuthorizationChecker` 的检查在两个阶段都询问它自己的动作与资源可能读取的属性：那时 A 阶段提供者会再被询问一次，仍不带作用域。
-- **提供者能看到什么。** `AttributeRequest` 包含租户、主体、已解析的作用域（A 阶段为 null）、动作、资源、客户端地址、请求 id 和设备 id，绝不包含其他属性的值。
+- **声明：** 所有 `ext.<provider>.<name>` 路径在全部提供者中唯一声明，类型为 `STRING`、`BOOL`、`STRING_SET` 或 `IP`。引用未声明路径的策略无法编译。平台文档也可声明该目录。
+- **跨宿主一致：** 控制面宿主与每个数据面实例必须注册相同的提供者；任一实例缺少提供者会触发 `CANDIDATE_ERROR` 并阻塞影子窗口（[部署](../operations/deployment.md#before-the-first-request)）。
+- **返回值：** 返回对应类型的 `String`、`Boolean`、`Set<String>` 或 `IpAddress`（`cosec-model`，`IpAddress.parse`）。未返回的键为*缺失*；类型错误、抛异常或超时会使请求路径变为*不可用*，由语句的 `onMissing` 决定处理方式（[策略语言](../policies/language.md)）。
+- **阶段：** B 阶段属性（默认）仅在作用域解析后、且 `Engine.plan` 表明候选规则可能读取时才获取。A 阶段属性在作用域解析前与成员关系并行获取，适用于决定加载范围的场景（如黑名单）。`AuthorizationChecker` 会获取两个阶段的计划属性（A 阶段仍不带作用域）。
+- **输入：** `AttributeRequest` 包含租户、主体、作用域（A 阶段为 `null`）、动作、资源、客户端 IP、请求 id 与设备 id，不含其他属性值。
 
-**测试提供者。** `AttributeRequests`（`cosec-testkit`，`@ExperimentalCoSecApi`）构造提供者被询问时收到的请求。只有管道能构造解析后的作用域，所以测试工具用管道自己的解析器来解析它，依据主体的角色、请求选择的空间和宿主的应用：
+**测试提供者。** 使用 `AttributeRequests`（`cosec-testkit`，`@ExperimentalCoSecApi`）通过 Pipeline 自身的 `ScopeResolver` 构造请求（A 阶段使用 `AttributeRequests.beforeScope`；非法作用域直接抛异常）：
 
 ```kotlin
-@OptIn(ExperimentalCoSecApi::class) // AttributeRequests 是实验性的，与测试工具中除请求上下文以外的部分一样
+@OptIn(ExperimentalCoSecApi::class)
 class DirectoryAttributeProviderTest {
     private val provider = DirectoryAttributeProvider(FakeDirectory(mapOf("acme/alice" to "finance")))
     private val alice = PipelineFixture.Principal("alice", tenant = "acme", roles = setOf("reader"))
 
     @Test
-    // <Unit>：JUnit 会悄悄跳过返回值的测试方法
+    // <Unit>：JUnit 会静默跳过带返回值的测试方法
     fun `reads the department of the principal`() = runBlocking<Unit> {
         val request = AttributeRequests.of(Action("order", "read"), Resource("order", "7", emptyMap()), alice)
         val values = provider.fetch(request, setOf("ext.directory.department"))
@@ -281,15 +271,13 @@ class DirectoryAttributeProviderTest {
 }
 ```
 
-`AttributeRequests.beforeScope` 是 A 阶段的请求，没有作用域。管道会拒绝的作用域（主体在其中没有角色的空间、与宿主不同的应用）会抛出异常：B 阶段的提供者从不会以这样的请求被询问。
+**黑名单：** `BlacklistAttributeProvider(source)` 是 A 阶段提供者，声明 `ext.blacklist.principal`、`ext.blacklist.ip` 与 `ext.blacklist.device` 供内置 `cosec:blacklist` DENY 使用。声明一个 `BlacklistSource` Bean（主体格式为 `<tenant>:<principal id>`，IP 为规范形式如 `2001:db8::1`，`::ffff:192.0.2.1` 规范为 `192.0.2.1`；内置 `InMemoryBlacklistSource`），starter 会自动包装。未声明时启动以 `INFO` 记录 `No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).`。数据源失败返回 `503`（除非有 DENY 命中）。
 
-**黑名单**是一个 A 阶段提供者：`BlacklistAttributeProvider(source)` 声明 `ext.blacklist.principal`、`ext.blacklist.ip` 和 `ext.blacklist.device`，被其中任何一个拦截的请求会遇到内置的 DENY `cosec:blacklist`。基于你的存储实现 `BlacklistSource.contains(kind, value)`（主体的值为 `<tenant>:<principal id>`；地址以规范形式询问，同一地址的任何写法都是 `2001:db8::1`，`::ffff:192.0.2.1` 是 `192.0.2.1`，所以被拦截的地址也按这种形式保存），或使用 `InMemoryBlacklistSource`（它就这样保存），并把来源声明为 bean：starter 会把它包装进 `BlacklistAttributeProvider`。没有时，启动以 `INFO` 记录 `No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).`。来源失败绝不意味着“未被拦截”：除非有 DENY 匹配，否则请求得到 `503`。
-
-使用 `cosec-ip2region` 时，starter 注册 `Ip2RegionAttributeProvider`（`ext.ip2region.country`、`.province`、`.city`、`.isp`）。
+引入 `cosec-ip2region` 后，starter 自动注册 `Ip2RegionAttributeProvider`（`ext.ip2region.country`、`.province`、`.city`、`.isp`）。
 
 ## 决策监听器 {#decision-listeners}
 
-`DecisionListener` 观察每一个 `DecisionEvent`：结果与状态码、决策以及做出决策的语句和绑定、文档修订、主体、作用域、动作与资源、每个外部属性的状态（绝不包含值），以及追踪信息。它不能改变决策。
+`DecisionListener` 观察每次决策的 `DecisionEvent`（结果、状态码、决策语句与绑定、文档修订、主体、作用域、动作、资源、外部属性状态——不含值——以及可选追踪），但不能修改决策：
 
 ```kotlin
 @Component
@@ -304,21 +292,20 @@ class BreakGlassAlerts(private val pager: PagerClient) : DecisionListener {
 }
 ```
 
-| `delivery` | 投递方式 | 失败时 |
+| `delivery` | 执行方式 | 失败时 |
 |---|---|---|
-| `BEST_EFFORT`（默认） | 不挂起地放入监听器自己的有界队列，在请求路径之外处理。队列满时丢弃事件。 | 记录日志并计数；响应不变。 |
-| `REQUIRED` | 在响应之前，与其他 REQUIRED 监听器一起，在 `cosec.pipeline.timeout` 的 20 % 内投递。 | 把 Permit 变成 `503`；其他结果保持原状态码。 |
+| `BEST_EFFORT`（默认） | 非阻塞入队至独立有界队列并在请求路径外异步处理（满时丢弃）。 | 记录日志与指标，不影响响应。 |
+| `REQUIRED` | 返回响应前在 `cosec.pipeline.timeout` 的 20 % 内等待完成。 | 将 Permit 转为 `503`；其他结果不变。 |
 
-- 经由 break-glass 绑定得到的 Permit 至少需要一个 REQUIRED 监听器，否则得到 `503`。
-- REQUIRED 监听器应按 `event.id` 保持幂等：超时的写入可能其实已经成功。
-- 所有 `DecisionListener` bean 都会按 `@Order` 顺序注册，不同时是监听器的每个 `AuditEventSink` bean 也会注册，作为以 bean 名命名的 `BEST_EFFORT` 监听器。starter 会加入审计日志（`LoggingAuditListener`，除非 `cosec.audit.enabled=false`），并在启用相应 feature 时加入 `MetricsListener`、`TracingListener`、`KafkaAuditListener` 和影子监听器。事件、指标和 span 见[可观测性](../operations/observability.md)。
-- `event.evaluationTrace` 是引擎按 `cosec.pipeline.trace-level` 记录的追踪；在默认的 `off` 时为 null。
-- 关闭时，队列中的事件仍会在 `spring.lifecycle.timeout-per-shutdown-phase` 的六分之一内继续投递。
-- **测试监听器**：`PipelineFixture`（`cosec-testkit`）接受 `listeners`，把管道产生的事件投递给它们，所以测试读到的是真实事件，而不是手工构造的事件：REQUIRED 监听器在 `evaluate` 返回前收到事件，BEST_EFFORT 监听器在夹具关闭时收到（[用真实管道测试代码](../policies/testing.md#testing-your-code-against-a-real-pipeline)）。
+- break-glass 放行至少需要一个 `REQUIRED` 监听器（否则 `503`）。`REQUIRED` 监听器应按 `event.id` 保持幂等，因为超时写入仍可能成功。
+- 所有 `DecisionListener` Bean（按 `@Order`）及独立的 `AuditEventSink` Bean（包装为 `BEST_EFFORT`）都会与 `LoggingAuditListener`（除非 `cosec.audit.enabled=false`）、`MetricsListener`、`TracingListener`、`KafkaAuditListener` 及影子监听器一并注册（[可观测性](../operations/observability.md)）。
+- `event.evaluationTrace` 按 `cosec.pipeline.trace-level` 填充（默认 `off` 时为 `null`）。
+- 关闭应用时，队列中剩余事件会在 `spring.lifecycle.timeout-per-shutdown-phase` 的六分之一时间内排空。
+- 可通过 `PipelineFixture(listeners = …)`（`cosec-testkit`）测试真实事件投递（`REQUIRED` 在 `evaluate` 返回前到达，`BEST_EFFORT` 在关闭夹具时到达；[测试策略](../policies/testing.md#testing-your-code-against-a-real-pipeline)）。
 
 ## 限流器 {#rate-limiters}
 
-`RateLimiter` 为 Permit 的限流义务计数许可：
+`RateLimiter` 执行 Permit 之后的限流义务：
 
 ```kotlin
 fun interface RateLimiter {
@@ -326,53 +313,52 @@ fun interface RateLimiter {
 }
 ```
 
-从规则 `ruleId` 的 `bucket` 中按 `limit` 消耗一个许可，并报告剩余数量；`limit.limitPerWindow` 和 `limit.windowMillis` 给出两个内置限流器都使用的滑动窗口，`limit.resultOf(...)`（`me.ahoo.cosec.spi.ratelimit.resultOf`）构造结果。后端失败时抛出异常：由规则的 `strictFailure` 决定应答 `503` 还是跳过该规则。使用 `cosec-cocache` 且存在 `ReactiveStringRedisTemplate` 时，starter 注册跨实例计数的 `ReactiveRedisRateLimiter`；否则注册按实例计数的 `LocalRateLimiter`。你的 bean 会替换这两者。用 `Pipeline.builder` 构建的管道，除非用 `rateLimiter(...)` 给出一个，否则在自己的 `LocalRateLimiter` 中计数。规则、桶和响应头见[限流](../policies/rate-limiting.md)。
+按 `limit.limitPerWindow` 与 `limit.windowMillis` 从规则 `ruleId` 的 `bucket` 中消耗一个许可，并用 `limit.resultOf(...)`（`me.ahoo.cosec.spi.ratelimit.resultOf`）构造返回值。后端失败时抛异常，由 `strictFailure` 决定返回 `503` 或跳过规则。starter 在有 `cosec-cocache` 与 `ReactiveStringRedisTemplate` 时装配 `ReactiveRedisRateLimiter`，否则装配 `LocalRateLimiter`；自定义 Bean 会替换两者。`Pipeline.builder` 默认使用 `LocalRateLimiter`。详见[限流](../policies/rate-limiting.md)。
 
 ## 快照文档存储 {#snapshot-document-stores}
 
-`SnapshotDocumentStore`（8.0 中为 `@ExperimentalCoSecApi`：它的形状跟随唯一的后端，批量或整库的条件读已在计划中）是 `SnapshotSource` 读取平台、应用和租户文档的地方：
+`SnapshotDocumentStore`（`@ExperimentalCoSecApi`）为 `SnapshotSource` 提供底层存储：
 
-- `read(key)` 可以从本地副本应答（把副本的最大年龄报告为 `localCopyMaxAge`）；`readIfChanged(key, known)` 必须读取权威存储，摘要一致时应答 `Unchanged`；`subscribe(listener)` 在变更可读之后报告变更。
-- 每个方法都不阻塞地返回，且从不抛出异常：失败以异常方式完成 future。存储的值无法解码时，异常的 cause 链中要带有 `SnapshotFormatException`。
-- 永远不要删除文档。一个曾经有文档的键读到“不存在”时，会按失败即拒绝处理。
-- 文档就是它的字节：完整的 JSON 文档，包括头部。返回 `SnapshotDocuments.read(bytes)`（`cosec-document`）由这些字节构造的 `SnapshotDocument`，它从字节中读取头部；别的途径都构造不出它，因此存储不可能报告一个与其字节矛盾的修订（`SNP-12`）。保存字节的存储：
+- `read(key)` 可返回本地副本（通过 `localCopyMaxAge` 声明最大有效期）；`readIfChanged(key, known)` 必须读取权威存储，摘要一致时返回 `Unchanged`；`subscribe(listener)` 在变更可读后发出通知。
+- 所有方法均非阻塞返回 `CompletableFuture` 且不同步抛异常（失败以异常完成 future；无法解码的值应在 cause 链中携带 `SnapshotFormatException`）。
+- 切勿删除文档：曾存在的键返回 `Absent` 会触发失败即拒绝。
+- 必须通过 `SnapshotDocuments.read(bytes)`（`cosec-document`）构造 `SnapshotDocument` 以确保修订头与字节一致，并使用 32 字节 SHA-256 `SnapshotDigest`（文本形式 `SHA-256:<64 hex>`）：
 
   ```kotlin
   override fun read(key: SnapshotKey): CompletableFuture<SnapshotRead> = fetch(key).thenApply { bytes ->
       bytes?.let { SnapshotRead.Present(SnapshotDocuments.read(it), SnapshotDigest(sha256(it))) } ?: SnapshotRead.Absent
   }
   ```
-- 摘要是 `SnapshotDigest`：32 字节的 SHA-256，并标明其算法，不接受别的（SHA-1、版本号或 ETag 在构造时就被拒绝，于是每次读取都失败即拒绝）。对存储的字节，或对随文档变化的任何东西做哈希；只有你的存储解读它。它在控制 API 与事件中的文本形式是 `SHA-256:<64 位十六进制>`。
 
-使用 `cosec-cocache` 时，starter 使用 `RedisSnapshotDocumentStore`，控制面也写入同一个 Redis。不使用时，starter 注册 `InMemorySnapshotDocumentStore`；用 `put(key, SnapshotDocuments.read(bytes))` 放入文档，或者改为声明自己的 `SnapshotDocumentStore` bean。在平台文档就位之前，请求都按失败即拒绝处理。
+引入 `cosec-cocache` 时 starter 装配 `RedisSnapshotDocumentStore`；否则装配 `InMemorySnapshotDocumentStore`（`put(key, SnapshotDocuments.read(bytes))`），除非声明自定义 Bean。在平台文档安装之前，所有请求均失败即拒绝。
 
 ## Id {#ids}
 
-`IdGenerator`（`generate(): String`）为 CoSec 创建的东西生成 id：请求 id（`CoSec-Request-Id`，以及网关在 `CoSec-Identity` 中转发的 `rid`）、决策事件 id、令牌 id（`jti`）和控制面变更 id。没有你自己的实现时，CoSec 使用 `RandomIdGenerator`：从 `ThreadLocalRandom` 抽取的随机版本 4 UUID。`ThreadLocalRandom` 从不阻塞，而 `SecureRandom` 可能阻塞。
+`IdGenerator`（`generate(): String`）生成请求 id（`CoSec-Request-Id` 与转发 `rid`）、决策事件 id、令牌 id（`jti`）及变更 id。默认实现 `RandomIdGenerator` 使用非阻塞的 `ThreadLocalRandom` 生成 UUIDv4。
 
-- id 在共享存储的所有实例之间唯一，由 1 到 64 个 `A-Z a-z 0-9 . _ -` 字符组成：它会进入响应头、URL 和 Redis 键。
-- 每个请求都会在请求所在的线程上（包括事件循环）调用 `generate`：它从不阻塞，也不应抛出异常。抛出异常的生成器只损失它自己的 id（`PIP-23`）：由随机 id 命名请求或事件，应答与 CoSec 本来会给出的相同，失败至多每十秒记录一次。
-- id 不是秘密，也不必不可预测：令牌是签名的，请求 id 只用来关联日志和审计事件。社交登录的 OAuth `state` 和 API key 的密钥必须不可预测，因此从不由它生成：CoSec 自己从 `SecureRandom` 抽取它们。
+- id 须在共享存储的所有实例间唯一，长度 1–64 且仅含 `A-Z a-z 0-9 . _ -`。
+- `generate` 在请求线程（含事件循环）运行且不得阻塞；若抛异常，CoSec 回退到随机 id 而不影响决策，并至多每 10 秒记录一次日志。
+- 安全敏感密钥（OAuth `state`、API key 密钥）绝不经由 `IdGenerator`——CoSec 直接通过 `SecureRandom` 生成。
 
-CoSec 的核心不依赖任何 id 库。使用 CosId 5 时，添加 `cosec-cosid`。当应用有 CosId 的 `CosIdRuntime`、且没有自己的 `IdGenerator` 时，starter 把 `cosec.cosid.generator` 指定的生成器（未设置时为 CosId 的 `default`）生成的 id，按该生成器的编解码器写出，交给 CoSec（`CosIdIdGenerator`）。生成的 id 不符合上面第一条要求的生成器会导致启动失败。请选择基于时间的生成器（Snowflake、CosId80），并把时钟回拨策略设为失败而不是等待（等待为零，即 CosId 的 `ClockRegressionPolicy.FAIL`）：时钟回拨时，CosId 的默认策略会在事件循环上等待至多一秒；号段生成器在号段用完时会等待它的存储。CosId 不公开生成器的策略，所以 CoSec 无法检查；CosId 的失败以随机 id 应答，至多每十秒记录一次。
+使用 CosId 5 时引入 `cosec-cosid` 与 `me.ahoo.cosid:cosid-spring-boot-starter` 5.x，starter 按 `cosec.cosid.generator`（默认 `default`）装配 `CosIdIdGenerator` 并在启动时校验格式。请选用时间型生成器（Snowflake、CosId80）并配置 `ClockRegressionPolicy.FAIL` 以免时钟回拨阻塞事件循环（避免会等待存储的号段生成器）。
 
 ```kotlin
 implementation("me.ahoo.cosec:cosec-cosid")
-implementation("me.ahoo.cosid:cosid-spring-boot-starter") // 5.x，并用 cosid.* 配置你的生成器
+implementation("me.ahoo.cosid:cosid-spring-boot-starter") // 5.x，并配置你的 cosid.* 生成器
 ```
 
-其他任何 id 来源都只需一个 bean：
+或提供自定义非阻塞 Bean：
 
 ```kotlin
 @Bean
 fun cosecIdGenerator(ids: MyIds): IdGenerator = IdGenerator { ids.next() }
 ```
 
-由于 `generate` 在事件循环上运行，请选择从不等待其存储的生成器，例如 Snowflake 生成器。不使用 Spring 时，把它交给 `Pipeline.builder(…).ids(…)` 和 `Pipeline.behindGateway { ids = … }`（二者都是实验性的），并作为 `JwtTokenConverter` 的第一个参数传入。
+不使用 Spring 时，将其传入 `Pipeline.builder(…).ids(…)`、`Pipeline.behindGateway { ids = … }` 及 `JwtTokenConverter`。
 
 ## 桥接上下文 {#bridge-context}
 
-适配器用接收请求的线程上捕获的上下文启动每个请求的协程。`BridgeContextContributor` 向这个上下文添加内容，让你的代码依赖的线程本地变量在 Pipeline 于其他线程上恢复执行时被还原：
+`BridgeContextContributor` 在接收请求的线程上捕获线程本地状态，确保 Pipeline 在其他线程恢复执行时还原该上下文：
 
 ```kotlin
 fun interface BridgeContextContributor {
@@ -380,11 +366,11 @@ fun interface BridgeContextContributor {
 }
 ```
 
-starter 注册 `MdcContextContributor`（SLF4J MDC），使用 `cosec-opentelemetry` 时还注册 OpenTelemetry 上下文。所有 `BridgeContextContributor` bean 都会按 `@Order` 顺序使用。`capture` 每个请求运行一次：保持廉价。
+starter 默认注册 `MdcContextContributor`（SLF4J MDC），引入 `cosec-opentelemetry` 时同时注册 OpenTelemetry 上下文。所有 Bean 按 `@Order` 在每个请求运行一次，请保持 `capture` 轻量。
 
 ## Problem 渲染器 {#problem-renderer}
 
-以 RFC 9457 problem 回答自身错误的宿主框架，可以用同一个目录回答 CoSec 的拒绝，让它的客户端只面对一个目录（`PIP-34`）。`ProblemRenderer` bean 渲染每个拒绝的**响应体**：三个适配器的和 starter 提供的登录路由的，都一样。
+拥有自有 RFC 9457 目录的宿主框架可声明一个 `ProblemRenderer` Bean，统一渲染所有拒绝响应的**响应体**（覆盖三种 Web 适配器与内置登录路由）：
 
 ```kotlin
 fun interface ProblemRenderer {
@@ -392,13 +378,12 @@ fun interface ProblemRenderer {
 }
 ```
 
-- **它得到什么：** 只有 `Problem`：它的 `type`（`ProblemType`，带 `status`、`slug`、`code`、`uri` 和 `title`）、`CoSec-Request-Id` 头携带的 `requestId`，以及 `traceId`。从不包括决策、做出决策的策略、主体或请求：客户端能知道的拒绝信息就是 CoSec 自己的响应体所说的。
-- **仍属于 CoSec 的：** 状态码和每一个头：`Content-Type: application/problem+json`、`CoSec-Request-Id`、`Retry-After` 和 `RateLimit-*`。适配器先写它们，再原样写出 `render` 返回的字节；渲染器不能设置状态码，也不能添加头（包括 CoSec 不设置的 `WWW-Authenticate`）。请写出 `status` 等于 `problem.status` 的 `application/problem+json` 文档。
-- **何时运行：** 只在拒绝时，在写响应的线程上运行，在 WebFlux 和网关上是事件循环。不要阻塞，并转义每个值：`requestId` 可能来自客户端。
-- **失败时：** 抛出异常或不返回任何字节的渲染器，在那次响应中被 CoSec 自己的响应体替代。请求仍被拒绝，状态码是 CoSec 的。每次失败计入 `cosec.problem.render.failed`，并且每分钟最多以 `WARN` 记录一次（[故障排查](../operations/troubleshooting.md#a-refusal-is-answered-with-cosecs-body-though-a-renderer-is-declared)）。
-- **没有渲染器时：** 响应体是 CoSec 自己的，即 `ProblemEncoder` 的字节（`ProblemRenderer.DEFAULT`）。控制 API 的 problem 是另一个目录，不经过它渲染。
+- **输入：** 仅传入 `Problem`（包含 `status`、`slug`、`code`、`uri`、`title` 的 `type`、`requestId`、`traceId`），绝不包含决策、策略、主体或请求详情。
+- **状态码与响应头仍归 CoSec：** 适配器负责写入 `Content-Type: application/problem+json`、`CoSec-Request-Id`、`Retry-After` 与 `RateLimit-*`；渲染器仅返回 JSON 响应体（`status` 应等于 `problem.status`），无法修改状态码或响应头。
+- **非阻塞且安全：** 运行在写响应线程（WebFlux/网关上为事件循环），不得阻塞，且须正确转义所有字段（`requestId` 可能来自客户端）。
+- **降级：** 抛异常或返回空字节数组时回退为 `ProblemEncoder`（`ProblemRenderer.DEFAULT`），递增 `cosec.problem.render.failed`，每分钟最多记录一次 `WARN`（[故障排查](../operations/troubleshooting.md#a-refusal-is-answered-with-cosecs-body-though-a-renderer-is-declared)）。控制 API 使用独立 problem 目录，不经过 `ProblemRenderer`。
 
-**保留 CoSec 的 `type` 和 `code`。** CoSec 的 TypeScript 客户端只凭 `type`（`https://cosec.ahoo.me/problems/<slug>`）识别拒绝，并按 slug 行动：刷新过期的令牌、为被吊销或无效的令牌结束会话、把 problem 交给你的回调。替换了 `type` 的渲染器会让客户端在那个宿主上看不见这些拒绝（[客户端](../integration/clients.md#a-host-that-renders-its-own-problems)）。把你的目录的标识放在 CoSec 的成员旁边的扩展成员里：
+**务必保留 CoSec 的 `type` 与 `code`。** CoSec 的 TypeScript 客户端依赖 `type`（`https://cosec.ahoo.me/problems/<slug>`）识别过期令牌刷新与吊销会话清理；替换 `type` 会破坏客户端处理（[客户端](../integration/clients.md#a-host-that-renders-its-own-problems)）。请将自有目录字段作为扩展成员附加：
 
 ```kotlin
 @Bean
@@ -413,12 +398,12 @@ fun problemRenderer(): ProblemRenderer {
         }
         json.writeValueAsBytes(
             linkedMapOf(
-                "type" to problem.type.uri,          // CoSec 的：它的客户端据此行动
+                "type" to problem.type.uri,          // CoSec 原生字段：供客户端识别
                 "title" to problem.type.title,
                 "status" to problem.status,
-                "code" to problem.type.code,         // CoSec 的
+                "code" to problem.type.code,         // CoSec 原生字段
                 "requestId" to problem.requestId,
-                "appCode" to code,                   // 你的目录的，作为扩展成员
+                "appCode" to code,                   // 自有目录的扩展成员
             ),
         )
     }
@@ -427,23 +412,21 @@ fun problemRenderer(): ProblemRenderer {
 
 ## 变更监听器 {#change-listeners}
 
-使用 `cosec-control` 时，`ChangeListener` 会在变更的每一步收到 `ChangeEvent`：提出、检查、影子完成、批准、发布中、已发布、break-glass 申请或批准，等等。事件从不携带文档内容。
+引入 `cosec-control` 后，`ChangeListener` 会在控制面变更的每个生命周期步骤（提议、检查、影子、审批、发布、break-glass）收到 `ChangeEvent`（绝不含文档内容）：
 
-- `REQUIRED` 监听器为发布和创建 break-glass 的每一步把关：只有每个 REQUIRED 监听器都在 `cosec.pipeline.timeout`（默认 5 秒）内记录了该步骤，它才会发生，否则以 `503` 失败且不写入任何内容。创建 break-glass 至少需要一个 REQUIRED 监听器。
-- 其他事件，以及发给 `BEST_EFFORT` 监听器的每个事件，都不在调用方上投递；失败只记录日志。
-- 监听器是累加的：每个 `ChangeListener` bean 都与 starter 的 `LoggingChangeListener` 一起注册，后者只在你声明了自己的 `LoggingChangeListener` bean 时才不注册。
+- `REQUIRED` 监听器在 `cosec.pipeline.timeout`（默认 5 秒）内为发布及 break-glass 的每一步把关；失败或超时均以 `503` 中止写入。创建 break-glass 至少需要一个 `REQUIRED` 监听器。
+- 其他事件与 `BEST_EFFORT` 监听器异步投递，失败仅记录日志。
+- 所有 `ChangeListener` Bean 均与 `LoggingChangeListener` 并存（后者仅在你声明自定义 `LoggingChangeListener` 时退让）。引入 `cosec-kafka` 与 `KafkaOperations` 时，starter 自动注册 `KafkaChangeListener`（`cosec.control.audit.kafka.*`，[可观测性](../operations/observability.md#control-plane-change-log)）。
 
-有 `cosec-kafka` 和 `KafkaOperations` bean 时，starter 在 `cosec.control.audit.kafka.*` 下注册 `KafkaChangeListener`（[可观测性](../operations/observability.md#control-plane-change-log)）。
-
-`ChangeListener`、`ChangeEvent` 及其携带的值（`MovedHead`、`RevisionRef`、`Escalation`、`ChangeOrigin`）是稳定的：都是普通类，以后加字段是新的构造函数，不会破坏 `copy` 或解构。`ChangeEvent.change` 是控制 API 答复的变更 id（`GET /changes/{id}`，SDK 的 `Change.id`）。`ChangeEvent.Kind` 和 `Escalation.Reason` 会增长（[会增长的集合](#sets-that-grow)）。
+`ChangeListener`、`ChangeEvent` 及其值类型（`MovedHead`、`RevisionRef`、`Escalation`、`ChangeOrigin`）均为稳定普通类；`ChangeEvent.change` 对应控制 API 的 `Change.id`；`ChangeEvent.Kind` 与 `Escalation.Reason` 为开放集合（[会增长的集合](#sets-that-grow)）。
 
 ## 控制面存储 {#control-store}
 
-使用 `cosec-control` 时，控制面把修订、变更请求、暂存槽、候选、租约和影子窗口的报告保存在 Redis 中（`CoCacheControlStore`、`CoCacheShadowReports`，由 starter 装配）。这一存储在 8.0 中是 CoSec 自己的，不是扩展点：`ControlStore`、它的记录和 `spi.shadow` 的影子窗口端口都是 `@InternalCoSecApi`。应用通过控制面的 HTTP API、`cosec-control-sdk` 和变更事件读取控制面（[变更监听器](#change-listeners)）。存储必须保证的事项写在 `ControlStore` 的 KDoc 中（`core/control/src/main/kotlin/me/ahoo/cosec/control/store/ControlStore.kt`），由守护它的 `CTL` 规则检验。
+控制面存储（基于 Redis 的 `CoCacheControlStore` 与 `CoCacheShadowReports`）在 8.x 中属于 `@InternalCoSecApi`，不是扩展点。请通过控制面 HTTP API、`cosec-control-sdk` 与[变更监听器](#change-listeners)集成。存储不变量见 `ControlStore` KDoc（`core/control/src/main/kotlin/me/ahoo/cosec/control/store/ControlStore.kt`）。
 
 ## 路由映射 {#route-maps}
 
-默认情况下，请求的动作是 `http:<METHOD>`，资源是 `http:path:<path>`。路由映射为服务的路由赋予自己的动作和类型化资源（作用于 `order/{orderId}` 的 `order:read`），让策略以服务自己的术语书写。匹配到路由的请求得到该路由的动作；其他请求仍在 `http` 命名空间中。
+路由映射将 HTTP 路由转换为领域 `service:verb` 动作与类型化资源（如 `order/{orderId}` 上的 `order:read`）；未映射请求保留在 `http` 命名空间：
 
 ```json
 {
@@ -455,11 +438,10 @@ fun problemRenderer(): ProblemRenderer {
 }
 ```
 
-- starter 在启动时加载 `cosec.authorization.routes.location` 列出的路由映射（逗号分隔）。映射缺失或无效、映射没有路由，或者有两个路由可能匹配同一个请求，都会让启动失败。未设置时服务不加载路由映射，但 `classpath:cosec-routes.json` 存在时启动失败，直到该属性指明它或设为空。网关宿主不加载路由映射。
-- 使用 `cosec-openapi`、springdoc 和 Spring Boot Actuator 时，`cosecServiceGenerator` 端点从 springdoc 扫描到的 OpenAPI 文档生成两份文档：`routes` 是作为 `cosec-routes.json` 随服务发布的路由映射，`app` 是通过控制面发布的应用文档（目录与权限策略）。
+- starter 启动时加载 `cosec.authorization.routes.location` 指定的逗号分隔路径。缺失、空列表、格式非法或存在重叠路由均会导致启动失败。未配置该属性但存在 `classpath:cosec-routes.json` 时启动同样失败，直到显式指定路径或置空。网关宿主不加载路由映射。
+- 搭配 `cosec-openapi`、springdoc 与 Actuator，`cosecServiceGenerator` 端点可从 OpenAPI 元数据同时生成 `routes`（`cosec-routes.json`）与 `app`（目录和权限策略）。
+- 解析严格执行（[`RouteMapCodec.kt`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/route/RouteMapCodec.kt)）：未知或缺失字段均失败。
 
-文件按严格模式读取：未知或缺失的字段都会让它失败（[`RouteMapCodec.kt`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/route/RouteMapCodec.kt)）。
+代码中可通过 `RouteMapCodec`（`me.ahoo.cosec.document.route`）调用 `load(listOf(location to bytes))` 与 `decode(bytes, location)`，通过 `RouteMap.of(routes)` 与 `resolve(method, path)` 获取 `Mapped`、`Unmapped` 或 `Invalid`（`400`），便于搭配 `PipelineFixture(routes = …)` 编写测试。应用文档与目录见[角色权限](../policies/role-permissions.md)。
 
-在代码中由 `RouteMapCodec`（`me.ahoo.cosec.document.route`）读取：`load(listOf(location to bytes))` 给出管道使用的 `RouteMap`，检查与启动时相同；`decode(bytes, location)` 给出一个 `RouteMapDocument`。`RouteMap.of(routes)` 用 `RouteMap.Located` 路由构建映射，`resolve(method, path)` 给出管道会为请求给出的结果：`Mapped`（路由及其动作和资源）、`Unmapped` 或 `Invalid`（`400`）。测试你自己的路由映射时这样加载它们，或通过 `PipelineFixture(routes = …)`。应用文档和目录见[角色权限](../policies/role-permissions.md)。
-
-**下一步：** 如何提出并合入修改，见 [`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md)；修改 CoSec 的构建规则与不变量，见 [`AGENTS.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/AGENTS.md)。
+**下一步：** 如何提交并合入变更，见 [`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md)；修改 CoSec 的构建规则与不变量，见 [`AGENTS.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/AGENTS.md)。

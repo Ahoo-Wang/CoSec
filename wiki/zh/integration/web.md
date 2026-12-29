@@ -5,11 +5,11 @@ description: "把 CoSec 接入 Spring WebFlux、Spring MVC 或 Spring Cloud Gate
 
 # Web 集成 {#web-integration}
 
-面向把 CoSec 接入 Web 应用或网关的开发者。本页介绍如何选择适配器、请求经过 CoSec 时发生了什么、路由映射、CoSec 写出的响应、它读取的 `CoSec-*` 参数，以及如何在处理器中拿到安全上下文。本页是状态码映射和 problem 类型的唯一出处。
+面向把 CoSec 接入 Web 应用或网关的开发者。本页介绍如何选择适配器、请求经过 CoSec 的流程、路由映射、HTTP 响应与 problem 响应体、`CoSec-*` 请求头、安全上下文读取、客户端 IP 解析、CORS、网关转发以及控制面路由。本页是 CoSec HTTP 状态码映射与 problem 词汇的唯一出处。
 
 ## 选择适配器 {#choosing-an-adapter}
 
-按技术栈在 `cosec-spring-boot` 旁边添加相应模块来选择适配器。三个适配器都把请求交给同一个 `Pipeline`，因此对每个请求的回应逐字节一致，区别只在接入方式。
+按技术栈在 `cosec-spring-boot` 旁添加对应适配器模块。三个适配器都委派给同一个 `Pipeline`，对同一请求的响应逐字节一致。
 
 | 技术栈 | 模块 | starter 注册的过滤器 | 顺序 |
 |---|---|---|---|
@@ -17,21 +17,19 @@ description: "把 CoSec 接入 Spring WebFlux、Spring MVC 或 Spring Cloud Gate
 | Spring MVC | `cosec-webmvc` | `PipelineServletFilter`（Servlet `Filter`，所有 URL） | `-9999` |
 | Spring Cloud Gateway | `cosec-gateway` | `PipelineGatewayFilter`（`GlobalFilter`） | `HIGHEST_PRECEDENCE + 10` |
 
-在两种 Web 栈上，CoSec 都在 Spring Boot 改写请求的过滤器之后运行，因此授权的就是将被执行的请求：隐藏方法过滤器（`spring.mvc.hiddenmethod.filter.enabled`，`-10000`）把带 `_method=DELETE` 的 `POST` 变成 DELETE，它先运行，CoSec 判定的就是这个 DELETE。你自己改写方法或路径的过滤器也必须排在 CoSec 之前：排在它之后，就改变了 CoSec 已经授权过的请求。在 Spring Cloud Gateway 上不存在这个问题：网关自己关闭了响应式隐藏方法过滤器（`spring.webflux.hiddenmethod.filter.enabled=false`，优先于其他所有属性来源），所以它从不改写所转发请求的方法。
+在 WebMvc 和 WebFlux 上，CoSec 排在 Spring Boot 改写请求的过滤器之后运行，确保授权的就是实际执行的请求（例如 `-10000` 处的 `spring.mvc.hiddenmethod.filter.enabled` 会先把带 `_method=DELETE` 的 `POST` 改写为 `DELETE`，再由 CoSec 求值）。自定义改写方法或路径的过滤器也必须排在 CoSec 之前。Spring Cloud Gateway 会优先于所有属性源将 `spring.webflux.hiddenmethod.filter.enabled=false`，因此不会改写转发请求的方法。
 
-每个适配器都需要它的模块、`cosec-cocache`（快照文档和令牌吊销都存放在 Redis 中）和 JWT 密钥；WebFlux 或 WebMvc 宿主还可以加载路由映射，没有它时请求按 HTTP 方法和路径判定（[路由映射](#route-maps)）。只读取网关转发的身份的服务一样都不需要（[网关之后的服务](#services-behind-the-gateway)）。依赖写法见[快速开始](../guide/quick-start.md#add-the-dependency)；下面只说明不同之处。
+每个执行策略的适配器都需要对应模块、`cosec-cocache`（Redis 快照与令牌吊销）以及 JWT 密钥；WebFlux 和 WebMvc 宿主可按需加载[路由映射](#route-maps)。仅读取网关转发身份的服务不需要上述依赖（[网关之后的服务](#services-behind-the-gateway)）。依赖配置见[快速开始](../guide/quick-start.md#add-the-dependency)和[模块列表](../guide/introduction.md#modules)。
 
-**Spring WebFlux。** 过滤器在事件循环上启动管道，不切换线程。真正挂起之后（例如一次 Redis 读取），请求在 `Dispatchers.Default` 上继续，绝不会留在客户端库的 I/O 线程上。
+- **Spring WebFlux：** 在事件循环上启动管道，不切换线程；发生真正挂起（如 Redis 读取）后，在 `Dispatchers.Default` 上恢复，绝不停留在客户端库的 I/O 线程上。
+- **Spring MVC：** 阻塞 Servlet 请求线程直至得出 `Outcome`。它只授权初始 `REQUEST` 分派；容器发起的 `FORWARD`/`INCLUDE`、`ASYNC` 和 `ERROR` 分派不再重新授权（处理器自行转发到其他路径时，需对目标路径负责）。
+- **Spring Cloud Gateway：** 当类路径存在 `GlobalFilter` 时，starter 注册 `PipelineGatewayFilter` 而非 `PipelineWebFilter`（[网关](#gateway)）。
 
-**Spring MVC。** Servlet 过滤器阻塞它的请求线程直到得出结果，这是常规的 Servlet 模型。它授权 `REQUEST` 分派，也就是客户端请求产生的那一次。容器对这个请求的其他分派不会再次授权：处理器发起的 `forward:` 或 include（目标按 CoSec 已放行的请求运行）、恢复它的 `ASYNC` 分派，以及渲染错误页的 `ERROR` 分派。这些分派都不会到达客户端自选的处理器，但转发到其他路径的处理器，等于自己决定了目标可以运行。
-
-**Spring Cloud Gateway。** 类路径上有网关的 `GlobalFilter` 时，starter 注册 `PipelineGatewayFilter`，不注册 `PipelineWebFilter`。差异见[网关](#gateway)。
-
-starter 在启动时检查适配器（STA-1）：缺少 `cosec-webmvc` 的 Spring MVC 宿主、缺少 `cosec-webflux` 的 WebFlux 宿主、缺少 `cosec-gateway` 的 Spring Cloud Gateway 宿主都无法启动，报错信息会给出制品名。即使 `cosec.enabled=false` 也会检查网关宿主，因为剥离客户端 `CoSec-Identity` 头的网关过滤器随 `cosec-gateway` 提供。各模块还需要什么，见[模块列表](../guide/introduction.md#modules)。所有 bean 创建完后，它还检查门本身：开启了 CoSec 的 Web 宿主如果三种过滤器一个都没注册（既没有该类型的 bean，也没有包着它的 `FilterRegistrationBean`），就无法启动（[信息](../operations/troubleshooting.md#startup-fails-on-a-missing-module)）。应用可以用同一种过滤器的自己的实例替换适配器的 bean；别的类型的过滤器不算门。
+**启动校验。** starter 会校验当前技术栈是否具备对应的适配器模块（`cosec-webmvc`、`cosec-webflux` 或 `cosec-gateway`），缺失时阻止启动并指明制品名。网关宿主即使在 `cosec.enabled=false` 时也会执行该校验，因为剥离客户端 `CoSec-Identity` 头的过滤器由 `cosec-gateway` 提供。Bean 装配完成后，启用 CoSec 的 Web 宿主若未注册上述三种过滤器中的任意一个（直接注册或通过 `FilterRegistrationBean` 包装），同样会启动失败（[故障排查](../operations/troubleshooting.md#startup-fails-on-a-missing-module)）。你可以用同一种 CoSec 过滤器类的自定义实例替换 starter 的 bean，但不能替换为其他类型。
 
 ## 请求的处理过程 {#how-a-request-is-handled}
 
-每个适配器把请求一次性读入 `HttpFacts`，交给 `Pipeline.evaluate`，后者以一个 `Outcome` 结束，出错时也一样。只有客户端已离开的请求没有结果：它被取消，什么也不写出。适配器只负责写出这个结果，自己从不做任何决策。
+每个适配器将请求一次性读入 `HttpFacts` 并交给 `Pipeline.evaluate`，后者始终返回 `Outcome`（包括错误）。只有客户端断开导致的取消请求不会写出响应。适配器从不做授权决策，只负责写出 `Outcome`（见[架构概览](../architecture/overview.md)）。
 
 ```mermaid
 sequenceDiagram
@@ -56,53 +54,51 @@ sequenceDiagram
     end
 ```
 
-1. 适配器收到请求。
-2. 它读取方法、原始路径（不含 context path）、查询串、请求头、Cookie 和[客户端 IP](#client-ip-behind-proxies)，交给管道。
-3. 管道对无法无歧义读取的路径或 `CoSec-*` 参数以 `400` 拒绝（[请求路径](#the-request-path)、[应用与空间](#app-and-space)），并把[路由](#route-maps)解析为动作和资源。
-4. 它认证凭证（[认证](./authentication.md)），解析主体的成员关系，检查作用域，并读取请求所需的快照文档。
-5. 引擎按[安全模型](../guide/security-model.md#evaluation-order)所述做出决策。
-6. 返回 Permit、Deny 或 Indeterminate。
-7. 执行 Permit 的限流义务（[限流](../policies/rate-limiting.md)），决策变成一个 `Outcome`（[响应与状态码](#responses-and-status-codes)）。
-8. 管道把结果返回给适配器。
-9. 对 Permit，适配器把安全上下文绑定到你的代码能读取的位置（[访问安全上下文](#accessing-the-security-context)）。
-10. 请求继续进入你的处理器，或路由的下游服务。
-11. 其他结果得到相应的状态码、响应头和 problem 响应体，永远不会到达你的处理器。
+1. 适配器收到 HTTP 请求。
+2. 读取方法、应用内原始路径、查询串、请求头、Cookie 与[客户端 IP](#client-ip-behind-proxies)，交给管道。
+3. 管道对存在歧义的路径或 `CoSec-*` 头返回 `400`（[请求路径](#the-request-path)、[应用与空间](#app-and-space)），并解析[路由映射](#route-maps)。
+4. 认证凭证（[认证](./authentication.md)）、解析成员关系与作用域，并加载所需快照视图。
+5. 引擎按[求值顺序](../guide/security-model.md#evaluation-order)对请求求值。
+6. 返回 `Permit`、`Deny` 或 `Indeterminate`。
+7. 若为 `Permit`，执行 Permit 后的[限流义务](../policies/rate-limiting.md)，并将结果映射为 `Outcome`（[响应与状态码](#responses-and-status-codes)）。
+8. 管道将 `Outcome` 返回给适配器。
+9. 若为 `Permit`，适配器绑定[安全上下文](#accessing-the-security-context)。
+10. 请求继续进入处理器或下游网关路由。
+11. 其他所有结果均写出对应状态码、响应头和 problem+json 响应体，绝不到达处理器。
 
-为什么只有一条决策路径，见[架构概览](../architecture/overview.md)。
+**跨服务器一致性。** 在 Tomcat、Jetty 与 Reactor Netty（Servlet 及响应式）上，适配器统一消除了服务器差异：
 
-**无论哪种服务器，每个适配器都这样读取。** Tomcat、Jetty 和 Reactor Netty（servlet 或 reactive）在少数地方交出的请求不同；适配器在所有这些服务器上都以同样的方式读取（`RealServerFactsParityTest`）：
+- 重复发送的请求头（不区分大小写）按原始顺序保留全部值。
+- 双引号包裹的 Cookie 值自动去引号（`q="v"` 读作 `v`），保证 `authorization` Cookie 在 Tomcat 与其他服务器上表现一致。
+- 后面无参数的裸 `?` 视作无查询串。
 
-- 一个请求头发送多次、无论大小写如何，就是它发送时的每个值，按顺序，各一次。
-- 被双引号包住的 Cookie 值读作去掉引号的值（`q="v"` 即 `v`）：Tomcat 保留引号，其他服务器去掉。`authorization` Cookie 中的令牌两种写法读起来都一样。
-- 后面什么都没有的 `?` 不算查询串，与没有 `?` 一样。
+请求头与 Cookie 在求值期间按需读取，响应写出后绝不再访问服务器请求对象（避免读取已回收的 Servlet 请求）：
 
-请求头和 Cookie 在管道需要时从服务器自己的请求中读取，而不是先复制一份。响应之后没有任何东西读取服务器的请求（`PIP-32`）：servlet 容器在响应写完后可能复用它的请求对象，Tomcat 会拒绝读取已回收的请求。比请求活得更久的东西带着它被决策时的内容：
-
-- 决策事件，以及监听器从中保留的内容和由它生成的审计记录，以值而非视图的形式持有方法、路径、客户端地址和设备 id。
-- 影子监听器的重放读取的是请求被决策时做好的请求头副本。
-- 你的应用保留的安全上下文从值中给出它的主体、作用域、请求 id 和设备 id。请求期间用它做的检查，即使在你自己的线程上，也会在请求结束前复制它可能读取的请求头；请求结束后每个检查都会被拒绝（`PIP-26`）。
+- 决策事件与审计记录按值保存方法、路径、客户端 IP 和设备 id。
+- 影子窗口重放使用求值期间复制的请求头副本。
+- 保留的 `SecurityContext` 按值提供主体、作用域、请求 id 和设备 id；请求期间的代码检查会在请求结束前复制所需请求头，请求结束后所有检查均被拒绝。
 
 ## 请求路径 {#the-request-path}
 
-CoSec 授权的路径是应用内的请求路径：
+CoSec 授权的是应用内相对路径：
 
-| 适配器 | 路径 |
+| 适配器 | 授权路径 |
 |---|---|
-| Spring MVC | 去掉 Servlet context path（`server.servlet.context-path`）后的请求 URI。它保留 `DispatcherServlet` 的映射前缀：设置 `spring.mvc.servlet.path=/api` 时，`/api/admin/users` 按 `/api/admin/users` 授权。context path 按段去掉，不论客户端怎么写它（context path 为 `/app` 时，`/%61pp/orders` 是 `/orders`）；不以它开头的 URI 是 `400`（`PIP-20`）。 |
-| WebFlux、Gateway | 应用内的路径，不含 `spring.webflux.base-path`。 |
+| Spring MVC | 逐段剥离 `server.servlet.context-path` 后的请求 URI，不受百分号编码写法影响（context path 为 `/app` 时，`/%61pp/orders` 变为 `/orders`；不以 context path 开头返回 `400`）。保留 `DispatcherServlet` 映射前缀（`spring.mvc.servlet.path`），如 `/api/admin/users` 保持不变。 |
+| WebFlux、Gateway | 不含 `spring.webflux.base-path` 的应用内路径。 |
 
-在其他一切之前，`PathNormalizer` 会检查它。在所有适配器上，路径：
+认证之前，`PathNormalizer` 在所有适配器上强制执行统一的路径规范：
 
-- **去掉 `;` 路径参数**，与 Spring 的路由方式一致：`/orders;jsessionid=1/42` 按 `/orders/42` 授权；
-- **不解码**：未映射请求的资源就是收到的路径，包括百分号转义。模式如何匹配编码后的路径，见[策略语言](../policies/language.md)；
-- **在认证之前以 `400` `invalid-request` 拒绝**的情况：去掉路径参数并解码一次之后，含有 `.` 或 `..` 段（包括编码后的 `;`）；含有格式错误的百分号转义；按收到时（百分号编码后）的长度超过 2048 个字符；或某一段解码后超过 256 个字符（按 UTF-16 单元计，即匹配器看到的样子）。因此 Servlet 容器会解析成 `/admin` 的 `/public/..;/admin` 会被拒绝，而 29 个汉字组成的段（编码后 261 个字符）不会：段的上限在任何文字下都相同，而路径的上限按收到的内容计，所以单个由汉字组成的段最多 227 个字符。`decodeAndParseSegments: false` 的模式按收到的原文读取各段，所以它不匹配任何按收到时含有超过 256 个字符的段的路径；
-- **同样被拒绝**的情况：结尾之前含有空段（`//admin`、`/admin//x`，或去掉路径参数后变成 `//admin` 的 `/;x/admin`），含有编码后的分隔符（`%2F` 或 `%2f`），或者含有反斜杠（`\`、`%5C` 或 `%5c`）。模式把它们读成单独的段或某一段的一部分，所以 `/admin` 之下的 `DENY` 匹配不到它们，而会合并斜杠、解码分隔符或把 `\` 当作 `/` 的后端却按 `/admin/...` 提供服务。路径参数里的也一样（`/public;a%2F..%2Fadmin`）：它不属于被判定的路径，网关却仍会转发它；所以矩阵参数不能带编码后的 `/`，请编码两次，或放进查询串。编码两次的分隔符（`%252F`、`%255C`）只解码一次，成为文本，照常决定；
-- **同样被拒绝**的情况：含有编码后的 `;`（`%3B`）或编码后的控制字符（`%00` 到 `%1F`、`%7F`），十六进制数字大小写均可，出现在路径任何位置，包括路径参数之内（`PIP-30`）。CoSec 把它们读成某一段里的文本，但网关之后先解码、再去掉路径参数的后端会把 `/admin%3Bx/users` 当作 `/admin/users` 提供服务，在 NUL 处截断或丢掉控制字符之后内容的后端又会提供另一个路径。`%25` 是段里的数据：`%253B` 只解码一次，成为文本 `%3B`，照常决定；结尾的 `.` 或空格也一样。未编码的控制字符同样被拒绝，尽管 CoSec 运行的服务器已经会在任何过滤器之前拒绝它。有的服务器自己也会拒绝其中一部分编码写法：Jetty 拒绝所有编码后的控制字符（以及 `%25`），Tomcat 拒绝 `%00`；
-- **保留末尾的 `/`**：对 ALLOW 而言，`/admin/` 是一条独立的路径，与 Spring 的路由一致：写成 `/admin` 的模式不放行它，`/admin/**` 放行它。在拒绝方向上末尾的一个 `/` 不算数（`PIP-35`）：写在 `/orders/{id}` 上的 DENY 或限流规则也覆盖 `/orders/123/`，写在 `/orders/` 上的也覆盖 `/orders`，因为后端可能把两种写法当作同一条路径服务（非 strict 路由的 Express、Rails、ASP.NET Core、开启 `useTrailingSlashMatch` 的 Spring 5）。在有路由映射的宿主上，映射不上、换成另一种写法后能映射的路径（路由 `/orders/{id}` 时的 `/orders/123/`，或路由 `/orders/` 时的 `/orders`），在认证之前以 `400` `invalid-request` 拒绝：把它放在 `http` 命名空间里决策会绕过该路由的 DENY，而映射它又会放宽它的 ALLOW。以 `/` 结尾的路由照常加载。
+- **剥离矩阵参数：** 与 Spring 路由一致，移除 `;` 路径参数（`/orders;jsessionid=1/42` 按 `/orders/42` 授权）。
+- **资源不解码：** 未映射请求的资源保留原始百分号转义（模式匹配规则见[策略语言](../policies/language.md)）。
+- **路径穿越与超长拒绝（`400` `invalid-request`）：** 在认证之前，若剥离路径参数并解码一次后出现 `.` 或 `..` 段（包括编码的 `;`，如 `/public/..;/admin`）、存在非法百分号转义、收到的编码路径超过 2048 字符，或任意一段解码后超过 256 个 UTF-16 单元，均直接拒绝。由于总长度上限按收到时的编码字符计，单个汉字段最多容纳 227 个汉字（29 个汉字编码为 261 字符时不会被拒，因为解码长度仅为 29）。`decodeAndParseSegments: false` 的模式按原始段匹配，不会匹配任何原始长度超过 256 字符的段。
+- **歧义分隔符拒绝（`400` `invalid-request`）：** 路径任意位置（包括网关会转发的矩阵参数内，如 `/public;a%2F..%2Fadmin`）出现末尾之外的空段（`//admin`、`/admin//x`、`/;x/admin`）、编码斜杠（`%2F`、`%2f`）或反斜杠（`\`、`%5C`、`%5c`）时均拒绝。双重编码的分隔符（`%252F`、`%255C`）仅解码一次为普通文本，正常求值。
+- **编码 `;` 与控制字符拒绝（`400` `invalid-request`）：** 路径或矩阵参数任意位置出现 `%3B`、`%00`–`%1F`、`%7F`（十六进制大小写不限）或原始控制字符时均拒绝。`%25` 视作段内普通数据（`%253B` 解码一次为 `%3B`），末尾的 `.` 或空格同理。（部分服务器会更早拦截某些编码：Jetty 拒绝所有编码控制字符与 `%25`，Tomcat 拒绝 `%00`。）
+- **末尾 `/` 处理：** 对 `ALLOW` 而言，`/admin/` 与 `/admin` 是两条不同路径（与 Spring 路由一致：`/admin` 不放行 `/admin/`，`/admin/**` 放行）。对 `DENY` 和限流规则而言，末尾 `/` 不计入差异，因此 `/orders/{id}` 上的规则同样覆盖 `/orders/123/`（反之亦然），防止后端宽松路由绕过。在配置了路由映射的宿主上，若未映射路径切换末尾 `/` 后可匹配某条路由，则在认证前直接返回 `400` `invalid-request`，避免绕过该路由的 `DENY` 或放宽其 `ALLOW`。以 `/` 结尾的路由照常加载。
 
 ## 路由映射 {#route-maps}
 
-路由映射为服务的每条路由指定一个动作和一个类型化资源，策略因此可以说 `order/42` 上的 `order:read`，而不是 `GET /orders/42`。WebFlux 和 WebMvc 宿主加载 `cosec.authorization.routes.location` 中列出的路由映射（可用逗号分隔多个；未设置时不加载）：
+路由映射将 HTTP 路由转换为业务动作与类型化资源（例如将 `GET /orders/42` 映射为 `order/42` 上的 `order:read`）。WebFlux 和 WebMvc 宿主从 `cosec.authorization.routes.location` 读取逗号分隔的文件位置（未设置时不加载）：
 
 ```json
 {
@@ -114,41 +110,39 @@ CoSec 授权的路径是应用内的请求路径：
 }
 ```
 
-- 路由匹配方法与其 `method` 完全相同、路径匹配其 `path` 模式的请求；`HEAD` 请求取 `HEAD` 路由，没有时取 `GET` 路由，因为服务器用 `GET` 的处理器响应 `HEAD`（`PIP-18`）。资源模板中的 `{变量}` 取自路径的捕获值。
-- 没有路由匹配的请求保留动作 `http:<METHOD>`（`HEAD` 请求为 `http:GET`）和资源 `http:path:<path>`。针对 `service:verb` 动作的语句永远覆盖不到它：没有任何路由会退回通配符。反过来也一样：`http:` 上的语句或限流规则永远覆盖不到已映射的请求，平台写的也不例外（[按业务动作授权](../scenarios/route-maps.md)）。
-- 路由映射要么整体加载，要么不加载。位置不存在、文件格式错误（未知或缺失的字段、重复的 key、类型错误的值）、文件没有路由、路由格式错误，或者两条路由可能匹配同一个请求（方法相同且路径不能证明互斥），都会使启动失败并指出位置。
-- 该配置项未设置时宿主不加载路由映射，除非 `classpath:cosec-routes.json` 存在：这时启动失败，直到配置项指明该文件，或设为空值以明确不使用路由映射。启动日志会写明加载的每份映射、它的服务和路由条数，或者没有映射。
-- 为空或含有 `/`（解码后的 `%2F`）的捕获值不能作为类型化资源 id 的一段：请求以 `400` `invalid-request` 拒绝，绝不会被当作另一个资源求值。
+- **匹配规则：** 精确匹配 `method` 与 `path` 模式；`HEAD` 优先匹配 `HEAD` 路由，不存在时回退到 `GET` 路由。`resource` 中的 `{变量}` 取自路径捕获值。
+- **命名空间严格隔离：** 未映射请求留在 `http` 命名空间（动作 `http:<METHOD>`，`HEAD` 记为 `http:GET`，资源 `http:path:<path>`）。`service:verb` 语句绝不匹配未映射请求，`http:` 语句或限流规则也绝不匹配已映射请求（[按业务动作授权](../scenarios/route-maps.md)）。
+- **启动原子校验：** 位置不存在、JSON 格式错误（未知/缺失字段、重复键、类型错误）、空路由列表、非法路由，或两条路由可能重叠（同方法且路径不能证明互斥），均会导致启动失败并指明文件位置。
+- **默认文件保护：** 若未配置 `cosec.authorization.routes.location` 但存在 `classpath:cosec-routes.json`，启动会失败，直到你显式指定该文件或将属性设为空值以确认不加载路由映射。启动日志会输出每份已加载映射的服务名与路由数量（或注明无映射）。
+- **非法捕获值：** 捕获值为空或包含 `/`（解码后的 `%2F`）时，返回 `400` `invalid-request`。
 
-代码中的检查（[代码中的权限检查](./checks.md)）不应用路由映射：它决策传给它的动作和资源，因此即使某条路由映射了该请求，`check(security, "http:POST", path)` 也按 `http:POST` 决策。要检查已映射的路由，用它的动作和类型化资源（[检查与已映射的路由](./checks.md#a-check-and-a-mapped-route)）。
+代码中的权限检查（[检查与已映射的路由](./checks.md#a-check-and-a-mapped-route)）不经过路由映射：请直接传入映射后的业务动作与类型化资源。Spring Cloud Gateway 不加载路由映射，所有网关请求均处于 `http` 命名空间。
 
-Spring Cloud Gateway 宿主不加载路由映射：每个网关请求都位于 `http` 命名空间。
-
-使用 `cosec-openapi`、springdoc 和 Spring Boot Actuator 时，端点 `cosecServiceGenerator/routes` 根据 springdoc 扫描到的 OpenAPI 文档生成路由映射，`cosecServiceGenerator/app` 生成对应的、通过控制面发布的应用文档（[角色权限](../policies/role-permissions.md)）。
+搭配 `cosec-openapi`、springdoc 与 Spring Boot Actuator 时，可通过 Actuator 端点 `cosecServiceGenerator/routes` 和 `cosecServiceGenerator/app` 从 OpenAPI 文档生成路由映射及对应的应用文档（[角色权限](../policies/role-permissions.md)）。
 
 ## 响应与状态码 {#responses-and-status-codes}
 
-每个状态码都来自管道中的 `StatusMapping`；适配器只负责把它写进响应。只有 Permit 的请求才会进入你的处理器。
+所有 HTTP 状态码均来自管道中的 `StatusMapping`，适配器仅原样写出。只有决策为 `Permit` 且满足所有限流义务的请求才会到达处理器。
 
-| 状态码 | problem 类型 | 何时出现 |
+| 状态码 | problem 类型 | 触发条件 |
 |---|---|---|
-| `200`（继续处理） | 无，由处理器回应 | 决策为 Permit，且每条限流义务都还有许可。 |
-| `400` | `invalid-request` | 路径无法无歧义地读取（[请求路径](#the-request-path)）、方法含小写字母（`PIP-18`）、某个 `CoSec-*` 参数的值相互冲突（[应用与空间](#app-and-space)），路由捕获了不能作为资源 id 段的值（[路由映射](#route-maps)），或某个请求头以不同的值发送而请求所依据的文档读取它，无论读取它的语句效果是什么（[请求头](../policies/language.md#headers)、`PIP-12`）。引擎根本看不到这个请求。在网关之后：无法读取的 `CoSec-Identity`（[网关之后的服务](#services-behind-the-gateway)）。 |
-| `401` | `unauthorized` | Deny，且调用方是匿名的：没有凭证。包括作用域被拒绝，例如声明了 `CoSec-Space-Id` 的匿名请求。 |
-| `401` | `token-invalid` | Deny，且凭证因无效被拒绝：令牌校验不通过，或 API key 未知、已停用或已过期。在网关之后：版本未知、来自未来或没有凭证有效期的 `CoSec-Identity`。 |
-| `401` | `token-expired` | Deny，且令牌已过期。在网关之后：`CoSec-Identity` 或其凭证过旧。 |
-| `401` | `token-revoked` | Deny，且该令牌或其主体的全部令牌已被吊销。 |
-| `403` | `forbidden` | Deny，且调用方已认证：显式 DENY、隐式拒绝或平台边界。 |
-| `403` | `scope-rejected` | 调用方已认证，且作用域被拒绝：凭证声明了与宿主不同的应用，或宿主有应用而凭证未声明，或声明的应用不能作为应用 id；主体在声明的空间中没有角色；或声明的空间是 `*`，或空间 id 以 `(` 开头（两者都归 CoSec 所有）。 |
-| `429` | `too-many-requests` | Permit，但某条匹配的[限流规则](../policies/rate-limiting.md)已没有许可。 |
-| `503` | `unavailable` | 无法做出决策：Indeterminate；认证器或成员关系提供者失败或超时；快照源失败；严格的限流规则无法计数；Permit 时某个 REQUIRED 决策监听器失败；只有 break-glass 放行却没有 REQUIRED 监听器；或超过了 `cosec.pipeline.timeout`。 |
-| `500` | `internal-error` | 未被建模的异常：CoSec 的缺陷。在网关上，还包括身份无法转发的 Permit（[转发身份](#forwarding-the-identity)）。 |
+| `200`（继续处理） | 无（由处理器应答） | 决策为 `Permit`，且所有匹配的限流义务均有剩余许可。 |
+| `400` | `invalid-request` | 路径存在歧义（[请求路径](#the-request-path)）、HTTP 方法含小写字母、`CoSec-*` 头存在冲突值（[应用与空间](#app-and-space)）、路由捕获值非法（[路由映射](#route-maps)），或请求携带了多值且互异的请求头并被生效文档读取（无论语句效果为何，见[请求头](../policies/language.md#headers)）。引擎不会运行。网关之后：无法解析的 `CoSec-Identity`（[网关之后的服务](#services-behind-the-gateway)）。 |
+| `401` | `unauthorized` | 匿名调用方（无凭证）收到 `Deny`，包括匿名请求声明 `CoSec-Space-Id` 导致的作用域拒绝。 |
+| `401` | `token-invalid` | 凭证被拒时的 `Deny`：无效或尚未生效的令牌、不支持的委托令牌，或未知/已停用/已过期的 API key。网关之后：`CoSec-Identity` 版本未知、`iat` 在未来或缺少凭证过期时间。 |
+| `401` | `token-expired` | 令牌已过期时的 `Deny`。网关之后：`CoSec-Identity` 或其底层凭证已过期。 |
+| `401` | `token-revoked` | 令牌或其主体全部令牌已被吊销时的 `Deny`。 |
+| `403` | `forbidden` | 已认证调用方收到 `Deny`：显式 `DENY`、默认拒绝或平台边界。 |
+| `403` | `scope-rejected` | 已认证调用方的作用域被拒绝：凭证应用与宿主不匹配（或宿主有应用但凭证未声明，或应用 id 非法）、主体在声明的空间中没有角色，或声明了保留空间（`*` 或以 `(` 开头）。 |
+| `429` | `too-many-requests` | 决策为 `Permit`，但某条匹配的[限流规则](../policies/rate-limiting.md)已无剩余许可。 |
+| `503` | `unavailable` | 无法得出决策：`Indeterminate`、认证器/成员关系提供者/快照源失败或超时、严格限流规则计数失败、`Permit` 时某个 `REQUIRED` 决策监听器失败、仅凭 break-glass 放行却无 `REQUIRED` 监听器，或超出 `cosec.pipeline.timeout`。 |
+| `500` | `internal-error` | 未建模异常（CoSec 缺陷）。在网关上，也包括 `Permit` 后身份无法转发的情况（[转发身份](#forwarding-the-identity)）。 |
 
-被拒绝的凭证不是错误。请求按匿名主体求值：Permit 照常继续（公开路径带着过期令牌也能访问），只有 Deny 才会指出凭证的问题。显式拒绝和隐式拒绝都是 `forbidden`（或 `unauthorized`），因此响应永远不会告诉调用方某条 DENY 存在。为什么出错时拒绝，见[失败即拒绝](../guide/security-model.md#fail-closed)；各状态码的常见原因见[故障排查](../operations/troubleshooting.md)。
+凭证被拒本身不是错误：管道会按匿名主体继续求值，因此公开路径在携带过期令牌时仍可访问，只有决策为 `Deny` 时才会指明凭证问题。显式拒绝与默认拒绝均返回 `forbidden`（或 `unauthorized`），绝不泄露 `DENY` 规则是否存在。原因与排查见[失败即拒绝](../guide/security-model.md#fail-closed)和[故障排查](../operations/troubleshooting.md)。
 
 ### problem 响应体 {#problem-bodies}
 
-每个不继续处理的响应都带有 RFC 9457 响应体，内容类型为 `application/problem+json`：
+所有被拒绝的响应均返回 RFC 9457 格式的 `application/problem+json` 响应体：
 
 ```json
 {"type":"https://cosec.ahoo.me/problems/forbidden","title":"Forbidden","status":403,"code":"FORBIDDEN","requestId":"0ef3c9d2a4b14d7e","traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}
@@ -156,71 +150,73 @@ Spring Cloud Gateway 宿主不加载路由映射：每个网关请求都位于 `
 
 | 成员 | 内容 |
 |---|---|
-| `type` | `https://cosec.ahoo.me/problems/<slug>`，对应上表的每一行。 |
+| `type` | `https://cosec.ahoo.me/problems/<slug>`，与上表逐行对应。 |
 | `title` | `Invalid Request`、`Unauthorized`、`Token Invalid`、`Token Expired`、`Token Revoked`、`Forbidden`、`Scope Rejected`、`Too Many Requests`、`Service Unavailable`、`Internal Server Error`。 |
 | `status` | HTTP 状态码。 |
 | `code` | slug 的大写下划线形式：`INVALID_REQUEST`、`UNAUTHORIZED`、`TOKEN_INVALID`、`TOKEN_EXPIRED`、`TOKEN_REVOKED`、`FORBIDDEN`、`SCOPE_REJECTED`、`TOO_MANY_REQUESTS`、`UNAVAILABLE`、`INTERNAL_ERROR`。 |
-| `requestId` | 与 `CoSec-Request-Id` 响应头的值相同。 |
-| `traceId` | 追踪 id，仅当适配器处捕获到追踪时出现。 |
+| `requestId` | 与 `CoSec-Request-Id` 响应头一致。 |
+| `traceId` | 追踪 id，仅当适配器捕获到追踪上下文时出现。 |
 
-成员总是按这个顺序出现，响应体不含任何其他内容：没有策略、语句、绑定、原因或异常信息。它由一个手写的编码器（`ProblemEncoder`）写出，因此无论宿主的 JSON 配置如何，三个适配器写出的字节都相同。响应体是 ASCII：请求 id 中的所有非 ASCII 字符和控制字符都会被转义。这套词汇也以 `schema/8.0/problem.schema.json` 发布。
+字段始终按固定顺序输出，绝不包含策略、语句、绑定、原因或异常信息。`ProblemEncoder` 直接输出 ASCII JSON（转义 `requestId` 中的非 ASCII 字符与控制字符），保证三个适配器在任意宿主 JSON 配置下写出完全一致的字节。该词汇同步发布为 `schema/8.1/problem.schema.json`。
 
-有自己的 problem 目录的宿主框架，可以用一个 `ProblemRenderer` bean 改为渲染这个响应体（`PIP-34`，[Problem 渲染器](../architecture/extending.md#problem-renderer)）：在三个适配器和 starter 提供的登录路由后面都一样。状态码和头仍是 CoSec 的，失败的渲染器会被这个响应体替代。请保留这里的 `type` 和 `code`，否则 CoSec 自己的客户端读不懂这些拒绝（[客户端](./clients.md#a-host-that-renders-its-own-problems)）。
+若宿主框架使用自有 problem 目录，可注册一个 `ProblemRenderer` bean 接管响应体渲染（[Problem 渲染器](../architecture/extending.md#problem-renderer)），统一作用于三个适配器与登录路由，同时保留 CoSec 的状态码与响应头（渲染失败时回退到默认响应体）。若使用 CoSec 官方客户端，请务必保留 `type` 和 `code`（[客户端](./clients.md#a-host-that-renders-its-own-problems)）。
 
 ### 响应头 {#response-headers}
 
-- **`CoSec-Request-Id`**，出现在每个结果上，包括 `400`：如果调用方自己发送的 `CoSec-Request-Id` 请求头是一个普通 id（1 到 64 个 `A-Z a-z 0-9 . _ -` 字符），就用它，否则生成一个。网关会把它转发给下游。
-- **`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset`**，在匹配的限流规则被计数时出现：继续处理的响应上（取剩余许可最少的规则）以及 `429` 上。`429` 还带有 `Retry-After`。它们的取值见[响应与响应头](../policies/rate-limiting.md#responses-and-headers)。
-- `503` 从不带 `Retry-After`。
+- **`CoSec-Request-Id`**（所有结果均携带，包括 `400`）：调用方传入 1–64 位 `A-Z a-z 0-9 . _ -` 的合法 id 时原样回显，否则由 CoSec 生成。网关会将此值转发给下游。
+- **`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset`**：当有匹配的限流规则完成计数时，放行响应（取剩余许可最少的规则）与 `429` 响应均携带；`429` 另带 `Retry-After`（[响应与响应头](../policies/rate-limiting.md#responses-and-headers)）。
+- `503` 响应从不携带 `Retry-After`。
 
 ## 应用与空间 {#app-and-space}
 
-客户端通过请求头发送 `CoSec-*` 参数。同名查询参数不会被读取：URL 中的作用域会进入访问日志和 `Referer` 头。
+客户端仅通过 HTTP 请求头发送 `CoSec-*` 参数（同名查询参数会被忽略，防止作用域信息泄露到访问日志和 `Referer` 头）。
 
-| 参数 | 含义 | 条件中的读取方式 |
+| 参数 | 含义 | 条件属性 |
 |---|---|---|
-| `CoSec-Space-Id` | 应用中的空间。仅当主体在该空间有角色时接受；为空表示默认空间。 | `scope.space`（以及该空间中的角色 `scope.roles`） |
-| `CoSec-Device-Id` | 调用方的设备。除非策略或黑名单读取它，否则仅供参考。 | `environment.device` |
-| `CoSec-Request-Id` | 仅限请求头：请求 id（[响应头](#response-headers)）。 | |
+| `CoSec-Space-Id` | 应用内的空间；仅当主体在该空间拥有角色时接受（为空表示默认空间）。 | `scope.space`（及 `scope.roles`） |
+| `CoSec-Device-Id` | 调用方声明的设备（除非策略或黑名单读取，否则仅供参考）。 | `environment.device` |
+| `CoSec-Request-Id` | 仅请求头：请求 id（[响应头](#response-headers)）。 | |
 
-在代码中，这些请求头的名字是 `CoSecParameters.SPACE_ID`、`DEVICE_ID` 和 `REQUEST_ID`（`me.ahoo.cosec.runtime.http`），供你自己发送或转发它们的客户端或过滤器使用。
-
-客户端不声明请求属于哪个应用：`scope.app` 来自凭证和宿主（[应用](./authentication.md#apps)）。
+代码中可通过 `CoSecParameters`（`me.ahoo.cosec.runtime.http` 的 `SPACE_ID`、`DEVICE_ID`、`REQUEST_ID`）引用这些请求头名。客户端不指定应用：`scope.app` 由凭证和宿主共同决定（[应用](./authentication.md#apps)）。
 
 读取规则：
 
-- 请求头名称匹配时忽略大小写。
-- 同一参数可以发送多次，只要所有值都相同。所有值都为空白（空字符串，或只有 ASCII 空白字符）时，视为没有发送该参数。
-- 两个不同的值会让请求有歧义：管道和你的处理器可能读到不同的作用域。这样的请求以 `400` `invalid-request` 拒绝。空白值与非空白值同时出现也算不同：读到空白值的处理器会处在默认空间。空白只指 ASCII 空白字符，因此由 Unicode 空格组成的值（例如不换行空格，`trim()` 会保留它）是一个值。
-- 永远不读取请求体：授权过滤器不读取请求体。
+- 请求头名称不区分大小写。
+- 允许重复发送同一请求头，前提是所有值完全相同；全部为空白（空串或仅 ASCII 空白）时视作未发送。
+- 出现冲突值（包括空白值与非空白值并存）时，以 `400` `invalid-request` 拒绝。Unicode 空白字符（如不换行空格）因 `trim()` 会保留，视作非空白值。
+- 授权过滤器绝不读取请求体。
 
-`ScopeResolver` 如何检查应用和空间，以及客户端因此能控制什么，见[信任边界](../guide/security-model.md#trust-boundaries)。令牌如何携带 `role@space` 见[角色与空间](./authentication.md#roles-and-spaces)，角色绑定如何限定到应用和空间见[角色权限](../policies/role-permissions.md)。请从[安全上下文](#accessing-the-security-context)读取已校验的作用域，而不是读请求头：请求头只是客户端的声明。
+作用域校验与客户端可控范围见[信任边界](../guide/security-model.md#trust-boundaries)、[角色与空间](./authentication.md#roles-and-spaces)和[角色权限](../policies/role-permissions.md)。业务代码应始终从[安全上下文](#accessing-the-security-context)读取已校验的作用域，切勿直接信任请求头。
 
 ## 访问安全上下文 {#accessing-the-security-context}
 
-对继续处理的请求，适配器绑定一个根据管道结果构建的 `SecurityContext`（`me.ahoo.cosec.api.context`）。被拒绝的请求永远不会到达你的处理器。它的 `principal` 是 `CoSecPrincipal`（`me.ahoo.cosec.api.principal`），`scope` 是 `SecurityScope`（`me.ahoo.cosec.api.context`）。要让被测处理器拿到这样的上下文，见[测试你的应用](../policies/testing.md#testing-your-application)。
+请求放行时，适配器绑定只读的 `SecurityContext`（`me.ahoo.cosec.api.context`），包含 `CoSecPrincipal`（`me.ahoo.cosec.api.principal`）与 `SecurityScope`（`me.ahoo.cosec.api.context`）。单元测试中的上下文注入见[测试你的应用](../policies/testing.md#testing-your-application)。
 
 | 成员 | 内容 |
 |---|---|
-| `principal.id` | 主体；匿名调用方为 `(0)`。 |
-| `principal.authenticated` | 主体是否由凭证证明。 |
-| `tenantId` | 作用域的租户：主体的租户，匿名调用方为 `(0)`。 |
-| `principal.attributes` | 凭证的属性（令牌的 `attributes` 声明；API key 则有 `apiKeyId`）。在网关之后：转发来的 `claims`。 |
-| `scope.appId`、`scope.spaceId`、`scope.roles` | `ScopeResolver` 校验后的作用域：应用、空间（默认空间为空）以及该空间中的角色，用裸名称表示（`editor`，而不是 `editor@team-a`）。主体在其他空间中的角色和附加给它的策略不在上下文中。 |
-| `forwardedIdentity` | 在网关后面时为网关的请求 id 和调用方凭证的 id；否则为 null。 |
-| `requestId` | CoSec 在审计记录、span 和 problem 响应中使用的请求 id：客户端发送了可接受的 `CoSec-Request-Id` 时就是它，否则是 CoSec 生成的 id，任何请求头里都没有。 |
-| `deviceId` | 客户端在 `CoSec-Device-Id` 中声明的设备，未声明时为空。由客户端声明：CoSec 只检查其形式（只能有一个值，否则 `400`），所以它不能证明是哪台设备。 |
+| `principal.id` | 主体 id；匿名调用方为 `(0)`。 |
+| `principal.authenticated` | 主体是否经凭证认证。 |
+| `tenantId` | 作用域的租户 id；匿名调用方为 `(0)`。 |
+| `principal.attributes` | 凭证属性（令牌的 `attributes` 声明；API key 为 `apiKeyId`；网关之后为转发的 `claims`）。 |
+| `scope.appId`、`scope.spaceId`、`scope.roles` | 已校验的应用、空间（默认空间为空串）及该空间内的裸角色名（`editor`，而非 `editor@team-a`）。不包含其他空间的角色和附加策略。 |
+| `forwardedIdentity` | 网关之后为网关请求 id 与调用方凭证 id；其他情况为 `null`。 |
+| `requestId` | CoSec 在审计记录、span 与 problem 响应体中使用的请求 id（客户端合法的 `CoSec-Request-Id` 或 CoSec 生成的 id）。 |
+| `deviceId` | 客户端在 `CoSec-Device-Id` 中声明的设备（未传时为空）。仅校验单值形式，不代表设备真实性。 |
 
-上下文是只读的：应用设置的任何内容都不会影响决策。下面的每个读取入口都只返回 CoSec 管道构造的上下文（`PIP-27`）：应用的过滤器或某个库放在 exchange、Reactor 上下文或 Servlet 请求中 `SecurityContext.KEY` 下的其他任何东西，都读作没有上下文，绝不会被当作已认证的调用者。
+以下所有读取入口仅认可 CoSec 管道构造的上下文：其他过滤器或库写入 exchange、Reactor 上下文或 Servlet 请求 `SecurityContext.KEY` 的任意外部对象均视作无上下文，绝不会当作已认证主体。
 
-**WebFlux 和网关**：从 exchange 属性中读取，或从请求的 Reactor 上下文中读取。
+**`java.security.Principal` 集成。** 在三个技术栈上，请求的 `java.security.Principal` 当且仅当 CoSec 认证了请求时才由 CoSec 提供：
 
-**请求的 `java.security.Principal`** 在三个栈上都是：当且仅当 CoSec 认证了请求时，它才是 CoSec 的（`PIP-28`）：
+- **经 CoSec 认证的请求：** `exchange.getPrincipal()`（WebFlux/网关）、`getUserPrincipal()` / `getRemoteUser()`（Spring MVC）以及处理器参数 `java.security.Principal` 均返回 CoSec 的 `principal`，覆盖容器或前置过滤器写入的原值。
+- **CoSec 视作匿名的请求：** 保留请求原有状态，不覆盖外部安全层（如 Spring Security 或容器登录）的身份。判断 CoSec 视角下的调用方请始终读取 `SecurityContext`（`principal.authenticated`、`principal.id`）。
+- 在 Spring MVC 上，经 CoSec 认证的请求调用 `isUserInRole` 返回 `false`、`getAuthType()` 返回 `null`；请通过 `SecurityContext` 或[代码中的权限检查](./checks.md)查询角色。异步分派（`ASYNC`）保留主体；请求结束后的 `ERROR` 分派不携带 CoSec 主体。
 
-- **CoSec 认证了的请求**携带 CoSec 的主体，与上下文的 `principal` 是同一个对象：WebFlux 和网关上是 `exchange.getPrincipal()`，Spring MVC 上是 `getUserPrincipal()`（`getRemoteUser()` 是它的 id），两者上都可以用 `java.security.Principal` 处理器参数。它替换容器或前面的过滤器已设置的任何东西，因为是 CoSec 决策了这个请求。
-- **CoSec 视为匿名的请求**不携带 CoSec 的主体：请求原有的保持原样。
+**统一的双形态读取入口。** 所有读取入口（`ReactiveSecurityContexts`、`ServerWebExchanges`、`ServletRequests`、`CoSecSecurityContextHolder`，均带 `@JvmStatic` 供 Java 调用）都提供两种方法：
 
-在把 CoSec 与 Spring Security 或容器登录一起使用的主机上，CoSec 视为匿名的请求上的 principal 是另一层的用户，不是 CoSec 的：CoSec 对调用方所知道的是 `SecurityContext`，应读取的就是它（`principal.authenticated`、`principal.id`）。在 Spring MVC 上，对 CoSec 认证了的请求，`isUserInRole` 返回 `false`，`getAuthType()` 返回 `null`：CoSec 的角色按空间划分，不是容器的角色，而容器的角色会是另一个用户的。通过 `SecurityContext` 和检查向 CoSec 询问角色（[代码中的权限检查](./checks.md)），而不是通过 `isUserInRole`。异步请求的 ASYNC 分派上同样有这个主体；容器在请求结束之后渲染的错误页不携带 CoSec 的主体。
+- `requireSecurityContext()`：若 CoSec 未处理该请求，抛出带指引信息的 `IllegalStateException`。
+- `securityContextOrNull()`：返回 `null`，调用方必须按“无上下文”处理，绝不可视作“无限制”。
+
+**WebFlux 与网关：** 从 Reactor `ContextView` 或 `ServerWebExchange` 读取：
 
 ```kotlin
 import me.ahoo.cosec.webflux.ReactiveSecurityContexts.requireSecurityContext
@@ -229,13 +225,11 @@ import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
 fun currentUser(): Mono<String> =
     Mono.deferContextual { context -> Mono.just(context.requireSecurityContext().principal.id) }
 
-// 手头有 exchange 时；CoSec 没有处理该请求时为 null
+// 手头有 exchange 时；CoSec 未处理该请求时返回 null
 val securityContext = exchange.securityContextOrNull()
 ```
 
-两个栈上的每个读取入口都有两种形式，名字说明是哪一种（UA-7）：`requireSecurityContext()` 在 CoSec 没有处理该请求时抛出 `IllegalStateException`，说明该怎么做（注册过滤器）以及还能从哪里读取上下文；`securityContextOrNull()` 返回 `null`，调用方必须把它当作“没有上下文”，绝不能当作“没有限制”。读取入口是 `ReactiveSecurityContexts`（Reactor `ContextView`）、`ServerWebExchanges`（exchange）、`ServletRequests`（Servlet 请求）和 `CoSecSecurityContextHolder`（请求线程），都带 `@JvmStatic`，供 Java 调用：`ServletRequests.requireSecurityContext(request)`。
-
-**网关过滤器与负载均衡器。** 在运行于 `PipelineGatewayFilter` 之后的自定义 `WebFilter` 或 Spring Cloud Gateway `GatewayFilter` 中（[过滤器顺序](#filter-order)），使用 `ServerWebExchanges.securityContextOrNull()` 或 `requireSecurityContext()` 读取已校验的安全上下文（绑定的属性在 `exchange.mutate()...build()` 之后仍然保留）。在 Spring Cloud LoadBalancer 扩展（`ReactorServiceInstanceLoadBalancer`）中，`ReactiveLoadBalancerClientFilter` 会把 `exchange.attributes` 传入 `RequestData`；请使用 `ServerWebExchanges.securityContextOrNull(requestData.attributes)`（Kotlin 中为 `requestData.attributes.securityContextOrNull()`）从内存直接读取已校验的安全上下文，而不要使用原始强转 `requestData.attributes[SecurityContext.KEY] as? SecurityContext`。该入口零解码请求头，并强制执行与从 exchange 读取时相同的 `PIP-27` 信任来源校验，拒绝任何被放入 `SecurityContext.KEY` 下的伪造或手工构造的 `SecurityContext`：
+**网关过滤器与负载均衡器。** 在排在 `PipelineGatewayFilter` 之后的自定义 `WebFilter` 或 Spring Cloud Gateway `GatewayFilter` 中（[过滤器顺序](#filter-order)），使用 `ServerWebExchanges.securityContextOrNull()` 或 `requireSecurityContext()` 读取已校验的安全上下文（绑定属性在 `exchange.mutate()...build()` 后保持不变）。在 Spring Cloud LoadBalancer 扩展（`ReactorServiceInstanceLoadBalancer`）中，`ReactiveLoadBalancerClientFilter` 会将 `exchange.attributes` 传入 `RequestData`；请使用 `ServerWebExchanges.securityContextOrNull(requestData.attributes)`（Kotlin 中为 `requestData.attributes.securityContextOrNull()`）直接从内存读取已校验的安全上下文，切勿强转 `requestData.attributes[SecurityContext.KEY] as? SecurityContext`。该入口零解码请求头，并执行与读取 exchange 相同的管道来源信任校验，拒绝任何放入 `SecurityContext.KEY` 的伪造或手工构造对象：
 
 ```kotlin
 import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
@@ -243,14 +237,14 @@ import me.ahoo.cosec.webflux.ServerWebExchanges.securityContextOrNull
 val securityContext = requestData.attributes.securityContextOrNull()
 ```
 
-**Spring MVC**：在处理器中声明一个 `SecurityContext` 参数。starter 注册了它的解析器（`SecurityContextArgumentResolver`），它从请求中读取上下文，所以在各种处理器中（阻塞的、`suspend` 的、异步的），这个参数都是处理器自己那个请求的上下文。CoSec 没有处理该请求时，可空的参数为 null。参数的类型就是 `SecurityContext` 本身：你自己的子类型的参数交给你自己的解析器。
+**Spring MVC：** 在处理器中直接声明 `SecurityContext` 参数（由 starter 注册的 `SecurityContextArgumentResolver` 解析，兼容阻塞、`suspend` 与异步处理器；可空参数在 CoSec 未处理该请求时为 `null`；自定义子类型交由你自己的解析器）：
 
 ```kotlin
 @GetMapping("/orders/{id}")
 suspend fun order(@PathVariable id: String, security: SecurityContext): Order = orders.find(security.tenantId, id)
 ```
 
-在其他地方，从 Servlet 请求中读取；在请求线程上的阻塞代码中，也可以从绑定到线程的持有者中读取：
+处理器之外可从 `HttpServletRequest` 读取；仅在请求线程的阻塞代码中，也可从 `CoSecSecurityContextHolder` 读取：
 
 ```kotlin
 import me.ahoo.cosec.webmvc.CoSecSecurityContextHolder
@@ -261,88 +255,64 @@ val securityContext = httpServletRequest.securityContextOrNull()
 val securityContext = CoSecSecurityContextHolder.requireSecurityContext()
 ```
 
-持有者是一个 thread-local，过滤器为请求所在的线程绑定它，并在请求完成时清除。`suspend` 处理器不是阻塞代码：Spring 在 `Dispatchers.Unconfined` 上运行它，所以挂起之后，由哪个线程恢复它，它就在哪个线程上继续，而那个线程可能正在服务另一个请求（共享的 `Mutex`、`Channel` 或延迟值，单飞的缓存加载）。因此持有者是：
+`CoSecSecurityContextHolder` 基于 `ThreadLocal`，请求结束时自动清除。由于 Spring 在 `Dispatchers.Unconfined` 上运行 `suspend` 处理器，挂起恢复后可能切换至其他请求的线程：
 
-- **被恢复的**：classpath 上有 Micrometer 的 `io.micrometer:context-propagation` 并设置了 `spring.reactor.context-propagation=auto` 时，Spring 每次恢复都会连同它的其他 thread-local 一起恢复持有者；
-- **未绑定的**：其他情况下，处理器运行之前就解绑（`PIP-22`）：`requireSecurityContext()` 会立即失败，不论在挂起之前还是之后，消息会指出应使用参数；`securityContextOrNull()` 为 `null`，调用方必须把它当作“没有上下文”，绝不能当作“没有限制”。处理器之后在该请求的线程上运行的代码同样看不到它：其他拦截器的 `postHandle` 和 `afterCompletion`，以及过滤器链返回之后的过滤器。还剩一种情况：在一个处理器是阻塞的请求的线程上恢复的 `suspend` 处理器，会在那里看到**那个请求的**上下文，所以只在这样的恢复之后、从不在挂起之前读取持有者的代码，会读到另一个请求的主体。
+- 当类路径包含 `io.micrometer:context-propagation` 且开启 `spring.reactor.context-propagation=auto` 时，Spring 会在每次恢复时还原持有者。
+- 否则，在进入 `suspend` 处理器前持有者即被解绑（`requireSecurityContext()` 立即报错并提示改用参数，`securityContextOrNull()` 返回 `null`），且该请求后续拦截器与过滤器也保持未绑定。注意：若 `suspend` 处理器在某个阻塞请求的线程上恢复，仅在挂起后读取持有者会读到另一个请求的上下文——因此请始终优先使用参数或 `HttpServletRequest`。
 
-启动日志中以 `CoSecSecurityContextHolder in suspend handlers` 开头的一行说明宿主属于哪一种。异步处理器（`Callable`、`DeferredResult`）和你自己启动的线程看不到持有者，消息相同。在这些情况下，都请使用参数或请求。
+启动日志中以 `CoSecSecurityContextHolder in suspend handlers` 开头的行会指明当前模式。异步处理器（`Callable`、`DeferredResult`）及自定义线程同样没有持有者，请使用参数或 `HttpServletRequest`。
 
-这个上下文正是 `AuthorizationChecker` 接受的上下文，用于在请求进行期间询问同一主体能否做别的事：适配器结束请求之后，对它的上下文的检查为 `false`（[代码中的权限检查](./checks.md#how-a-check-relates-to-the-request-pipeline)，`PIP-26`）。它是管道为该请求解析出的结果，从不会因吊销或角色变化而被重新检查，所以不要保存它，也不要把它交给请求之后运行的工作（[不是请求的工作](./checks.md#work-that-is-not-the-request)）。在 Spring MVC 上，过滤器只接管 REQUEST 分派：错误页在请求结束之后的 ERROR 分派中渲染，它仍读得到上下文，但在那里对它的每次检查都为 `false`。
+绑定的上下文仅供请求进行期间的 [`AuthorizationChecker`](./checks.md#how-a-check-relates-to-the-request-pipeline) 使用：适配器结束请求后（包括 Spring MVC 的 `ERROR` 分派），对其发起的所有检查都返回 `false`。切勿缓存该上下文或传递给后台任务（[不是请求的工作](./checks.md#work-that-is-not-the-request)）。
 
 ## 代理后的客户端 IP {#client-ip-behind-proxies}
 
-策略、限流键、黑名单和审计事件看到的客户端 IP 是 `environment.ip`。CoSec 只读取它一次，且只从它信任的一方读取（`PIP-16`）；
-读取方式取决于服务器是否已经解析了转发头：`server.request.header.forwarded.strategy`（或已弃用的前身
-`server.forward-headers-strategy`，其 `native` 即 `web-server`），Spring Boot 在 Kubernetes、Cloud Foundry、Heroku
-以及它识别出的其他云平台上会自行设为 `web-server`。启动日志中以 `(PIP-16)` 结尾的一行说明了采用的读取方式。
+策略、限流键、黑名单和审计事件通过 `environment.ip` 读取客户端 IP。CoSec 仅从单一可信来源读取一次，具体方式取决于 `server.request.header.forwarded.strategy`（或已弃用的 `server.forward-headers-strategy`，其中 `native` 等价于 `web-server`；Spring Boot 在 Kubernetes、Cloud Foundry、Heroku 等云平台上会自动设为 `web-server`）。启动日志中以 `(PIP-16)` 结尾的一行会打印生效的读取方式。
 
-| 服务器与策略 | 客户端 IP 的来源 | `cosec.authorization.remote-ip.max-trusted-index` |
+| 服务器与策略 | 客户端 IP 来源 | `cosec.authorization.remote-ip.max-trusted-index` |
 |---|---|---|
-| 任意服务器，没有策略（`none`，云平台之外的默认值） | `X-Forwarded-For` 右侧数起该位置的条目；没有该请求头时用连接的对端 | 宿主前面的代理数量（默认 `1`）；`0` 只读取对端 |
-| Tomcat，`web-server`（设置了 `server.tomcat.remoteip.remote-ip-header` 或 `protocol-header` 时也是） | Tomcat 的 `RemoteIpValve` 解析出的地址；CoSec 不再读取该请求头 | 不要设置：Tomcat 信任的代理由 `server.tomcat.remoteip.internal-proxies` 和 `trusted-proxies` 配置。设置它会导致启动失败 |
-| Reactor Netty 或 Jetty，`web-server` | `X-Forwarded-For` 右侧数起该位置的条目，绝不使用服务器从客户端可写的请求头里取出的地址；没有该请求头时地址未知 | 至少为 `1`；`0` 会导致启动失败 |
-| `framework`，或会改写请求的 `ForwardedHeaderFilter`、`ForwardedHeaderTransformer` bean | 启动失败：Spring 的过滤器把客户端所写的最左侧条目作为远端地址 | |
-| CoSec 无法判断的服务器上的 `web-server`，例如部署在外部容器中的 war | 启动失败：设置 `server.request.header.forwarded.strategy=none` 和该索引 | |
+| 任意服务器，`none`（非云平台默认） | `X-Forwarded-For` 从右数第 N 个条目；无该头时取连接对端 | 前置代理数量（默认 `1`）；`0` 仅读取对端 |
+| Tomcat，`web-server`（或配置了 `server.tomcat.remoteip.remote-ip-header` / `protocol-header`） | Tomcat `RemoteIpValve` 解析出的地址；CoSec 不再读取请求头 | 必须留空（由 Tomcat 的 `internal-proxies` / `trusted-proxies` 控制）；设置会导致启动失败 |
+| Reactor Netty 或 Jetty，`web-server` | `X-Forwarded-For` 从右数第 N 个条目（绝不取服务器从客户端可写头解析的地址）；无该头时取不到 | 至少为 `1`；设为 `0` 导致启动失败 |
+| `framework`，或会改写请求的 `ForwardedHeaderFilter` / `ForwardedHeaderTransformer` bean | 启动失败（Spring 过滤器会信任客户端可控的最左侧条目） | |
+| CoSec 无法识别的服务器上的 `web-server`（如外部容器中的 WAR） | 启动失败：请设为 `none` 并配置该索引 | |
 
-从右侧数起的那一条是你最外层代理追加的，因此客户端写在该请求头左侧的值永远不会被使用。条目数少于该值时，使用最左侧的条目。
-多行 `X-Forwarded-For` 按收到的顺序视为一个列表，因此客户端自己写的那一行位于你的代理那一行的左侧。没有该请求头的请求使用连接的对端；在 `native` 下的 Reactor Netty 或 Jetty 上则没有地址。
-带端口、方括号或 zone 的条目（`192.0.2.1:8080`、`[2001:db8::1]:443`、`fe80::1%en0`）按其中的地址读取。不是地址的条目（`unknown`）使 `environment.ip` 取不到：读取它的 DENY 返回 `503`，黑名单也无法为它查询（`PIP-17`）。服务器不报告对端时（例如监听 Unix 域套接字的 Reactor Netty），读到的同样是 `unknown`，而不是空地址：每个请求都有对端，服务器不报告就是读不到，因此按地址的 DENY 或黑名单返回 `503`，而不是被跳过，三个适配器一致。这样的主机只有在写 `X-Forwarded-For` 的代理之后、并把该索引设为 `1` 或更大时，才能按地址决策。IP 永远不会通过反向 DNS 解析。
-
-CoSec 只读取 `X-Forwarded-For`。它前面的代理必须向该请求头追加，或覆盖它；只写 `Forwarded`（RFC 7239）、却把客户端的
-`X-Forwarded-For` 原样转发的代理，会让客户端自选地址，所以要把它配置为覆盖或删除 `X-Forwarded-For`。在客户端可直接访问的宿主上，
-请把该索引设为 `0`（且不设策略），否则客户端可以在该请求头里写入任意地址。没有写这个配置项时，说明读取方式的启动日志会指出默认值 `1` 正在生效，以及它的风险。
+- 从右侧计数可精准定位最外层代理追加的地址，忽略客户端在左侧伪造的值（多行 `X-Forwarded-For` 按顺序合并；条目数不足时取最左侧）。
+- 带端口、方括号或 IPv6 zone 的地址（`192.0.2.1:8080`、`[2001:db8::1]:443`、`fe80::1%en0`）会提取纯地址；绝不执行反向 DNS 查询。
+- 非法地址（`unknown`）或服务器未报告对端（如监听 Unix 域套接字的 Reactor Netty 且未通过代理传入 `X-Forwarded-For` 及索引 ≥ `1`）会使 `environment.ip` 不可用（而非空串），从而让读取 IP 的 `DENY` 或黑名单失败即拒绝，返回 `503`。
+- CoSec 只读 `X-Forwarded-For`。仅写 RFC 7239 `Forwarded` 头的代理必须覆盖或剥离客户端的 `X-Forwarded-For`。客户端直连的宿主须将 `max-trusted-index` 设为 `0`（配合 `none`）；默认值 `1` 生效时，启动日志会提示该风险。
 
 ## 请求属性 {#request-attributes}
 
-除了凭证、作用域、动作和资源，条件还可以读取 HTTP 请求携带的内容（`http.header.<name>`、`http.origin`、`http.referer` 及其主机），它们由客户端写入；以及**请求属性** `request.attributes.<name>`，它们由适配器设置，客户端无法设置。网关过滤器会设置 `request.attributes.cosec.audit.routeId`，即匹配到的路由 id；还会设置 `request.attributes.cosec.identity.forward`：在[接收身份](#forwarding-the-identity)的路由上为 `true`，在其他路由上为 `false`。属性名称，以及多次发送的请求头如何读取，见[策略语言](../policies/language.md)；其中哪些由客户端控制，见[信任边界](../guide/security-model.md#trust-boundaries)。
+条件既可读取客户端写入的 HTTP 属性（`http.header.<name>`、`http.origin`、`http.referer` 及其主机），也可读取适配器写入、客户端无法伪造的**请求属性**（`request.attributes.<name>`）。网关过滤器会设置 `request.attributes.cosec.audit.routeId`（匹配的路由 id）和 `request.attributes.cosec.identity.forward`（在[接收身份](#forwarding-the-identity)的路由上为 `true`，其余为 `false`）。属性名称与多值请求头规则见[策略语言](../policies/language.md)，客户端可控边界见[信任边界](../guide/security-model.md#trust-boundaries)。
 
-请求本身不携带的信息，由 `AttributeProvider` Bean 以**外部属性** `ext.<provider>.<name>` 提供，并且只在候选语句读取时才获取（[外部属性缺失](../guide/security-model.md#missing-external-attributes)）。内置的外部属性：
+请求之外的事实由 `AttributeProvider` bean 作为**外部属性** `ext.<provider>.<name>` 提供，仅在候选语句读取时按需获取（[缺失的外部属性](../guide/security-model.md#missing-external-attributes)）：
 
-| 属性 | 由谁添加 | 值 |
+| 属性 | 提供方 | 值 |
 |---|---|---|
-| `ext.ip2region.country`、`.province`、`.city`、`.isp` | `cosec-ip2region`，需开启 `cosec.ip2region.enabled`（默认开启） | 客户端 IP 的归属地，来自内嵌的 [ip2region](https://github.com/lionsoul2014/ip2region) 数据库：IPv4 的随附，IPv6 的来自 `cosec.ip2region.ipv6-location`。没有数据库覆盖的地址（没有 IPv6 数据库时的 IPv6 地址，或不是地址）是取不到；数据库不知道的字段（私有地址的国家）是缺失。 |
-| `ext.blacklist.principal`、`.ip`、`.device` | 你的 `BlacklistAttributeProvider` Bean | 请求是否被拦截（[黑名单](../guide/security-model.md#blacklist)）。 |
+| `ext.ip2region.country`、`.province`、`.city`、`.isp` | `cosec-ip2region`（`cosec.ip2region.enabled`，默认开启） | 内嵌 [ip2region](https://github.com/lionsoul2014/ip2region) 归属地查询（内置 IPv4 库；IPv6 通过 `cosec.ip2region.ipv6-location` 指定）。未被数据库覆盖的地址（无 IPv6 库时的 IPv6 或无 IP）为不可用；未知字段（如私网地址的国家）为缺失。 |
+| `ext.blacklist.principal`、`.ip`、`.device` | 自定义 `BlacklistAttributeProvider` bean | 请求是否命中黑名单（[黑名单](../guide/security-model.md#blacklist)）。 |
 
 ```json
 { "eq": ["ext.ip2region.country", "中国"] }
 ```
 
-地域封锁是针对这些属性的 DENY，至于无法定位的地址如何处理，由作者决定。写成 `DENY when country in [...]` 时，数据库不知道国家的客户端（私有地址）不会被封锁，完全无法定位的客户端（没有 IPv6 数据库时的 IPv6 地址）使请求返回 `503`，绝不会被放行。若要封锁名单之外的所有人，把 DENY 写成 `not in [允许的国家]`，缺失的国家也会匹配；若要放行无法定位的客户端，把 DENY 标为 `onMissing: nomatch`（[缺失的外部属性](../guide/security-model.md#missing-external-attributes)）。
-
-要添加自己的外部属性，声明一个 `AttributeProvider` Bean（[扩展 CoSec](../architecture/extending.md)）。
+地域封锁使用针对上述属性的 `DENY`：`country in [...]` 不会封锁私网地址（国家缺失），而无法定位的地址（如无 IPv6 库时的 IPv6）会返回 `503`。若要仅放行白名单国家，请改写为 `not in [允许列表]`（同时匹配缺失）；若需放行无法定位的客户端，为 `DENY` 声明 `onMissing: nomatch`（[缺失的外部属性](../guide/security-model.md#missing-external-attributes)）。自定义提供者见[扩展 CoSec](../architecture/extending.md)。
 
 ## CORS {#cors}
 
-CoSec 自己不设置任何 `Access-Control-*` 头。浏览器客户端需要应用自己配置 CORS，而配置在哪里，决定了浏览器看到什么。
-预检请求是不带凭证的 `OPTIONS` 请求，所以在没有更多配置时，管道把它按动作 `http:OPTIONS`、匿名调用方来判定：除非有语句让匿名调用方做这件事，否则是 `401`。
-在 Spring MVC 和 WebFlux 上，应用自己的 CORS 配置（`@CrossOrigin`、`addCorsMappings`）运行在处理器映射中，位于 CoSec 的过滤器之后，
-所以默认情况下它没有机会回答预检请求。**应用声明了 `CorsConfigurationSource` bean 时，启动器会在 CoSec 之前注册一个 CORS 过滤器**
-（`STA-5`，见下），预检请求随即被回答，不再被判定。
+CoSec 本身不设置 `Access-Control-*` 响应头。浏览器预检请求是不带凭证的 `OPTIONS` 请求；若 CoSec 之前没有 CORS 过滤器，管道会将其按匿名 `http:OPTIONS` 求值（无放行语句即返回 `401`），而 Spring MVC/WebFlux 处理器映射级的 CORS（`@CrossOrigin`、`addCorsMappings`）运行在 CoSec 之后，既拦截不到预检，也无法为 CoSec 拒绝响应补充 CORS 头。
 
-| 栈 | 没有 `CorsConfigurationSource` bean 时的 CORS 处理 | 预检请求 | 被拒绝请求的 CORS 头 |
-|---|---|---|---|
-| Spring MVC | 在 `DispatcherServlet` 中，位于 CoSec 之后 | 由 CoSec 判定：`http:OPTIONS`，匿名时为 `401` | 没有：浏览器读不到问题体 |
-| WebFlux | 在处理器映射中，位于 `PipelineWebFilter` 之后 | 与 MVC 一样，由 CoSec 判定 | 没有 |
-| 网关 | `spring.cloud.gateway.server.webflux.globalcors`，路由匹配时，在网关过滤器之前 | 由网关回应，从不判定 | 在 CoSec 回答之前加上 |
+**声明一个 `CorsConfigurationSource` bean**（WebMVC 或 WebFlux），starter 就会自动在 CoSec 之前注册 CORS 过滤器，直接应答预检请求并为拒绝响应附加 CORS 头：
 
-浏览器能接受什么，在 Tomcat（MVC）和 Reactor Netty（WebFlux）上用一个预检请求和一个跨域 `GET` 试过：
-
-| 配置 | 预检请求 | 被拒绝的请求（`401`） |
+| 配置方式 | 预检请求（`OPTIONS` + `Origin` + `Access-Control-Request-Method`） | 被拒绝的请求（`401`） |
 |---|---|---|
-| 什么都没有 | `401`，没有 CORS 头：浏览器拦下请求 | 没有 CORS 头 |
-| 一条让任何人做 `http:OPTIONS` 的语句，**没有** CORS 配置 | `200`，但**没有** `Access-Control-*` 头：浏览器同样拦下 | 没有 CORS 头 |
-| 该语句加上 Spring 自己的 CORS 配置 | `200` 并带这些头，通过 CoSec 之后由 Spring 回答 | 仍然没有：只有被许可的请求带这些头 |
-| **一个 `CorsConfigurationSource` bean**（启动器的过滤器），或任何在 CoSec 之前的 CORS 过滤器 | `200` 并带这些头，任何路径都一样，既不被判定，也不会到达 CoSec 或处理器 | 同样带 CORS 头，脚本能读到这个 `401` 和它的 problem |
+| 无配置 | `401`，无 CORS 头（浏览器拦截） | 无 CORS 头 |
+| 放行匿名 `http:OPTIONS` 的语句，但无 CORS 配置 | `200`，无 `Access-Control-*` 头（浏览器同样拦截） | 无 CORS 头 |
+| 上述语句 + 处理器级 CORS（`@CrossOrigin` / `addCorsMappings`） | `200` 且带 CORS 头 | 无 CORS 头（脚本无法读取 problem 响应体） |
+| **`CorsConfigurationSource` bean**（starter 过滤器）或网关 `globalcors` | 任意路径均返回 `200` 及 CORS 头，不经过 CoSec 管道 | 同样带 CORS 头，脚本可读取拒绝详情 |
 
-允许 `http:OPTIONS` 的语句只是让预检请求通过 CoSec：它不是 CORS 配置，仍然需要别的东西来设置这些头。CoSec 之前的过滤器，是同时服务预检请求和拒绝响应的做法，
-各个栈上的安排是一样的：
-
-- **Spring MVC 和 WebFlux，用启动器：** 声明所在栈的 source，这个 bean 就是开关（没有属性）。WebFlux 上是
-  `org.springframework.web.cors.reactive.CorsConfigurationSource`，Spring MVC 上是 `org.springframework.web.cors.CorsConfigurationSource`；
-  Spring MVC 自己的 `HandlerMappingIntrospector` 也是一个，但不算。启动器注册顺序为 `999` 的 `OrderedCorsWebFilter`，正好在 `PipelineWebFilter`
-  （`1000`）之前；或者在 CoSec 的 servlet 过滤器前一位注册 `CorsFilter`（顺序 `-10000`，与 Boot 的 hidden-method 过滤器同位，后者只作用于 `POST`）。
-  应用自己声明了 `CorsFilter` 或 `CorsWebFilter` 时，启动器不注册：那一个由应用自己排顺序。
+- **Spring MVC 与 WebFlux：** 声明 `org.springframework.web.cors.CorsConfigurationSource`（MVC，排除 Spring 自带的 `HandlerMappingIntrospector`）或 `org.springframework.web.cors.reactive.CorsConfigurationSource`（WebFlux）。starter 会自动在 `PipelineWebFilter`（`1000`）前注册 `OrderedCorsWebFilter`（`999`），或在 `PipelineServletFilter`（`-9999`）前注册 `CorsFilter`（`-10000`）。若应用自行声明了 `CorsFilter` 或 `CorsWebFilter` bean，starter 不再重复注册，顺序由应用自理。
+- **Spring Cloud Gateway：** 配置 `spring.cloud.gateway.server.webflux.globalcors`，它会在路由匹配阶段先于 `PipelineGatewayFilter` 生效。
 
 ```kotlin
 @Bean
@@ -356,22 +326,13 @@ fun corsConfigurationSource(): CorsConfigurationSource = UrlBasedCorsConfigurati
 }
 ```
 
-- **网关：** `globalcors`，网关在自己的过滤器之前应用它。
+启用 starter 的 CORS 过滤器后：
 
-过滤器对管道意味着什么（`STA-5`）：
+- **预检请求**由过滤器直接依据 `CorsConfigurationSource` 应答，不进入管道（不触发策略、限流、黑名单、审计或指标）。不带 `Access-Control-Request-Method` 的普通 `OPTIONS` 仍经管道决策。
+- **非预检请求**照常经管道决策，所有响应（包括拒绝）均附加 CORS 头。未被允许的 origin 会在进入管道前被过滤器以普通 `403` 拒绝（无 problem 响应体、`CoSec-Request-Id` 或决策事件）。
+- 将浏览器所需的所有 origin、方法和请求头写入 `CorsConfigurationSource`：`@CrossOrigin` 与 `addCorsMappings` 仅对预检后的实际请求生效。需允许 `Authorization`、`Content-Type`、`CoSec-Device-Id`、`CoSec-Space-Id`、`CoSec-Request-Id`，并暴露 `CoSec-Request-Id`、`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset`、`Retry-After`（[客户端 CORS](./clients.md#cors)）。
 
-- **预检请求**（带 `Origin` 和 `Access-Control-Request-Method` 的 `OPTIONS`）仅凭 source 由过滤器回答，不被判定：策略、限流、黑名单、审计、判定事件和指标都看不到它。
-  没有 `Access-Control-Request-Method` 的 `OPTIONS` 不是预检请求，照旧被判定。
-- **不是预检的请求**照旧被判定，每个响应（包括拒绝）都带 CORS 头。source 不允许的 origin 由过滤器在管道之前用一个普通的 `403` 拒绝：没有 problem 体、
-  没有 `CoSec-Request-Id`、没有判定事件。
-- **`@CrossOrigin` 和 `addCorsMappings`** 作用于预检之后的那个请求，不作用于预检请求：把浏览器会用到的每个 origin、方法和请求头都写进这个 bean。
-- **没有这个 bean** 时什么都不变：不注册过滤器，第一张表就是描述。
-
-过滤器背后的配置要允许客户端发送的请求头（`Authorization`、`Content-Type`、`CoSec-Device-Id`、`CoSec-Space-Id`、`CoSec-Request-Id`），并暴露客户端要读的响应头
-（`CoSec-Request-Id`、`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset`、`Retry-After`）：浏览器只把 CORS 安全响应头和被暴露的响应头交给脚本。
-客户端一侧见[构建客户端](./clients.md#cors)。
-
-下面的场景判定表中第二行的语句，以及没有它的文档：
+以下场景展示了策略层对 `http:OPTIONS` 的处理（有/无放行语句）：
 
 <<< @/examples/clients/scenarios/a-preflight-is-permitted-where-a-statement-says-so.json [scenarios/a-preflight-is-permitted-where-a-statement-says-so.json]
 
@@ -379,13 +340,13 @@ fun corsConfigurationSource(): CorsConfigurationSource = UrlBasedCorsConfigurati
 
 ## 网关 {#gateway}
 
-在 Spring Cloud Gateway 上，`PipelineGatewayFilter` 在任何路由过滤器运行之前授权请求。它与 WebFlux 过滤器有三点不同：
+在 Spring Cloud Gateway 上，`PipelineGatewayFilter` 先于所有路由过滤器授权经路由的请求。与 `PipelineWebFilter` 的区别：
 
-- 它只作用于网关路由：没有路由匹配的请求，以及网关自己的 actuator 端点，都不经 CoSec 授权，因此在应用端口上暴露了 `health` 以外 actuator 端点的网关无法启动（[网关上的 actuator](#actuator-on-a-gateway)）；
-- 它不加载路由映射，因此每个请求都是 `http:path:<path>` 上的 `http:<METHOD>`（`HEAD` 为 `http:GET`）；
-- 它把结果中的 `CoSec-Request-Id` 转发给下游服务，替换客户端发送的任何值，使后端日志与网关共享同一个请求 id。Permit 时它还把校验过的身份转发给接收身份的路由（[转发身份](#forwarding-the-identity)），并且除非设置了 `cosec.gateway.identity.forward-authorization=true`，它会移除客户端的凭证，无论它在请求头、查询参数还是 cookie 中。
+- 仅作用于网关路由；未匹配任何路由的请求及网关自身的 Actuator 端点不经它处理，因此在应用端口暴露 `health` 以外的 Actuator 端点会阻止启动（[网关上的 actuator](#actuator-on-a-gateway)）。
+- 不加载路由映射，所有请求均为 `http:path:<path>` 上的 `http:<METHOD>`（`HEAD` 为 `http:GET`）。
+- 向下游转发管道的 `CoSec-Request-Id`（覆盖客户端传值），在 `Permit` 时向接收身份的路由转发 `CoSec-Identity`（[转发身份](#forwarding-the-identity)），并在未开启 `cosec.gateway.identity.forward-authorization=true` 时剥离请求头、查询参数与 Cookie 中的所有客户端凭证。
 
-**路由的应用。** 路由元数据 `cosec-app-id` 指定该路由上请求所属的应用，优先于 `cosec.authorization.scope.app-id`：在这条路由上，声明了其他应用或未声明应用的凭证被拒绝（`403` `scope-rejected`），属于路由应用的凭证获得该应用的角色绑定和 DENY（[应用](./authentication.md#apps)）。一个网关面向多个应用时，为每条路由指定它的应用；原因见[信任边界](../guide/security-model.md#trust-boundaries)。它的值必须是字符串：数字、布尔值、列表或映射不会按其文本读取，因此名为 `2024` 的应用要写成 `cosec-app-id: "2024"`。`cosec-app-id` 不是字符串、或不是合法应用 id 时，该路由的每个请求都会失败（`500`）。
+**路由级应用。** 路由元数据 `cosec-app-id` 优先于 `cosec.authorization.scope.app-id` 指定该路由所属应用，拒绝应用不匹配的凭证（`403` `scope-rejected`）并启用对应应用的角色绑定与 `DENY`（[应用](./authentication.md#apps)、[信任边界](../guide/security-model.md#trust-boundaries)）。其值必须为字符串（纯数字应用名须加引号如 `"2024"`）；非字符串或非法应用 id 会使该路由的所有请求返回 `500`。
 
 ```yaml
 spring:
@@ -402,67 +363,70 @@ spring:
                 cosec-app-id: billing
 ```
 
-网关后面的服务要么信任网关转发的身份（[网关之后的服务](#services-behind-the-gateway)），要么运行自己的管道并再次校验令牌（[网关之后](./authentication.md#behind-a-gateway)）。
+下游服务既可信任网关转发的身份（[网关之后的服务](#services-behind-the-gateway)），也可运行自己的执行管道重新校验令牌（[网关之后](./authentication.md#behind-a-gateway)）。
 
-**开箱即用的网关。** `cosec-gateway-server` 是一个集成了 CoSec、从 Redis 读取文档的 Spring Cloud Gateway 应用，以容器镜像发布：
+**开箱即用的网关。** `cosec-gateway-server` 已发布镜像 `ahoowang/cosec-gateway:<version>` 与 `ghcr.io/ahoo-wang/cosec-gateway`：
 
 ```bash
 docker run -p 8080:8080 -e SPRING_DATA_REDIS_URL=redis://redis:6379 -e COSEC_JWT_SECRET=... ahoowang/cosec-gateway:<version>
 ```
 
-镜像同时以 `ghcr.io/ahoo-wang/cosec-gateway` 发布。请先发布它的平台文档（[快速开始](../guide/quick-start.md#publish-the-platform-document)）；在此之前每个经路由的请求都是 `503`。路由和 CoSec 通过标准 Spring 配置设置；镜像读取 `config/application.yaml`，默认值在 jar 中，见 [`application.yaml`](https://github.com/Ahoo-Wang/CoSec/blob/main/platform/gateway-server/src/main/resources/application.yaml)；挂载的 `config/application.yaml` 被追加读取并逐 key 覆盖。Kubernetes 的 Kustomize 清单在 [`k8s/`](https://github.com/Ahoo-Wang/CoSec/tree/main/k8s) 中：用于试用 CoSec 的 `dev` overlay，和作为起点的 `production` overlay（[Kubernetes](../operations/deployment.md#kubernetes)）。镜像把 actuator 放在管理端口（`8081`：`health` 和 `prometheus`），从不放在网关的端口上，探针 `/livez` 和 `/readyz` 在网关自己的端口上。
+请先发布平台文档（[快速开始](../guide/quick-start.md#publish-the-platform-document)），否则所有路由请求返回 `503`。默认配置见 [`application.yaml`](https://github.com/Ahoo-Wang/CoSec/blob/main/platform/gateway-server/src/main/resources/application.yaml)（挂载的 `config/application.yaml` 逐键覆盖），Kubernetes Kustomize 清单见 [`k8s/`](https://github.com/Ahoo-Wang/CoSec/tree/main/k8s)（[Kubernetes](../operations/deployment.md#kubernetes)）。镜像在管理端口 `8081` 暴露 `health` 与 `prometheus`，在网关端口提供 `/livez` 与 `/readyz`。
 
 ### 应用上的 actuator {#actuator-on-an-application}
 
-在应用（WebFlux 或 WebMvc）上，actuator 端点与其他请求一样：CoSec 的过滤器所在之处，没有任何路径不经策略就放行，第一份平台文档安装之前每个请求都是 `503`。过滤器管辖什么，取决于是哪个服务器，在 WebFlux 上还取决于它运行的是什么（`STA-4`；各格由 `ManagementPortTest` 在真实服务器上断言，转发身份那一行由 `ControlServerTest` 断言）：
+在 CoSec 过滤器覆盖的范围内，Actuator 端点与普通请求无异（首个平台文档加载前为 `503`，之后受策略管控）。具体覆盖范围取决于技术栈与端口布局：
 
-| 服务器 | 应用端口 | 独立的 `management.server.port` |
+| 服务器 | 应用端口 | 独立 `management.server.port` |
 |---|---|---|
-| WebFlux，做判定的管道（`enforce` 且 `caller: credential`） | 经 CoSec：第一份平台文档之前探针是 `503`，之后匿名调用方是 `401` | 同样经 CoSec：Spring Boot 的管理服务器会收集应用的 `WebFilter` 和 `RouterFunction`，所以管道在它前面，应用自己的函数式路由在那里提供，经过它（应用的控制器是 `404`）；CoSec 自己的路由，控制 API 和登录路由，在那里是 `404`（`CTL-69`）。绝不要用 HTTP 探测它：给它 `tcpSocket` 探针 |
-| WebFlux，转发身份的闸门（`gateway` 模式，或 `caller: forwarded-identity`，如控制面镜像） | CoSec 的闸门，与管理端口相同 | 同样是 CoSec 的闸门，按上面的方式收集：不带 `CoSec-Identity` 的请求按匿名通过，闸门什么也不判定，所以探针按 Spring 自己的方式回答（存活 `200`；在持有文档的宿主上，如控制面镜像，文档安装之前就绪为 `503`；`gateway` 模式的服务不持有文档，就绪也不等待文档）；畸形、重复、超大或过期的身份头，或宿主不认识的 `crit`，仍然被拒绝（`400`、`401`、`503`）。这里可以用 HTTP 探测；CoSec 自己的路由在那里是 `404`（`CTL-69`） |
-| WebMvc | 经 CoSec，同 WebFlux | 不经 CoSec：actuator 的端点是 Spring 自己的（存活 `200`；就绪在文档安装之前是 `503`，之后 `200`），控制器、函数式路由、控制 API 和登录路由都是 `404` |
-| 网关（[单独一节](#actuator-on-a-gateway)） | 只有网关的路由 | 不经 CoSec：actuator 的端点是 Spring 自己的，网关的路由不在那里提供；控制 API 也不在 |
+| WebFlux，执行策略（`enforce` + `caller: credential`） | 经 CoSec（首份平台文档前 `503`，之后匿名 `401`） | 同样经 CoSec：Spring Boot 管理服务器会收集应用的 `WebFilter` 与 `RouterFunction`（控制器返回 `404`）；CoSec 自带的控制/登录路由返回 `404`。请使用 `tcpSocket` 探针，切勿用 HTTP 探测。 |
+| WebFlux，转发身份闸门（`gateway` 模式或 `caller: forwarded-identity`，如控制面镜像） | 经 CoSec 身份闸门 | 同样经闸门：不带 `CoSec-Identity` 的请求以匿名放行，Spring 探针正常应答（存活 `200`；持有文档的宿主就绪前为 `503`，`gateway` 模式立即就绪）。非法/过期/含未知 `crit` 的身份头仍会被拒（`400`/`401`/`503`）。CoSec 自带路由返回 `404`。 |
+| WebMvc | 经 CoSec | 不经 CoSec：Actuator 为 Spring 原生响应（存活 `200`，文档加载前就绪为 `503`，之后 `200`）；应用控制器、函数式路由、控制 API 与登录路由均返回 `404`。 |
+| 网关（[网关上的 actuator](#actuator-on-a-gateway)） | 仅网关路由 | 不经 CoSec：Actuator 为 Spring 原生响应；不提供网关路由与控制 API。 |
 
-只有一个端口，或 `management.server.port` 与应用端口相同时，每一行都是应用端口那一列。
+单端口或 `management.server.port` 与 `server.port` 相同时，所有行均按“应用端口”列行为运行。
 
-- **通过 HTTP 的就绪探针需要一条语句。** 平台文档安装之后，匿名探针得到 `401`，除非有一条语句允许它的路径。下面这条允许任何人对两个探针路径发 `GET`，actuator 的其他部分都不允许：
+- **HTTP 就绪探针需策略放行：** Spring Boot 4 默认开启探针（`management.endpoint.health.probes.enabled=true`）。用以下策略允许匿名 `GET` 探针路径（首个平台文档发布前仍返回 `503`）：
 
   <<< @/examples/probes/documents/platform.json [probes policy and binding]
 
-  第一份文档发布之前，探针仍然回答 `503`，这正是“未就绪”该有的回答。Spring Boot 4 在任何平台上都提供探针：`management.endpoint.health.probes.enabled` 默认为 `true`。
-- **存活与启动探针不能依赖平台文档。** 应用的应用端口上的 HTTP 存活探针在第一份文档发布之前回答 `503`，kubelet 会在它能就绪之前就重启 pod。WebMvc 上把它指向管理端口，它不经 CoSec。WebFlux 的管理端口同样经 CoSec，所以对应用端口使用 `tcpSocket` 探针。
-- **管理端口不只是 actuator。** 在 WebFlux 上，Spring Boot 的管理服务器也提供应用自己的 `RouterFunction`，在 CoSec 的管道之后（`STA-4`）。这是 Spring Boot 的行为，不由 CoSec 改变：不该在那里应答某条路由的应用，自己检查端口，而且不要用 `ServerHttpRequest.localAddress`：转发头会把它改写成调用方发来的值（Reactor Netty 上的 `X-Forwarded-Port`，在 Kubernetes 上不需要任何设置；Spring 的 `ForwardedHeaderTransformer` 下的 `Forwarded: by=`）。请读服务器自己的请求，在 Reactor Netty 上是 `HttpServerRequest.connectionHostAddress()`。CoSec 自己的路由只在应用端口上应答（控制 API 还有它的服务端口）：在宿主的任何其他端口上，包括管理端口，它们都是 `404`（`CTL-69`），因为相信所述身份的宿主，否则会把控制 API 提供给任何能访问该端口的人。CoSec 从连接读出端口，所以请求的任何头都改变不了它。包装请求的 `WebFilter` 必须继承 `ServerHttpRequestDecorator` 或使用 `request.mutate()`：换成别的请求类型，CoSec 就看不出端口，会对自己的路由答 `404`，并记一条 `WARN`。
-- **管理端口上不经 CoSec 的内容由网络保护**，与网关相同：只在那里暴露你愿意让能访问该端口的任何人访问的东西。
+- **存活/启动探针不得依赖文档：** 执行策略的应用端口在首份文档发布前对 HTTP 存活探针返回 `503`，会导致 kubelet 循环重启。WebMvc 请指向管理端口，WebFlux 请在应用端口使用 `tcpSocket` 探针。
+- **WebFlux 管理端口会暴露 `RouterFunction`：** Spring Boot 会在管理端口上于 CoSec 管道之后提供应用自己的 `RouterFunction`。若某函数式路由不应在管理端口响应，请检查底层连接端口（Reactor Netty 为 `HttpServerRequest.connectionHostAddress()`），切勿读取可被转发头改写的 `ServerHttpRequest.localAddress`。CoSec 自带的控制与登录路由均校验连接端口，在其他端口一律返回 `404`（包装请求的自定义 `WebFilter` 必须继承 `ServerHttpRequestDecorator` 或使用 `request.mutate()`，否则 CoSec 无法识别端口，自带路由返回 `404` 并记录 `WARN`）。
+- **不经 CoSec 的管理端口须依靠网络隔离：** 仅暴露允许触达该端口的调用方访问的内容。
 
 ### 网关自己的处理器 {#the-gateways-own-handlers}
 
-网关过滤器决策网关路由。应用自己的控制器或函数式路由（`RouterFunction` bean）映射在所有网关路由之前（Spring WebFlux 的注解控制器映射顺序为 `0`，router-function 映射为 `-1`，网关的路由映射为 `1`），所以对它们的请求不经任何 CoSec 决策就被应答：没有认证、没有策略、没有限流。应用自己的 `HandlerMapping` bean（比如 WebSocket 端点的 `SimpleUrlHandlerMapping`）映射的请求也一样，无论它排在网关路由之前还是之后：它由网关应用自己提供。Spring 的、网关的和 actuator 的映射不算应用的。所以在 enforce 模式下，带有这类应用自己处理器的网关宿主不会启动，信息里逐个指明它们（`STA-13`，[信息](../operations/troubleshooting.md#startup-fails-on-the-gateways-own-handlers)）。把这些处理器移到网关之后的服务中，由路由来决策；或者把由其他手段保护的那些按 bean 名列在 `cosec.gateway.unprotected-handlers` 中：这是一项声明，说明 CoSec 不决策它们，启动时会用一行 INFO 复述。带 `*` 的名字会被拒绝，因为每个不经决策就提供的处理器都要点名；对不上任何处理器的名字被忽略。
+`PipelineGatewayFilter` 仅决策网关路由。应用自身的控制器（顺序 `0`）、`RouterFunction` bean（顺序 `-1`）以及自定义 `HandlerMapping` bean（如 WebSocket 的 `SimpleUrlHandlerMapping`）会绕过网关路由（顺序 `1`）由网关直接应答，未经任何 CoSec 授权。
+
+在 `enforce` 模式下，带有此类应用自建处理器的网关宿主会启动失败并逐一列出（[故障排查](../operations/troubleshooting.md#startup-fails-on-the-gateways-own-handlers)）。请将它们迁至网关后的服务由路由保护，或在 `cosec.gateway.unprotected-handlers` 中显式列出已由其他机制保护的 bean 名称（启动时以 `INFO` 记录；拒绝 `*` 通配符；未匹配的名称忽略）。
 
 ### 网关上的 actuator {#actuator-on-a-gateway}
 
-网关过滤器授权的是网关的路由，因此网关自己的 actuator 端点不受 CoSec 管辖。它们暴露在应用端口上时，任何能访问网关的人都能访问；`gateway` 端点甚至能修改路由，任何人都可以把用户请求的路由连同他们的身份指向自己选择的主机。所以，按策略决策的网关宿主在应用端口上通过 HTTP 暴露了 `health` 以外的 actuator 端点时（`management.server.port` 未设置，或与 `server.port` 相同），无法启动（`STA-2`；[故障排查](../operations/troubleshooting.md#startup-fails-on-an-exposed-actuator-endpoint)）。
+因 `PipelineGatewayFilter` 只覆盖网关路由，暴露在应用端口的 Actuator 端点不受 CoSec 保护，而 `gateway` 端点甚至可以改写路由、将用户身份导向攻击者主机。因此执行策略的网关若在应用端口上暴露 `health` 以外的 HTTP Actuator 端点（`management.server.port` 未设置或等于 `server.port`），将拒绝启动（[故障排查](../operations/troubleshooting.md#startup-fails-on-an-exposed-actuator-endpoint)）。
 
-- 用 `management.server.port` 把 actuator 放到单独的端口上，并置于网络策略之后；在那里可以暴露任何端点。给这个端口一个确定的号码：用随机端口（`0`）时，Spring Cloud Gateway 分辨不出管理端口，会在那里也提供它的路由，由 CoSec 像在应用端口上一样授权。
-- 或者只暴露 `health`（`management.endpoints.web.exposure.include`，也是 Spring Boot 的默认值）。
-- 或者在 `cosec.gateway.unprotected-endpoints` 中列出应用端口上已由其他手段保护的端点。它从不接受 `gateway`。
+任选以下方案之一：
+
+- 使用固定且网络隔离的 `management.server.port`（切勿设为随机端口 `0`，否则 Spring Cloud Gateway 会在管理端口也提供网关路由）。
+- 通过 `management.endpoints.web.exposure.include` 仅暴露 `health`（Spring Boot 默认值）。
+- 在 `cosec.gateway.unprotected-endpoints` 中声明已由外部保护的端点（永不接受 `gateway`）。
 
 ### 过滤器顺序 {#filter-order}
 
-`cosec-gateway` 注册了三个具有固定顺序契约的过滤器：
+`cosec-gateway` 注册三个具有固定顺序契约的过滤器：
 
 | 过滤器 | 类型 | 顺序 | 职责 |
 |---|---|---|---|
-| `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | 先于其他任何过滤器，无条件剥离客户端发来的 `CoSec-Identity`，无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置。 |
+| `IdentityStripFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE` | 先于其他任何过滤器，无条件剥离客户端发来的 `CoSec-Identity`，无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何配置。 |
 | `PipelineGatewayFilter` | `GlobalFilter` | `Ordered.HIGHEST_PRECEDENCE + 10` | 严格先于 Spring Cloud Gateway 的 `RouteToRequestUrlFilter`（`10000`）和 `ReactiveLoadBalancerClientFilter`（`10150`）授权请求，剥离凭证（除非 `forward-authorization=true`）与方法覆盖头，绑定已校验的 `SecurityContext`（[访问安全上下文](#accessing-the-security-context)），并设置 `CoSec-Request-Id` 与 `CoSec-Identity`。 |
-| `IdentityHeadersFilter` | `HttpHeadersFilter`（`REQUEST`） | 最后一跳（路由过滤器） | 在所有全局与路由过滤器之后、Netty 或 WebSocket 构建出站请求时运行，确保后端只收到管道转发的 `CoSec-Identity` 值，或不带该请求头；网关负责的请求头的其他写法（`CoSec_Identity`）也不会发出去。 |
+| `IdentityHeadersFilter` | `HttpHeadersFilter`（`REQUEST`） | 最后一跳（路由过滤器） | 在所有全局与路由过滤器之后、Netty 或 WebSocket 构建出站请求时运行，确保后端只收到管道转发的 `CoSec-Identity`（或不带该头），并剥离 CoSec 负责请求头的其他分隔符写法（如 `CoSec_Identity`）。 |
 
-由于 `PipelineGatewayFilter` 运行在路由解析与负载均衡之前，未认证（`401`）、被拒绝（`403`）和触发限流（`429`）的请求会在此立即短路，绝不会到达任何下游 `GatewayFilter` 或负载均衡器。
+由于 `PipelineGatewayFilter` 运行在路由解析与负载均衡之前，`401`、`403` 与 `429` 会立即短路返回，绝不会进入下游 `GatewayFilter` 或负载均衡器。
 
 ### 转发身份 {#forwarding-the-identity}
 
-对已认证主体的 Permit，网关在 `CoSec-Identity` 请求头中告诉接收身份的路由的下游服务它校验了谁。这样服务自己不需要密钥、key、文档或 Redis。默认开启（`cosec.gateway.identity.enabled`）。
+对已认证主体的 `Permit`，网关默认通过 `CoSec-Identity` 头向符合条件的下游路由转发已校验身份（`cosec.gateway.identity.enabled` 默认开启），下游服务无需自备 JWT 密钥、策略文档或 Redis。
 
-**哪些路由接收身份。** 元数据为 `cosec-identity: true` 的路由；没有该元数据时，URI scheme 为 `lb` 的已注册服务路由（`lb://`、`lb:http://`、`lb:https://` 或 `lb:ws://`）：运行服务发现中注册服务的人在你的信任边界之内。转发判定基于匹配到的路由，不受下游负载均衡器改写目标 URI 的影响。其他路由都不接收身份，运行时新增的路由也一样，其后端看到的是匿名请求：指向你自己服务的 `http://` 或 `https://` 路由需要 `cosec-identity: true`。`cosec-identity: false` 让任何路由都不接收身份，`lb://` 路由也一样；`true` 以外的任何值都按 `false` 处理：
+**接收身份的路由。** 元数据声明 `cosec-identity: true` 的路由，或未声明该元数据且 URI scheme 为 `lb` 的已注册内部服务路由（`lb://`、`lb:http://`、`lb:https://`、`lb:ws://` 或 `lb:wss://`）会接收身份。判定依据匹配到的路由本身，不受负载均衡器后续改写目标 URI 影响。其他路由（含运行时动态添加的路由）均不接收身份；设置 `cosec-identity: false`（或 `true` 以外的任意值）可在包括 `lb://` 在内的任意路由上禁止转发：
 
 ```yaml
 spring:
@@ -478,122 +442,111 @@ spring:
               metadata:
                 cosec-identity: true
             - id: partner
-              uri: https://partner.example.com   # 没有元数据：不接收身份
+              uri: https://partner.example.com   # 无元数据：不接收身份
               predicates:
                 - Path=/partner/**
 ```
 
-**客户端无法伪造它。** 每个网关宿主都会在任何其他过滤器运行之前移除客户端发送的 `CoSec-Identity`（`IdentityStripFilter`），并在最后一跳、所有路由过滤器之后再移除一次（`IdentityHeadersFilter`；[过滤器顺序](#filter-order)），只发送管道为这条路由转发的值。无论 `cosec.pipeline.mode` 或 `cosec.enabled` 如何设置，两者都会运行，因此添加该请求头的路由过滤器也无法转发身份。按策略决策（`cosec.pipeline.mode=enforce`）的 WebFlux 或 Spring MVC 宿主也会在处理器看到请求之前移除它，因此调用网关之后服务的服务无法转递客户端写的身份。读取 `http.header.cosec-identity` 的条件无法编译。
+**防伪造。** `IdentityStripFilter` 在最前剥离客户端发来的 `CoSec-Identity`，`IdentityHeadersFilter` 在最后一跳确保只有管道写入的值（或无值）发往后端——即便 `cosec.enabled=false` 或某路由过滤器试图添加该头也是如此。执行策略的 WebFlux/WebMvc 宿主同样会在处理器前剥离 `CoSec-Identity`。引用 `http.header.cosec-identity` 的条件无法编译。
 
-**不转发身份的情况**：匿名的 Permit、被拒绝的请求、不接收身份的路由、认证器没有给出凭证的主体（CoSec 的令牌和 API key 认证器总会给出），或设置了 `cosec.gateway.identity.enabled=false`。
+**不转发身份的情形：** 匿名 `Permit`、被拒绝的请求、不接收身份的路由、认证器未给出凭证的主体（CoSec 的令牌与 API key 认证器总会给出），或 `cosec.gateway.identity.enabled=false`。
 
-**由路由决定，而不是最终的 URL。** 请求是否接收身份，按它的路由来读：路由的元数据，或它的 `lb://` URI。之后改写 URL 的路由过滤器（Spring Cloud Gateway 的 `RequestHeaderToRequestUri`，其 URL 来自客户端的头；`SetRequestUri`；或你自己的过滤器）会把身份、以及开启 `forward-authorization` 时的凭证，发往 URL 现在指向的任何地方。不要把这类过滤器与接收身份的路由一起使用。
+**路由与过滤器注意事项：**
 
-**第二条路由单独判定**（`IDN-7`、`PIP-31`）。熔断器的 `fallbackUri: forward:/...`，以及 URI 为 `forward:` 的路由，会让 Spring Cloud Gateway 把请求再送过第二条路由。这条路由会重新判定，绝不会收到第一条路由的身份。此时网关已经移除了调用方的凭证，所以请求在那里是匿名的，`lb://` 的降级路由也收不到 `CoSec-Identity`。有两种例外：第一条路由接收身份且打开了 `forward-authorization`；或者第一条路由的过滤器自己设置了凭证，第二条路由就按这个凭证的主人判定。
+- **由路由决定而非改写后的 URL：** 切勿在接收身份的路由上叠加改写目标 URL 的过滤器（如 `RequestHeaderToRequestUri`、`SetRequestUri`），否则身份（及 `forward-authorization` 下的凭证）会被发往改写后的目标地址。
+- **第二条路由（`forward:` / `CircuitBreaker` 降级）：** 会经管道重新决策且绝不继承第一条路由的身份。由于凭证已被剥离，第二条路由会视作匿名请求（哪怕是 `lb://` 降级路由），除非第一条路由同时满足接收身份且开启 `forward-authorization`，或过滤器自行写入凭证。第二条路由接管后将禁止重发第一条路由：请将 `Retry` 写在被转发的目标路由上（写在 `forward:` 路由上重试会返回 `500`），并将 `CircuitBreaker` 排在 `Retry` 之前（默认过滤器中的 `Retry` 请迁至具体路由）。注意 `fn:` / `stream:` 路由不执行 `HttpHeadersFilter`，自定义过滤器必须使用 `exchange.mutate()` 或 `ServerWebExchangeDecorator`，不可替换为无关的 `ServerWebExchange` 实现。
+- **请求头变体写法：** 最后一跳的 `IdentityHeadersFilter` 还会剥离 `CoSec-Identity`、`CoSec-Request-Id`、`CoSec-Space-Id`、`CoSec-Device-Id`、API key 头以及方法覆盖头（`X-HTTP-Method-Override`、`X-HTTP-Method`、`X-Method-Override`）将 `-` 换为其他字符的写法（如 `CoSec_Identity`、`X_API_Key`、`X_HTTP_Method_Override`），防止 CGI 风格后端折叠头名（`cosec.enabled=false` 时仅处理 `CoSec-Identity`）。其他头（如 `X-Forwarded-For`）保持原样；未指定顺序的第三方 `HttpHeadersFilter` 可能排在 CoSec 之后。
+- **响应缓存（`LocalResponseCache`）：** 因 CoSec 在缓存前已剥离 `Authorization` 与 Cookie，CoSec 会将租户、主体、凭证、应用、空间与角色（在第二条路由上叠加第一条路由的调用方）并入所有路由的缓存键。匿名调用方共享缓存，无凭证 id 的主体不共享。每次请求仍先经 CoSec 决策，命中缓存时返回缓存中保留的响应头（含原 `CoSec-Request-Id` 与 `RateLimit-*`）。手动构造 `ResponseCacheManagerFactory` 时，请传入 CoSec 的 `CacheKeyGenerator` bean。
+- **查询/表单 `_method` 参数：** 网关剥离方法覆盖头，但 `_method` 参数仍会透传至后端。网关后的 CoSec 服务启动时会拒绝 Spring 隐藏方法过滤器；其他后端请保持 `spring.mvc.hiddenmethod.filter.enabled=false`（默认）。
 
-第二条路由接手之后，网关不再发送第一条路由的请求：重复发送会到第二条路由，哪怕 CoSec 已经拒绝了它。所以：
-
-- **`Retry` 写在 URI 为 `forward:` 的路由上**，重试时以 `500` 结束。请把它写在被转发到的那条路由上。
-- **`Retry` 写在 `CircuitBreaker` 前面**，降级之后的重试不会再到第一个后端：熔断器多记一次失败，再降级一次，并重新判定。请把 `CircuitBreaker` 写在 `Retry` 前面。`Retry` 是第一个默认过滤器时，它会排在每个熔断器之前：请把它移到各条路由里。
-- **有两种情形不在保护之内：** `fn:` 和 `stream:` 路由，它们不运行 `HttpHeadersFilter`；以及把自己的 `ServerWebExchange` 类型传下去的过滤器。请用 `exchange.mutate()`，或继承 `ServerWebExchangeDecorator`。
-
-**这些请求头的其他写法不会发出去**（`PIP-31`）。把请求头转成 CGI 变量的服务器（Puma 上的 Rack、uWSGI、一些 PHP 和 Python 服务器）会把 `CoSec_Identity` 读成 `CoSec-Identity`。所以 `CoSec-Identity`、`CoSec-Request-Id`、`CoSec-Space-Id`、`CoSec-Device-Id`、API key 头和方法覆盖头，只要有 `-` 换成了别的字符，最后一跳就会移除它，不论是谁写的：路由的 `AddRequestHeader=X_API_Key, ...` 到不了后端，`X-API-Key` 可以。`cosec.enabled=false` 时只对 `CoSec-Identity` 这样做。CoSec 不动其他请求头，包括 `X-Forwarded-For` 和你自己的：会折叠名字的后端同样不能信任它们。其他库的自动配置带来的、没有指定顺序的 `HttpHeadersFilter` 可能在它之后运行，并以那个过滤器的结果为准。
-
-**缓存的响应只属于它的调用方**（`IDN-8`）。Spring Cloud Gateway 的 `LocalResponseCache` 靠 `Authorization` 请求头和 cookie 区分调用方，而 CoSec 在那之前已经移除了它们。所以 CoSec 把它判定的调用方加进缓存键：租户、主体、凭证、应用、空间和角色；每条路由都如此，不论它是否接收身份；在第二条路由上，还会加上第一条路由的调用方。匿名调用方共用一份响应。认证器没有给出凭证的主体不与任何请求共用。缓存作答之前，CoSec 仍会判定每个请求，但响应头是缓存里那一份的，包括生成它的那个请求的 `CoSec-Request-Id` 和 `RateLimit-*`。如果你自己构造 `ResponseCacheManagerFactory`，请把 `CacheKeyGenerator` bean 交给它，不要新建一个。
-
-**参数里的方法覆盖会到达后端。** 网关按请求行的方法判定，并去掉方法覆盖头（`PIP-31`），但 `_method` 查询参数或表单参数会被放过：`POST /orders/1?_method=DELETE` 按 `http:POST` 判定，而运行 Spring hidden-method 过滤器的后端会把它当作 `DELETE` 来处理。网关之后的 CoSec 服务在启动时拒绝这个过滤器（`STA-6`）；在其他后端里请关掉它（`spring.mvc.hiddenmethod.filter.enabled=false`，默认就是关的）。
-
-**它携带的内容。** 值是紧凑 JSON 的 base64url 编码（无填充），格式版本 1；JSON Schema 是 [`schema/8.0/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.0/cosec-identity.schema.json)。
+**格式。** 紧凑 JSON 的无填充 base64url 编码（版本 `1`，Schema 见 [`schema/8.1/cosec-identity.schema.json`](https://cosec.ahoo.me/schema/8.1/cosec-identity.schema.json)）：
 
 | 成员 | 内容 |
 |---|---|
 | `v` | `1`。 |
-| `tenant`、`sub` | 网关校验的租户和主体。 |
-| `scope` | `{app, space}`，即网关解析出的应用和空间。 |
-| `roles` | 主体在该空间中的角色，用裸名：决策所用的角色。这是作用域的角色，而不是令牌的全部角色（令牌的 `roles` 声明以 `role@space` 列出所有空间的角色）。 |
-| `memberships` | `{spaces, attachments}`（`IDN-39`）：主体另外还属于什么。`spaces` 按空间 id 列出它在其他每个空间中的角色（默认空间的 key 为空串），从不包含作用域自己的空间；`attachments` 是它附加的策略的 id，按其成员关系列出的顺序。网关总是写出，没有更多时为 `{"spaces":{},"attachments":[]}`：它的存在本身表示成员关系是全的。`HttpControlService` 转述请求的调用方时，只在它转述的身份写了它时才写（`IDN-42`）：任何一跳都不声称它没收到的东西。按身份做策略判定的宿主（`cosec.pipeline.caller=forwarded-identity`：控制面宿主、服务端口）拒绝没有它的请求头，并用它的全部内容判定，所以附加到主体的 DENY、或读取它在另一个空间所持角色（`subject.roles`）的 DENY，在那里和在网关一样生效。 |
-| `auth` | `{method, kind, jti, exp, iat, capped, session}`：主体的认证方式（`jwt` 和 `api-key` 是 CoSec 自带的；其他任何非空名称都按原样读取，因此使用其他认证器的网关也能工作，并且不决定任何事）、凭证属于谁（`kind`：`person`，其他任何值或没有时是工作负载的，从不审批、从不是信任根、没有 break-glass，`IDN-44`；CoSec 的写方总写它，把 `api-key` 或 `service` 凭证声明为人的请求头以 `400` 拒绝）、令牌的 `jti` 或 key 的 id、凭证的过期时间，以及凭证的签发时间（`iat`，凭证不说明时没有，且绝不晚于 `exp`）；`session` 只出现在 CoSec 自己的令牌（`jwt`）上：它的 `sid`、`auth_time`（用户登录的时间）和 `generation`，使网关之后的服务知道登录时间，并让那里的[租户切换](./authentication.md#switching-tenant-and-app)可以从它签发；`capped: true` 只出现在带角色上限的凭证上，此时在网关之后，主体绑定和附加策略同样不授予它任何东西（它们的 DENY 照样生效）。只有人的 `jwt` 能得到 break-glass，网关只为 CoSec 自己的令牌转发它。绝不包含凭证本身。 |
-| `iat` | 网关生成该请求头的时间，单位为 epoch 秒。 |
-| `rid` | 网关的请求 id。 |
-| `claims` | 只包含 `cosec.gateway.identity.claims` 中列出的主体属性（令牌的 `attributes` 声明；API key 只提供 `apiKeyId`）：字符串、布尔值和数字。`Byte`、`Short`、`Int`、`Long`，以及 `Long` 范围内的 `BigInteger` 作为整数传递；有限的 `Float` 或 `Double`，以及 `Double` 能精确表示的 `BigDecimal` 作为数字传递。 |
-| `crit` | 读方必须理解的成员的路径（`IDN-41`），例如 `"auth.kind"`。读方忽略它不认识的任何成员，不论在哪一层，除非这个列表点了它的名；点了名而它不认识的，以 `503` `unavailable` 拒绝，因为那是更新的版本写的。8.0 的写方都不写它：8.0 的每个成员都是 8.x 的每个读方认识的。 |
+| `tenant`、`sub` | 网关校验的租户与主体 id。 |
+| `scope` | 网关解析出的 `{app, space}`。 |
+| `roles` | 该空间中参与决策的裸角色名（非令牌中全部 `role@space`）。 |
+| `memberships` | `{spaces, attachments}`：主体在其余各空间的角色（默认空间键为 `""`，不重复 `scope.space`）及按成员关系顺序排列的附加策略 id。网关总是写出（无内容时为 `{"spaces":{},"attachments":[]}`）以证明完整性；`HttpControlService` 仅在收到时转述。按转发身份执行策略的宿主（`cosec.pipeline.caller=forwarded-identity`，如控制面宿主）强制要求 `memberships`，确保主体附加 `DENY` 与跨空间 `subject.roles` 检查与网关一致生效。 |
+| `auth` | `{method, kind, jti, exp, iat, capped, session}`：认证方式（`jwt`、`api-key` 或自定义非空名）、凭证种类 `kind`（`person`，其余或缺失视作工作负载——工作负载从不审批、非信任根、无 break-glass；将 `api-key` 或 `service` 标为 `person` 以 `400` 拒绝）、`jti` 或 key id、凭证 `exp` 及可选 `iat`（不晚于 `exp`）；仅 CoSec `jwt` 携带 `session`（`sid`、`auth_time`、`generation`，用于登录时间与[切换租户与应用](./authentication.md#switching-tenant-and-app)）；角色受限时带 `capped: true`（在下游同样屏蔽主体绑定与附加策略授权，保留 `DENY`）。仅 `person` 的 `jwt` 具备 break-glass。绝不含凭证本身。 |
+| `iat` | 网关生成该请求头的 epoch 秒时间。 |
+| `rid` | 网关的 `CoSec-Request-Id`。 |
+| `claims` | 仅包含 `cosec.gateway.identity.claims` 中列出的属性（来自令牌 `attributes` 或 API key 的 `apiKeyId`）：字符串、布尔值和精确 JSON 数字（`Byte`/`Short`/`Int`/`Long`、`Long` 范围内的 `BigInteger`、有限 `Float`/`Double`、可被 `Double` 精确表示的 `BigDecimal`）。 |
+| `crit` | 读取方必须理解的成员路径列表（如 `"auth.kind"`）。未列于此的未知成员会被忽略；列入 `crit` 且不认识的成员会导致失败即拒绝，返回 `503` `unavailable`。8.1 写入方不写此字段。 |
 
-它绝不携带令牌、API key、cookie 或其他请求头、策略的内容（只有主体所附加策略的 id）、匹配的语句、外部属性值或客户端 IP。
+绝不携带：令牌、API key、Cookie 或其他请求头、策略正文、命中语句、外部属性值或客户端 IP。
 
-**失败即拒绝。** 以下情况请求返回 `500` `internal-error` 并记录日志，不做任何截断：身份大于 `cosec.gateway.identity.max-size`（6 KB）；列出的某个声明不是字符串、布尔值或上述数字（头不能精确表示的数字、`NaN` 和无穷大都算），或长于 1024 个字符；凭证永不过期（例如没有 `expires-at` 的 [API key](./authentication.md#api-keys)）：服务无法为这样的身份设定边界。
+**编码失败即拒绝。** 若编码结果超过 `cosec.gateway.identity.max-size`（默认 6 KB）、所列声明类型不支持/数值无法精确表示/`NaN`/无穷大或超过 1024 字符，或凭证永不过期（如未设 `expires-at` 的 [API key](./authentication.md#api-keys)），网关返回 `500` `internal-error` 并记录日志，绝不截断。
 
-**凭证。** 网关不转发客户端的任何凭证，无论在请求头、查询参数还是 cookie 中：它从转发的每个请求中移除 `Authorization` 请求头、API key 请求头（`cosec.pipeline.api-key-header`，无论它把名称设成什么）、`authorization` 查询参数，以及（无论网关自己是否读取它，见 `cosec.pipeline.allow-cookie-token`）每个 `Cookie` 头中的 `authorization` cookie（名称比较不区分大小写；不再剩下任何 cookie 的头不发送），也从后续过滤器或 `forward:` 路由的处理器读取的 cookie 中移除它。因此被攻破的服务永远看不到可以拿回网关重放的令牌或 key。其他 cookie 原样转发，每个键值对逐字节不变；令牌的键值对连同一个 `;` 一起移除，因此不会留下空的键值对，只剩空键值对的头不发送。结果开头的空白会去掉，因为字段值不能以空白开头。开头的 `$Version` 键值对用 `,` 藏了令牌的头，或保留下来的 `$Version` 键值对会被挪到开头的头，整个移除，连同从它读出的 cookie，因为它的其他键值对会被读成别的样子。只有当后面的服务要再次校验令牌，或要代表用户调用其他 API 时，才设置 `cosec.gateway.identity.forward-authorization=true`：这时凭证发往本会接收身份的路由（`lb://`、`lb:http://`、`lb:https://` 或 `lb:ws://` 路由，或标为 `cosec-identity: true` 的路由），无论 `cosec.gateway.identity.enabled` 是否转发身份，不发往其他路由，并且只在管道接受了它们时：被拒绝的令牌（过期、吊销、无效）即使公开路由以匿名身份放行请求，也留在网关，所以再次校验令牌的服务永远看不到网关拒绝过的令牌。
+**凭证剥离。** 默认情况下，网关从所有转发请求中移除客户端凭证：`Authorization` 头、API key 头（`cosec.pipeline.api-key-header`）、`authorization` 查询参数，以及 `Cookie` 头（及后续过滤器或 `forward:` 处理器读取的 Cookie，不受 `cosec.pipeline.allow-cookie-token` 影响）中不区分大小写的 `authorization` Cookie。其余 Cookie 逐字节保留；移除令牌项时连带移除一个 `;`，清空后不再发送该 `Cookie` 头并去除开头空白；若开头 `$Version` 借 `,` 隐藏了令牌，或剩余 `$Version` 会移至开头，则整个移除该头及其解析结果。
+
+仅当下游服务需要重新校验令牌或代表调用方访问其他 API 时，才开启 `cosec.gateway.identity.forward-authorization=true`：此时凭证**仅**发往接收身份的路由（`lb://`、`lb:http://`、`lb:https://`、`lb:ws://`、`lb:wss://` 或 `cosec-identity: true`，与 `cosec.gateway.identity.enabled` 无关），且**仅**在管道接受了该凭证时转发——过期、吊销或无效的令牌即使在匿名放行的公开路由上也不会离开网关。
 
 ### 网关之后的服务 {#services-behind-the-gateway}
 
-网关之后的服务设置 `cosec.pipeline.mode=gateway`（默认为 `enforce`）。它只需要自己的 Web 适配器（`cosec-webflux` 或 `cosec-webmvc`）。这个模式下 JWT 默认关闭；也签发令牌的服务设置 `cosec.jwt.enabled=true`：
+下游服务配置 `cosec.pipeline.mode=gateway`（默认为 `enforce`）并引入对应 Web 适配器（`cosec-webflux` 或 `cosec-webmvc`）。此模式下 JWT 默认关闭；若服务同时签发令牌，需设置 `cosec.jwt.enabled=true`：
 
 ```yaml
 cosec:
   pipeline:
     mode: gateway
     identity:
-      only-gateway-can-reach: true   # 你的声明：确实如此；没有它服务不会启动
+      only-gateway-can-reach: true   # 必填确认项；未配置时拒绝启动
 ```
 
-在这个模式下，适配器通过 `IdentityGate` 读取转发来的身份，starter 不装配认证器、快照、路由映射、限流、控制面、`AuthorizationChecker` 或 Redis。仍留在 classpath 上的 `cosec-cocache` 不会被使用，因此不需要 Redis template 和 CoCache starter；设置 `cosec.jwt.enabled=true` 后，它用于保存本服务所签发令牌的吊销记录，此时启动要求两者都具备（[模块](../guide/introduction.md#modules)）。服务不基于策略做任何决策：决策已由网关做出。它相信收到的任何 `CoSec-Identity`，因此**只有网关能访问到它**：上面的声明、如何保证这一点以及启动时的检查（这里也不能有 hidden-method 过滤器：网关决策的是请求行的方法，并从转发的请求中移除方法覆盖头），见部署指南中的[网关后面的服务](../operations/deployment.md#services-behind-the-gateway)。
+在 `gateway` 模式下，`IdentityGate` 读取 `CoSec-Identity`，starter 不装配认证器、快照、路由映射、限流、控制面、`AuthorizationChecker` 或 Redis（类路径上的 `cosec-cocache` 不会被使用，除非开启 `cosec.jwt.enabled=true` 以保存吊销记录，此时需同时具备 Redis 与 CoCache，见[模块](../guide/introduction.md#modules)）。由于服务无条件信任收到的 `CoSec-Identity`，**必须确保仅网关能够访问它**——网络隔离及启动检查（含拒绝 Spring 隐藏方法过滤器）见[网关后面的服务](../operations/deployment.md#services-behind-the-gateway)。
 
-| 请求 | 回应 |
+| 请求 | 响应 |
 |---|---|
-| 没有 `CoSec-Identity` | 作为匿名主体 `(0)` 继续；由你的代码决定它能看到什么。 |
-| 有效的身份 | 以该主体、在该作用域中继续。 |
-| 无法读取（不是 base64url、不符合格式、有重复的成员、`crit` 不合格式、角色重复、`iat` 或 `exp` 超过 9999 年）、发送了不止一次、大于 `cosec.pipeline.identity.max-size`（8 KB），或作用域在本服务无法解析（例如应用不是 `cosec.authorization.scope.app-id`） | `400` `invalid-request` |
-| 在按身份做策略判定的宿主上（`cosec.pipeline.caller=forwarded-identity`），没有 `memberships`（`IDN-39`）：旧网关写的请求头、应用写时没带上它，或被转述的调用方自己的请求头里就没有（`IDN-42`）。控制面的进程内门面对这样的调用方同样拒绝 | `400` `invalid-request` |
-| 未知版本、`iat` 在未来，或没有 `auth.exp` | `401` `token-invalid` |
-| `crit` 点了名、而本服务不认识的成员（`IDN-41`）：更新版本的网关写的。计入 `cosec.identity.refused{problem=unavailable}`，日志写出该成员；升级本服务 | `503` `unavailable` |
-| `auth.exp` 已过，或 `iat` 早于 `cosec.pipeline.identity.max-age`（60 秒） | `401` `token-expired` |
+| 无 `CoSec-Identity` | 按匿名主体 `(0)` 继续；由业务代码决定可见范围。 |
+| 有效身份 | 按该主体及作用域继续。 |
+| 无法解析（非法 base64url/JSON、重复键、畸形 `crit`、重复角色、`iat`/`exp` 超过 9999 年）、重复发送、超过 `cosec.pipeline.identity.max-size`（默认 8 KB），或应用与 `cosec.authorization.scope.app-id` 不符 | `400` `invalid-request` |
+| 在按转发身份执行策略的宿主（`cosec.pipeline.caller=forwarded-identity` 或进程内控制面门面）上缺少 `memberships` | `400` `invalid-request` |
+| 未知版本、`iat` 在未来，或缺少 `auth.exp` | `401` `token-invalid` |
+| `crit` 包含本服务不认识的成员（计入 `cosec.identity.refused{problem=unavailable}` 并记日志；请升级服务） | `503` `unavailable` |
+| `auth.exp` 已过期，或 `iat` 早于 `cosec.pipeline.identity.max-age`（默认 60 秒） | `401` `token-expired` |
 
-这些时间检查为网关的时钟留出 `cosec.authentication.revocation.skew`（5 秒）的偏差。最大时长限制了在网络内部重放截获的请求头：吊销只在网关检查。响应带有网关的 `CoSec-Request-Id`。
+时间校验允许 `cosec.authentication.revocation.skew`（默认 5 秒）时钟偏差。`max-age` 用于限制内网重放（吊销只在网关检查）。响应回显网关的 `CoSec-Request-Id`。
 
-**Web 服务器的请求头上限。** 超过服务器请求头上限的请求，在 CoSec 读取之前就被服务器拒绝：Reactor Netty 与 Jetty 返回 `431`，Tomcat 返回不带 CoSec 问题体的 `400`。
-在读取身份的宿主上，你没有设置 `server.max-http-request-header-size` 时，starter 推导出这个上限：`cosec.pipeline.identity.max-size` 加上其余各头的 8 KB，默认时为 16 KB（`IDN-43`）。
-生效值是 `ServerProperties.maxHttpRequestHeaderSize`，启动日志报告的就是它；环境里没有这个值，所以
-`environment.getProperty("server.max-http-request-header-size")` 是 null，回退到 Spring Boot 的 8 KB 是错的。请读取绑定后的 `ServerProperties`（[为什么它不是属性](../operations/configuration.md#computed-not-configured)）。
+**请求头大小上限。** 超出服务器请求头上限的请求在进入 CoSec 前即被拒绝（Reactor Netty 与 Jetty 返回 `431`，Tomcat 返回不带 CoSec problem 的 `400`）。在读取 `CoSec-Identity` 的宿主上若未配置 `server.max-http-request-header-size`，starter 会自动按 `cosec.pipeline.identity.max-size` + 8 KB（默认 16 KB）设置 `ServerProperties.maxHttpRequestHeaderSize`（启动日志会打印生效值；请读取绑定后的 `ServerProperties` bean 而非 `Environment`，见[计算得出，而非配置](../operations/configuration.md#computed-not-configured)）。
 
-继续处理的请求的[安全上下文](#accessing-the-security-context)包含：
+放行请求的[安全上下文](#accessing-the-security-context)包含：
 
 | 成员 | 内容 |
 |---|---|
-| `principal.id`、`tenantId` | `sub` 和 `tenant`；没有身份时两者都是 `(0)`。 |
+| `principal.id`、`tenantId` | `sub` 与 `tenant`（无身份头时均为 `(0)`）。 |
 | `scope.roles` | `roles`。 |
 | `principal.attributes` | `claims`。 |
-| `scope.appId`、`scope.spaceId` | `scope.app` 和 `scope.space`。 |
-| `forwardedIdentity.gatewayRequestId`、`forwardedIdentity.credentialId` | 网关的请求 id 和凭证的 id（`auth.jti`）。 |
-| `requestId` | 本服务的请求 id：即网关的请求 id，网关以 `CoSec-Request-Id` 发送它。 |
-| `deviceId` | 请求的 `CoSec-Device-Id`，按与网关之前相同的规则读取（只能有一个值，否则 `400`）。 |
+| `scope.appId`、`scope.spaceId` | `scope.app` 与 `scope.space`。 |
+| `forwardedIdentity.gatewayRequestId`、`forwardedIdentity.credentialId` | 网关 `rid` 与凭证 id（`auth.jti`）。 |
+| `requestId` | 网关的 `CoSec-Request-Id`。 |
+| `deviceId` | 请求的 `CoSec-Device-Id`（同样遵循单值规则，否则 `400`）。 |
 
-CoSec 令牌的会话和签发时间（`auth.session`、`auth.iat`）在这里与在网关上一样属于该主体：租户切换从这个会话签发，且只在它仍然有效时签发（`IDN-22`）。没有它们的身份（API key 的，或来自更早版本网关的）照旧读取，但不能从它切换。服务严格读取身份，因此比网关旧的服务会拒绝这些成员（`400`）：请先升级网关之后的服务，再升级网关。
+`auth.session` 与 `auth.iat` 会原样保留，供下游基于有效会话执行租户切换；不含这些字段的身份（API key 或旧版网关）可正常读取但无法切换。下游服务严格校验身份格式，因此升级时请先升级下游服务再升级网关。配置了 `cosec.authorization.scope.app-id` 的服务会拒绝声明其他应用或未声明应用的身份（`400` `invalid-request`）。
 
-转发的身份在这里就是凭证，它的应用就是它声明的应用：配置了应用的服务会拒绝声明其他应用或未声明应用的身份（`400` `invalid-request`）。
-
-**测试这样的服务**时没有网关在前，或在开发中从本地客户端调用它，都需要网关会发送的那个头。`cosec-testkit` 中的 `IdentityHeader`（稳定：无需 opt-in）用 CoSec 自己的编码器写出它，并在返回前像服务那样把它读回一遍。输入有误时会抛出异常，并指出是哪个成员有误：
+**测试下游服务。** 本地测试可使用 `cosec-testkit` 中的 `IdentityHeader`（稳定 API，无需 opt-in）；它会编码并回读校验，输入有误时抛异常并指明出错字段：
 
 ```kotlin
-// 网关为 CoSec 自己的令牌转发的内容：jti、auth.iat、iat、rid 和会话由 CoSec 填写。
+// 模拟网关为 CoSec 令牌转发的请求头（自动填充 jti、auth.iat、iat、rid 与会话）。
 val header = IdentityHeader.forSubject("alice", tenant = "acme", app = "order", roles = setOf("clerk"))
 webTestClient.get().uri("/orders/1").header(IdentityHeader.NAME, header).exchange()
 ```
 
-- `IdentityHeader.of(identity)` 写出任意一个 `Identity`（`cosec-spi`）：API Key 的、带角色上限的、带声明的。
-- `IdentityHeader.withToken(token, verifier, revocations, claims)` 写出网关为一个真实令牌转发的内容，经由 CoSec 自己的认证器和身份签发器。`forSubject` 写出的会话是编造的（随机 id，代数为 1）。当服务要从会话签发时（例如租户切换），请用 `withToken` 并传入 CoSec 签发的令牌。
-- **一个头只在一分钟内有效。** 服务拒绝签发时间早于 `cosec.pipeline.identity.max-age`（60 秒，另加 5 秒时钟偏差）的身份，不论凭证的有效期（`validFor`）有多长。每个请求生成一个头；为整个测试类只生成一次的头会开始以 `401` `token-expired` 失败。
+- `IdentityHeader.of(identity)` 可编码任意 `Identity`（`cosec-spi`），包括 API key、角色受限凭证和自定义声明。
+- `IdentityHeader.withToken(token, verifier, revocations, claims)` 通过 CoSec 认证器与签发器从真实令牌生成请求头（测试租户切换等依赖真实会话的流程时请用此方法，而非 `forSubject` 构造的模拟会话）。
+- **一分钟有效期：** 无论 `validFor` 多长，身份头超过 `cosec.pipeline.identity.max-age`（60 秒 + 5 秒时钟偏差）即失效；请按请求生成，勿在测试类间复用。
 
-它是测试与开发工具，不是网关：`gateway` 模式的服务相信任何发来这个头的人。不要把 `cosec-testkit` 放进生产类路径，并且只让网关能访问这个服务。
+切勿将 `cosec-testkit` 引入生产类路径，并确保仅网关可访问该服务。
 
 ## 控制面路由 {#control-plane-routes}
 
-启用 `cosec-control`（以及 `cosec-cocache`）时，starter 在 WebFlux 或 WebMvc 宿主上以函数式路由在 `{cosec.control.http.base-path}/v1`（默认 `/cosec/control/v1`）下提供控制面的 HTTP API。API 的功能见[策略测试](../policies/testing.md)和[解释一个决策](./checks.md#explaining-a-decision)；它的请求按以下方式处理：
+引入 `cosec-control` 与 `cosec-cocache` 后，starter 在 WebFlux 和 WebMvc 宿主上以函数式路由于 `{cosec.control.http.base-path}/v1`（默认 `/cosec/control/v1`）挂载控制面 HTTP API。接口操作见[策略测试](../policies/testing.md)与[解释一个决策](./checks.md#explaining-a-decision)。
 
-- **先经过管道。** 控制请求对宿主来说是普通请求：你的文档必须放行它（例如对已认证调用方放行 `http:path:/cosec/control/v1/**` 上的 `http:POST`），否则它会像其他请求一样被拒绝。在平台文档发布之前，每个请求（包括控制路由）都是 `503`，因此第一份平台文档要通过 `cosec-migrate publish` 发布（[快速开始](../guide/quick-start.md#publish-the-platform-document)）。
-- **再经过控制面自己的检查。** 每次调用都以请求的主体身份，在应用 `cosec.control.app-id`（默认 `cosec-control`）的默认空间中、基于已确认为最新的文档再次授权。匿名请求返回 `401`，两种栈上都在读取请求体之前。租户隔离最先检查，而且不是策略：租户的主体只能操作自己租户的文档。
-- **请求体大小。** 在 WebMvc 上最多读取文档上限再加 2 MB（10 MB）；更大的请求体返回 `400` `invalid-request`，且不会被读取。在 WebFlux 上，请求体受 Spring 的 `spring.codec.max-in-memory-size`（默认 256 KB）限制：在接收大文档的控制面宿主上请调大它。
-- **网关宿主。** 网关的全局过滤器只作用于网关路由，因此 starter 额外添加一个只作用于基础路径的 `PipelineWebFilter`。控制路由像在 WebFlux 宿主上一样被授权；网关的路由仍由网关过滤器处理。
+- **先经管道：** 控制请求作为普通请求通过宿主管道，文档需先放行它（例如允许已认证调用方在 `http:path:/cosec/control/v1/**` 上执行 `http:POST`）。在通过 `cosec-migrate publish` 发布首份平台文档前（[快速开始](../guide/quick-start.md#publish-the-platform-document)），所有请求均返回 `503`。
+- **再经控制面授权：** 每次调用按请求主体在 `cosec.control.app-id`（默认 `cosec-control`，默认空间）基于已确认为最新的文档再次授权。两种栈上匿名请求均在读取请求体前返回 `401`。租户隔离先于策略无条件生效：租户主体只能操作本租户文档。
+- **请求体上限：** WebMvc 最多读取文档上限加 2 MB（10 MB），超限时直接返回 `400` `invalid-request` 且不读请求体；WebFlux 受 `spring.codec.max-in-memory-size`（默认 256 KB）限制，接收大文档的宿主请按需调大。
+- **网关宿主：** 因 `PipelineGatewayFilter` 仅覆盖网关路由，starter 会额外挂载一个仅限控制面基础路径的 `PipelineWebFilter`。
 
-控制 API 以相同格式回应 problem，类型除上文所列外还有它自己的：`not-found`（`404`）、`conflict`（`409`）、`gone`（`410`）、`precondition-failed`（`412`）、`unprocessable`（`422`）和 `precondition-required`（`428`）。`400`、`409`、`410`、`412`、`422` 和 `428` 会在 `detail` 成员中解释调用方自己的请求；`401`、`403`、`404`、`500` 和 `503` 不带任何细节，因此拒绝永远不会透露某个文档、变更或 DENY 是否存在。`400` 的 `detail` 是控制面自己的某项检查，或者点名解析不了的字段，从不带异常消息；存储的文档或记录解码失败是 `500`。
+除前文标准 problem 类型外，控制 API 还返回 `not-found`（`404`）、`conflict`（`409`）、`gone`（`410`）、`precondition-failed`（`412`）、`unprocessable`（`422`）和 `precondition-required`（`428`）。客户端可修正的错误（`400`、`409`、`410`、`412`、`422`、`428`）在 `detail` 字段说明请求问题（绝不泄露原始异常信息）；`401`、`403`、`404`、`500` 与 `503` 不含 `detail`，绝不透露文档、变更或 `DENY` 是否存在。存储文档或记录损坏时返回 `500`。
 
 **下一步：** 签发、刷新和吊销适配器读取的令牌，见[认证](./authentication.md)。

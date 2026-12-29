@@ -22,7 +22,7 @@ description: "让 CoSec 的角色和权限与拥有它们的身份系统保持�
 
 ## 哪些单独发布，哪些要等人审批 {#what-publishes-alone-and-what-waits}
 
-同步服务做出的每个变更都要经过分析：通过 `ControlService`，不论调用者声明的是谁（包括平台管理员），都没有人是信任根（`CTL-81`）。它能独自做的事以角色类为界：
+同步服务做出的每个变更都要经过分析：通过 `ControlService`，不论调用者声明的是谁（包括平台管理员），都没有人是信任根。它能独自做的事以角色类为界：
 
 | 事实源的变化 | 变更 | 结果 |
 |---|---|---|
@@ -37,12 +37,12 @@ description: "让 CoSec 的角色和权限与拥有它们的身份系统保持�
 
 按这个顺序，每个部署做一次：
 
-1. **同步服务能触及的控制面。** 要么同步服务所在的宿主运行它（classpath 上有 `cosec-control` 和 `cosec-cocache`，Redis 设为 `maxmemory-policy noeviction`，[快速开始](../guide/quick-start.md#prerequisites)），要么由[控制面宿主](../operations/deployment.md#the-control-plane-host)运行，同步服务在 `cosec.control.service-url` 中写明它的服务端口（并带上 `cosec-control-http`）。两种情况下 starter 都只提供一个 `ControlService`（`STA-11`）；`ControlClient(service)` 以类型化的值读写它。
+1. **同步服务能触及的控制面。** 要么同步服务所在的宿主运行它（类路径上有 `cosec-control` 和 `cosec-cocache`，Redis 设为 `maxmemory-policy noeviction`，[快速开始](../guide/quick-start.md#prerequisites)），要么由[控制面宿主](../operations/deployment.md#the-control-plane-host)运行，同步服务在 `cosec.control.service-url` 中写明它的服务端口（并带上 `cosec-control-http`）。两种情况下 starter 都只提供一个 `ControlService`；`ControlClient(service)` 以类型化的值读写它。
 2. **第一份平台文档**，由 `cosec-migrate publish` 发布。它把 `sync-service` 绑定到租户文档上的角色类，允许它提议应用的目录，并允许已认证的人在网关之后访问 `/cosec/control/v1/**` 以便审批：
 
    <<< @/examples/external-source/documents/platform.json [documents/platform.json]
 
-   范围上的 `cosec:grant` 是角色的绑定所需要的：每个角色把其应用的权限授予它的成员。控制面对角色派生的每个绑定都要求它，与任何人一样。
+   作用域上的 `cosec:grant` 是角色的绑定所需要的：每个角色把其应用的权限授予它的成员。控制面对角色派生的每个绑定都要求它，与任何人一样。
 3. **负责审批的人**：`cosec-migrate bootstrap --to-redis redis://localhost:6379 --platform-admin <person>` 把一个人的主体绑定到 `cosec:platform-admin`。他们在运维人员的路由上审批，所用的令牌由网关校验。
 4. **带目录的应用文档，先于列出其权限的任何租户角色。** 列出目录未定义权限的角色不能发布（`REFERENCES`）。目录由同步服务提议、由人审批，或由人自己变更。
 
@@ -69,10 +69,10 @@ fun roleSync(service: ControlService): RoleSync = RoleSync(ControlClient(service
 
 - **谁在行事。** `ControlCaller.service("sync-service")` 声明服务自己在平台租户中的主体：在进程内，控制面相信它自己进程中的代码；经网络时，starter 的 `HttpControlService` 把它写进 `CoSec-Identity`，控制面宿主之所以相信，是因为只有你点名的服务能连到它的服务端口。被相信的是谁在行事，而不是该主体可以做什么：每次调用都由策略决策，记录写明 `sync-service`。
 - **`proposeAndPublishWithoutShadow` 如何处理冲突。** 文档头移动了就重新读取并重新提议；另一个变更占着暂存槽，就在给定的耐心内等它让出，同步服务的多个副本也以同样的方式互相等待。死掉的副本会让它的变更占着暂存槽；同一主体的下一次写入在一个耐心之后接管它。控制面拒绝的变更（例如带 `REFERENCES` 发现）会以 `ABANDONED` 和它的发现应答，不留下任何未完成的东西：这是投影的缺陷，要修复而不是重试。
-- **试运行。** `check` 应答提议会得到的结果（状态、发现和升级），不存储任何东西、不占暂存槽、不写变更事件（`CTL-78`）：上面的 `wouldWrite` 在同步服务写入之前告诉你一个角色能否单独发布。
+- **试运行。** `check` 应答提议会得到的结果（状态、发现和升级），不存储任何东西、不占暂存槽、不写变更事件：上面的 `wouldWrite` 在同步服务写入之前告诉你一个角色能否单独发布。
 - **目录。** `catalogChanged` 应答一个 `AWAITING_APPROVAL` 的变更：把它的 id 报告给一个人，由他在运维人员的路由上审批（[审批](../policies/testing.md#approval)）。审批之后，两者中任一方都可以发布它（`ControlClient.publish`）；发布会被再次分析，审批覆盖它所审批的内容。
 
-这个示例随测试一起编译，并在本页的文档之上针对一个控制面运行（`ExternalSourceExampleTest`）：写入的角色带 `ROLE_CLASS` 发布，删除的角色单独发布，目录等人审批，试运行不存储任何东西。`SourceRole` 类型、事件和装配由你提供。
+这个示例会在每次构建时基于本页文档在控制面上编译并运行验证：写入的角色带 `ROLE_CLASS` 发布，删除的角色单独发布，目录等人审批，试运行不存储任何东西。`SourceRole` 类型、事件和装配由你提供。
 
 ## 作为控制 API 请求体的同样变更 {#the-same-changes-as-the-control-api-s-bodies}
 
@@ -97,7 +97,7 @@ fun roleSync(service: ControlService): RoleSync = RoleSync(ControlClient(service
 ## 行为 {#how-it-behaves}
 
 - **谁可以授予。** 事实源决定它的哪些用户持有哪个角色。同步服务凭角色类独自写入角色；角色可以持有什么，也就是目录，由人审批。每个变更都以 `sync-service` 的名义记入审计。
-- **声明管理员身份不改变任何事。** 通过 `ControlService` 声明平台管理员身份的同步服务，像任何调用者一样被分析（`CTL-81`）：它自由形式的授予要等人审批。改为给它角色类。
+- **声明管理员身份不改变任何事。** 通过 `ControlService` 声明平台管理员身份的同步服务，像任何调用者一样被分析：它自由形式的授予要等人审批。改为给它角色类。
 - **重放是安全的。** `putRole` 整体替换角色，所以同一事件应用两次得到的文档相同。
 - **每份文档一个写入者。** 变更在发布之前占着文档的暂存槽。不要让人和同步服务修改同一份文档：人保留他们自定义角色所在的租户文档，事实源保留其他文档。
 - **顺序。** 同一份文档的事实源事件按顺序处理。不同的文档可以并行同步。
@@ -110,4 +110,4 @@ fun roleSync(service: ControlService): RoleSync = RoleSync(ControlClient(service
 - 变更以 `ABANDONED` 和 `REFERENCES` 发现应答：某个角色列出了应用目录未定义的权限。先发布目录变更。
 - 应用删除了某个租户角色仍列出的权限：在这些角色不再列出它之前，目录变更不能发布（[角色权限](../policies/role-permissions.md#roles)）。
 
-**下一步：** 路由映射如何改变适用的语句，见[授权业务动作](./route-maps.md)。
+**下一步：** 路由映射如何改变适用的语句，见[按业务动作授权](./route-maps.md)。

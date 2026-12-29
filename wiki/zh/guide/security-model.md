@@ -5,27 +5,27 @@ description: "CoSec 何时放行请求、何时拒绝请求、何时拒绝作出
 
 # 安全模型 {#security-model}
 
-面向需要准确知道请求何时被放行的安全评审、架构师和策略作者。本页是决策规则的唯一出处：求值顺序、拒绝优先、默认拒绝、Indeterminate、平台边界、内置策略与 break-glass、失败即拒绝及其两个例外，以及信任边界。其他页面只链接到这里，不再复述。
+面向需要准确掌握请求放行条件的安全评审、架构师和策略作者。本页是 CoSec 决策规则的唯一出处：求值顺序、拒绝优先、默认拒绝、Indeterminate、平台边界、内置策略、break-glass、失败即拒绝及其例外，以及信任边界。
 
 ## 求值顺序 {#evaluation-order}
 
-无论使用哪个适配器，每个请求都经过同一条管道。在引擎决策之前，管道会：
+无论使用哪个适配器，每个请求都经过同一条 Pipeline。在引擎决策之前，Pipeline 会：
 
-1. 对无法无歧义读取的路径或 `CoSec-*` 参数，直接以 `400` 拒绝（[Web 集成](../integration/web.md#the-request-path)）；
-2. 认证凭证。被拒绝的凭证（无效、过期、已吊销）不会中止请求：请求按匿名主体求值（[认证](../integration/authentication.md)）；
-3. 解析主体的成员关系，并获取黑名单属性；
-4. 用 `ScopeResolver` 解析作用域（租户、应用、空间及主体在该空间的角色）。作用域被拒绝即为拒绝（[信任边界](#trust-boundaries)）；
-5. 读取快照视图：平台文档、作用域所在租户的文档，以及作用域有应用、且主体在作用域的空间中持有任意角色（不限于该应用的角色），或租户文档把该应用的某个权限策略绑定给 `Anyone` 或某个主体时该应用的文档。被黑名单拦截的请求只读取平台文档；
+1. 对存在歧义的路径或 `CoSec-*` 参数直接以 `400` 拒绝（[Web 集成](../integration/web.md#the-request-path)）；
+2. 认证凭证。无效、过期或已吊销的凭证不会中止请求，而是按匿名主体继续求值（[认证](../integration/authentication.md)）；
+3. 解析成员关系并获取 A 阶段属性（如黑名单）；
+4. 通过 `ScopeResolver` 解析作用域（租户、应用、空间及该空间中的角色）。作用域被拒绝即为 Deny（[信任边界](#trust-boundaries)）；
+5. 读取快照视图：平台文档、作用域所在租户的文档，以及当作用域包含应用且主体在该空间持有任意角色、或租户文档将该应用的某个权限策略绑定给 `Anyone` 或主体时对应的应用文档。被黑名单拦截的请求只读取平台文档；
 6. 获取候选语句所需的外部属性。
 
-随后引擎（`Evaluator`）对**候选**（对该请求适用的策略）分两轮求值：
+随后引擎（`Evaluator`）对**候选**（适用的策略）分两轮求值：
 
-1. **DENY 轮。** 遍历每个候选的 DENY 语句。第一条命中的语句即为决策：**Deny**。
-2. 如果没有 DENY 命中，但有 DENY 失败（语句本身，或经由它到达的策略条件抛出异常），或者请求需要的某项输入未能解析（[Indeterminate](#indeterminate)），决策为 **Indeterminate**。
-3. **ALLOW 轮。** 第一条命中的 ALLOW 语句即为决策：**Permit**。失败的 ALLOW 视为未命中。
-4. 如果没有 ALLOW 命中，决策为**隐式拒绝**：Deny，且没有对应语句。
-5. Permit 随后还要受租户的[平台边界](#platform-boundary)约束，边界只能把它变成 Deny 或 Indeterminate。
-6. Permit 携带需要消耗的限流规则作为义务（[限流](../policies/rate-limiting.md)）。Deny 和 Indeterminate 不消耗任何配额。
+1. **DENY 轮。** 遍历每个候选的 DENY 语句。第一条命中的语句直接决定 **Deny**。
+2. 若无 DENY 命中，只要有 DENY 失败（语句或守护它的策略条件抛出异常）或存在未解析的输入（[Indeterminate](#indeterminate)），决策即为 **Indeterminate**。
+3. **ALLOW 轮。** 第一条命中的 ALLOW 语句决定 **Permit**。失败的 ALLOW 视为未命中。
+4. 若无 ALLOW 命中，决策为**隐式拒绝**（不对应任何语句的 Deny）。
+5. Permit 还必须通过租户的[平台边界](#platform-boundary)检查，边界只能将其转为 Deny 或 Indeterminate。
+6. Permit 携带匹配的限流规则作为 Permit 之后的义务（[限流](../policies/rate-limiting.md)）。Deny 与 Indeterminate 不消耗任何许可。
 
 ```mermaid
 flowchart TD
@@ -42,292 +42,268 @@ flowchart TD
     BD -->|边界失败| IND
 ```
 
-管道把决策转换为响应：Permit 继续处理，Deny 返回 `401` 或 `403`，Indeterminate 一律返回 `503`（[响应与状态码](../integration/web.md#responses-and-status-codes)）。
+Pipeline 将决策转换为响应：Permit 放行继续，Deny 返回 `401` 或 `403`，Indeterminate 一律返回 `503`（[响应与状态码](../integration/web.md#responses-and-status-codes)）。
 
 ### 候选 {#candidates}
 
-候选是绑定和附加策略让该请求适用的策略，顺序如下（`CandidateOrder`）：
+适用策略按固定顺序遍历（`CandidateOrder`）：
 
 1. 内置黑名单策略 `cosec:blacklist`（[内置策略](#built-in-policies)）；
-2. 平台文档中的 `Anyone` 绑定（`"subject": "*"`），然后是租户文档中的；
-3. 主体的附加策略（成员关系声明 `policies`），按声明顺序；然后是平台文档和租户文档中针对该主体的绑定；
-4. 应用文档的角色绑定，然后是租户文档的角色绑定，按主体在请求空间中拥有的每个角色、按声明顺序；
+2. 平台文档中的 `Anyone` 绑定（`"subject": "*"`），随后是租户文档中的；
+3. 主体的附加策略（`policies` 成员关系声明，按声明顺序），随后是平台文档和租户文档中的主体绑定；
+4. 应用文档中的角色绑定，随后是租户文档中的角色绑定，按主体在请求空间中持有的角色声明顺序；
 5. 主体的 [break-glass](#break-glass) 绑定，排在最后。
 
-绑定只在以下条件都满足时适用：它的应用和空间与作用域完全一致（`*` 匹配任意值）；指定了租户的角色绑定指定的是主体所在租户；绑定尚未过期。匿名主体没有附加策略，也不匹配主体绑定、角色绑定和 break-glass：对它只有 `Anyone` 绑定生效。带角色上限的凭证（带 `roles` 的 API key）不会从它的附加策略和主体绑定得到任何授权：它们只是 DENY 轮的候选，因此指名该主体的 DENY、或它附加的 DENY，对该主体的每个 key 都生效，无论是否有上限；上限从不解除限制（`BND-9`；[API key](../integration/authentication.md#api-keys)）。只有 CoSec 自己的令牌才匹配 break-glass（`BRK-8`）。`roles: []` 只留下 `Anyone` 绑定给予的，再减去该主体被拒绝的。
+绑定仅在其应用和空间与作用域精确匹配（`*` 匹配任意值）、角色绑定的租户限制（若有）匹配主体租户、且尚未过期时生效。匿名主体只匹配 `Anyone` 绑定。
 
-顺序不会改变决策的类型，只影响多条语句同时命中时报告的是哪一条：DENY 轮总是先遍历完所有候选，ALLOW 轮才开始。
+对于带角色上限的凭证（设置了 `roles` 的 API key），附加策略与主体绑定只参与 DENY 轮：上限只收窄授予，从不解除限制（[API key](../integration/authentication.md#api-keys)）。`roles: []` 只保留 `Anyone` 授予并减去主体自身的 DENY。break-glass 仅适用于 CoSec 自己的 JWT。
 
-同一个文档中有多条绑定指向的策略，每一轮只通过按此顺序的第一条绑定求值一次；在附加策略中声明两次的策略只附加一次（`ALG-9`）：它的语句经由每条绑定得到的结果都相同，之后的绑定改变不了什么。由第一条绑定报告命中或记录错误。因此一个策略有多少条绑定都只花费一条的开销，每一轮中一个策略对每个绑定它的文档最多求值一次，另加附加策略的一次求值。
+候选顺序不会改变决策类型，只决定多条语句同时命中时报告哪一条。在同一份文档中，被多条绑定指向的策略每轮仅通过顺序中的第一条绑定求值一次；重复声明的附加策略也只求值一次。
 
 ### 策略条件 {#policy-conditions}
 
-策略可以有自己的 `condition`。它在每个请求中最多求值一次，而且只在该策略的某条语句已经按动作和资源命中之后才求值。条件不成立时，策略中的所有语句都不命中，DENY 也一样。条件抛出异常时，经由它到达的 DENY 视为失败的 DENY（Indeterminate），ALLOW 视为未命中。必须始终生效的 DENY，应放在没有条件的策略里。
+策略自身的 `condition` 在每个请求中最多求值一次，且仅在其下某条语句已匹配动作和资源后执行。条件不成立时，策略内所有语句（含 DENY）均不命中；条件抛异常时，经由它到达的 DENY 视为失败的 DENY（`Indeterminate`），ALLOW 视为未命中。必须始终生效的 DENY 应放在无条件的策略中。
 
 ### 有多个资源模式的语句 {#statements-with-several-resource-patterns}
 
-有多个资源模式的语句，含义与每个模式各写一条语句完全相同。条件读取[路径变量](../policies/language.md#path-variables)且请求匹配其中多个模式时，按书写顺序依次用每个匹配模式的捕获值判断条件：任一成立即命中；都不成立且其中某次判断失败时，语句失败（DENY 使决策为 Indeterminate，ALLOW 视为未命中）。模式换个顺序写永远不改变决策，DENY 也不会漏掉它的某个模式单独就会拒绝的请求。
+包含多个资源模式的语句，语义与每个模式各写一条语句完全一致。当条件读取[路径变量](../policies/language.md#path-variables)且多个模式同时匹配时，按书写顺序依次用各模式的捕获值求值：任一成立即命中；若均不成立且任一次求值失败，则语句失败（DENY → `Indeterminate`，ALLOW → 未命中）。调整模式顺序不会改变决策。
 
 ## 拒绝优先 {#deny-first}
 
-ALLOW 永远不会胜过命中的 DENY。所有候选的 DENY 语句都在任何 ALLOW 语句之前求值，不论它们来自哪个文档、哪个绑定或附加策略。平台的 ALLOW 推翻不了租户的 DENY，租户的 ALLOW 推翻不了平台的 DENY，break-glass 也推翻不了任何 DENY。
+ALLOW 永远不会胜过命中的 DENY。所有候选的 DENY 语句都在任何 ALLOW 语句之前求值，不论来自哪个文档、绑定或附加策略。平台 ALLOW 不能覆盖租户 DENY，租户 ALLOW 不能覆盖平台 DENY，break-glass 也不能覆盖任何 DENY。
 
-命中的 DENY 还胜过一切本会导致 Indeterminate 的情况：失败的语句、缺失的策略、无法读取的文档、无法获取的外部属性。
+命中的 DENY 同样胜过所有本会导致 `Indeterminate` 的情况：失败语句、缺失策略、不可读文档或不可用的外部属性。
 
-**原因。** 拒绝优先让变更在一个方向上是安全的：新增 DENY 只会收窄权限，新增 ALLOW 永远推翻不了别人写的 DENY。由于决策只取决于候选的集合，评审者无需推敲它们的顺序。
+**原因。** 新增 DENY 只会收窄权限，新增 ALLOW 永远不会推翻既有 DENY，评审者无需推演候选顺序。
 
 ## 默认拒绝 {#default-deny}
 
-没有任何语句命中时，决策为隐式拒绝。只有 ALLOW 授予的地方才有访问权限：新端点在有策略开放它之前是关闭的，模式里的拼写错误只会关闭端点，而不会开放端点。但省略不是拼写错误：没有 `resource` 的 ALLOW 会在每个服务的每个资源上授予它的动作（[语句](../policies/language.md#statements)）。
+无语句命中即为隐式拒绝。访问权限只来源于显式 ALLOW：新端点默认关闭，模式拼写错误也会失败即拒绝。省略 `resource` 不是拼写错误——不写 `resource` 的 ALLOW 会在所有服务的所有资源上授予该动作（[语句](../policies/language.md#statements)）。
 
-隐式拒绝和显式拒绝产生相同的响应，因此响应永远不会告诉调用方某条 DENY 存在。两者只在排查时不同：没有对应语句，或者给出命中的 DENY（[解释一个决策](../integration/checks.md#explaining-a-decision)）。
+隐式拒绝与显式拒绝返回完全一致的 HTTP 响应，避免泄露 DENY 是否存在；两者仅在审计与 [explain](../integration/checks.md#explaining-a-decision) 中有区别。
 
 ## Indeterminate {#indeterminate}
 
-Indeterminate 表示“CoSec 无法决策”：可能存在一条没人能检查的 DENY。它永远不是 Permit，管道一律以 `503` 回应。在没有 DENY 命中的前提下，以下情况的决策为 Indeterminate：
+`Indeterminate` 表示因可能存在未被检查的 DENY 而无法决策。它绝不放行，且一律返回 `503`。在无 DENY 命中时，以下情形产生 `Indeterminate`：
 
-- 某条 DENY 语句或经由它到达的策略条件失败；
-- 附加或绑定的策略不存在，或附加策略指向的策略不是 `attachable`；
-- 附加或绑定的 id 同时对应一条租户策略和一条内容不同的平台策略：两者都不会悄悄胜出；
-- 请求需要的文档无法读取、无法编译或未加载。缺失的平台文档视为无法读取，绝不当作空文档，因此在发布平台文档之前，除非有 DENY 命中，每个请求都是 Indeterminate；
-- 黑名单无法读取（[黑名单](#blacklist)）；
-- 某条 ALLOW 因其读取的外部属性无法获取而被跳过，且没有其他 ALLOW 命中（[外部属性缺失](#missing-external-attributes)）；
-- 某条边界语句失败，或租户的边界策略不存在（[平台边界](#platform-boundary)）。
+- 某条 DENY 语句或其策略条件执行失败；
+- 附加或绑定的策略不存在，或附加了非 `attachable` 策略；
+- 同一策略 id 同时存在于租户文档与平台文档且内容不同（两者都不会静默覆盖）；
+- 所需文档无法读取、编译失败或未加载（缺失的平台文档视为不可读，绝不视为空文档）；
+- 黑名单不可读（[黑名单](#blacklist)）；
+- 某条 ALLOW 因所需外部属性不可用而被跳过，且无其他 ALLOW 命中（[外部属性缺失](#missing-external-attributes)）；
+- 边界语句失败，或租户指定的边界策略不存在（[平台边界](#platform-boundary)）。
 
-管道还有自己的不可用结果，同样是 `503`：无法解析的成员关系、失败的凭证检查，以及[失败即拒绝](#fail-closed)中列出的其他情况。
+Pipeline 自身的不可用阶段同样返回 `503`，见[失败即拒绝](#fail-closed)。
 
 ## 失败即拒绝 {#fail-closed}
 
-CoSec 无法决策时，不会放行。每种失败都在 `StatusMapping` 这一处变成结果，因此 WebFlux、WebMvc 和 Gateway 适配器的回应完全一致。只有 Permit 能让请求继续。
+无法决策时，CoSec 绝不放行。所有失败均在 `StatusMapping` 统一映射为响应，WebFlux、WebMvc 与 Gateway 应答完全一致。
 
-| 出了什么问题 | 结果 |
+| 异常情况 | 结果 |
 |---|---|
-| 路径或某个 `CoSec-*` 参数无法无歧义地读取 | `400`，在认证之前 |
-| 凭证无效、过期或已吊销 | 按匿名主体求值：Permit 照常继续，Deny 返回 `401` 并给出原因 |
-| 认证器失败或未在认证超时（`cosec.pipeline.timeout` 的 20 %）内应答；API key 存储无法读取 | `503` |
-| 吊销存储报告错误 | `503`（但见[两个已写明的例外](#the-two-documented-exceptions)） |
-| 无法解析成员关系（没有提供者、提供者失败或超时、令牌同时带有提供者标记并声明了角色） | `503`，绝不当作“没有成员关系” |
+| 路径或 `CoSec-*` 参数存在歧义 | `400`，发生在认证之前 |
+| 凭证无效、过期或已吊销 | 按匿名主体求值：Permit 放行；Deny 返回 `401` 并说明原因 |
+| 认证器失败或超出认证超时（`cosec.pipeline.timeout` 的 20 %）；API key 存储不可读 | `503` |
+| 吊销存储报错 | `503`（见[已写明的例外](#the-two-documented-exceptions)） |
+| 成员关系无法解析（无提供者、失败/超时，或令牌同时携带 provider 标记与角色声明） | `503`，绝不当作“无角色” |
 | 快照源失败 | `503` |
-| 文档已安装，但 Redis 超过 `cosec.authorization.snapshot.fail-closed.max-lag` 未确认它 | 仅 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户返回 `503`；其他租户无论文档多旧，都继续按已安装的文档决策（[存储](../operations/storage.md#how-instances-read-documents)） |
-| 文档、策略、语句、黑名单或边界无法读取或求值 | Indeterminate（`503`），除非有 DENY 命中 |
-| 某个属性提供者失败或超时 | 只有它自己的属性不可用；见[外部属性缺失](#missing-external-attributes) |
-| Permit 时某个 REQUIRED 决策监听器失败或超时 | `503` |
-| 整个求值超过 `cosec.pipeline.timeout` | `503` |
-| 未被建模的异常（缺陷） | `500` |
-| 客户端断开 | 不写任何响应，处理器不会被调用 |
+| 已安装文档超过 `cosec.authorization.snapshot.fail-closed.max-lag` 未获 Redis 确认 | 仅 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户返回 `503`；其他租户继续按已安装文档决策（[存储](../operations/storage.md#how-instances-read-documents)） |
+| 文档、策略、语句、黑名单或边界不可读或求值失败 | 除非有 DENY 命中，否则为 `Indeterminate`（`503`） |
+| 属性提供者失败或超时 | 仅其自身属性不可用（[外部属性缺失](#missing-external-attributes)） |
+| Permit 时 `REQUIRED` 决策监听器失败或超时 | `503` |
+| 整体求值超过 `cosec.pipeline.timeout` | `503` |
+| 未建模的异常（缺陷） | `500` |
+| 客户端断开连接 | 不写响应，不调用处理器 |
 
-各超时及其默认值见[配置](../operations/configuration.md)。Redis 宕机时的行为见[Redis 不可用时](../operations/storage.md#when-redis-is-unavailable)。
+超时与默认值见[配置](../operations/configuration.md)；Redis 不可用时的行为见[Redis 不可用时](../operations/storage.md#when-redis-is-unavailable)。
 
-**原因。** 依赖的故障不能打开闸门。错误响应看得见，会被修复；本该拒绝却放行的请求则无人察觉。
+**原因。** 依赖故障绝不能打开权限闸门。`503` 显而易见且会得到修复，而意外放行往往悄无声息。
 
 ### 两个已写明的例外 {#the-two-documented-exceptions}
 
-有两项检查在其后端失败时让请求通过，因为在这两处失败即拒绝会把一次 Redis 故障变成全面故障，而换来的保护很少：
+有两项检查默认采用失败即放行，以免短暂的 Redis 故障在安全收益有限的情况下引发全面不可用：
 
-- **校验请求令牌时的令牌吊销。** 吊销存储无法读取时，读取器如实报告（`RevocationUnavailableException`），流水线在校验请求的令牌时接受它。令牌的签名和有效期仍会校验，因此暴露窗口受访问令牌有效期限制。这个例外只适用于校验：会签发令牌的刷新在读不到吊销时失败（`IDN-14`），因为此时签发的令牌不在任何吊销记录中，会比故障活得更久；控制面检查审批人时什么都不发布（`503`，[测试策略](../policies/testing.md#approval)）。吊销检查报告的其他错误会让请求以 `503` 失败，无法解码的吊销记录同样会让读取失败（[登出与吊销](../integration/authentication.md#logout-and-revocation)）。设置 `cosec.authentication.revocation.fail-closed: true` 可关闭这个例外，请求改为 `503`。CoSec 自己的读取器给每次读取认证超时的 30 %，它是 `cosec.pipeline.timeout` 的一份：期限越低，越容易落入这个例外（`1s` 时每次读取 60 ms，默认 `5s` 时 300 ms）。
-- **未设置 `strictFailure` 的限流规则。** 规则无法计数时（限流器失败、超时或缺失），该规则被跳过。设置了 `"strictFailure": true` 的规则则以 `503` 拒绝请求。限流只作用于策略已经放行的请求，跳过一条规则不会授予策略没有授予的权限（[限流](../policies/rate-limiting.md)）。
+- **校验请求令牌时的令牌吊销。** 吊销存储不可读时，读取器抛出 `RevocationUnavailableException`，请求校验阶段仍接受该令牌。令牌的签名与有效期仍会校验，因此暴露窗口受访问令牌有效期限制。此例外仅适用于请求校验：刷新令牌在无法读取吊销时必然失败（避免新签发令牌的存活期超过故障时间），控制面也会拒绝发布（`503`，[测试策略](../policies/testing.md#approval)）。其他吊销错误或无法解码的吊销记录一律返回 `503`（[登出与吊销](../integration/authentication.md#logout-and-revocation)）。设置 `cosec.authentication.revocation.fail-closed: true` 可关闭该例外，改为返回 `503`。CoSec 读取器给单次读取分配认证超时的 30 %（默认 `5s` Pipeline 超时下为 300 ms，`1s` 时为 60 ms）：超时设得越低越容易触发该例外。
+- **未设置 `strictFailure` 的限流规则。** 规则无法计数时（限流器失败、超时或缺失）直接跳过；设置 `"strictFailure": true` 则返回 `503`。限流仅在 Permit 之后运行，跳过规则不会授予策略未允许的访问（[限流](../policies/rate-limiting.md)）。
 
-默认情况下没有其他失败即放行的地方。还有一种失效只在你有意写出时存在：带 `onMissing: nomatch` 的 DENY，见下文。
+与此并列的还有一项运行连续性行为：Redis 重载失败期间，实例继续使用已安装的快照文档决策；仅 `cosec.authorization.snapshot.fail-closed.tenants`（`*` 表示所有租户）中的租户在超过 `fail-closed.max-lag`（默认 30 分钟）后返回 `503`。此外只有一种主动声明的放宽：显式配置 `onMissing: nomatch` 的 DENY（见下）。除此之外不存在任何失败即放行。
 
 ### 外部属性缺失 {#missing-external-attributes}
 
-语句可以读取由 `AttributeProvider` 按请求获取的外部属性（`ext.<provider>.<name>`）。某个属性无法获取时，由语句的 `onMissing` 决定：
+当外部属性（`ext.<provider>.<name>`）无法获取时，由语句的 `onMissing` 决定行为：
 
-- **`indeterminate`**（默认）：读取它的 DENY 视为失败，因此除非另有 DENY 命中，决策为 Indeterminate。读取它的 ALLOW 被跳过；如果没有其他 ALLOW 命中，决策为 Indeterminate（`503`，可重试），而不是隐式拒绝。
-- **`nomatch`**：语句直接视为未命中。对 ALLOW 而言无害。对 DENY 而言，意味着提供者故障期间这条 DENY 失效，因此带 `onMissing: nomatch` 的 DENY 无论在哪个文档中，都只有带上控制面记录的确认（`onMissingConfirmed`）才能编译。限流规则只能在平台文档中写 `nomatch`。
+- **`indeterminate`**（默认）：读取它的 DENY 视为失败（除非另有 DENY 命中，否则为 `Indeterminate`）。读取它的 ALLOW 被跳过；若无其他 ALLOW 命中，决策为 `Indeterminate`（`503`，可重试）而非隐式拒绝。
+- **`nomatch`**：语句不命中。对 ALLOW 无害；对 DENY 则会在提供者故障期间暂时失效，因此带 `onMissing: nomatch` 的 DENY 仅在带有控制面确认（`onMissingConfirmed`）时才能编译。限流规则仅允许在平台文档中使用 `nomatch`。
 
-失败的提供者只会让它自己的属性不可用：其他提供者的属性照常读取，它们的 DENY 照常命中。读取了没有任何已注册提供者声明的外部属性的语句无法编译。字段说明见[策略语言](../policies/language.md)。
+单个提供者故障仅影响其自身属性，其余提供者的属性与 DENY 仍正常生效。引用未声明的 `ext.` 属性会导致编译失败（[策略语言](../policies/language.md)）。
 
 ## 内置策略 {#built-in-policies}
 
-每个平台文档都带有以下策略，任何文档都不能定义它们：
+每份平台文档均内置以下策略，任何文档不得重定义：
 
-| 策略 | 说明 |
+| 策略 | 用途 |
 |---|---|
-| `cosec:blacklist` | 一条 DENY：`environment.blocked` 为 true 时匹配任意资源上的任意动作。永远是第一个候选。不能被绑定。 |
-| `cosec:root` | 一条 ALLOW：匹配所有动作和资源。只有 [break-glass](#break-glass) 绑定可以绑定它，且不能被附加。 |
-| `cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer` | 控制面自身的权限：对 `doc/...` 和 `scope/...` 资源的 `cosec:*` 动作（[代码中的权限检查](../integration/checks.md#explaining-a-decision)）。 |
+| `cosec:blacklist` | 当 `environment.blocked` 为 true 时拒绝所有动作与资源。始终为 0 号候选，不可绑定。 |
+| `cosec:root` | 允许所有动作与资源。仅可通过 [break-glass](#break-glass) 绑定，不可附加。 |
+| `cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer` | 控制面自身权限：针对 `doc/...` 与 `scope/...` 资源的 `cosec:*` 动作（[代码中的权限检查](../integration/checks.md#explaining-a-decision)）。 |
 
-8.0 中没有根主体：没有任何主体 id、租户或属性能绕过策略。root 访问是一条指向 `cosec:root` 的 break-glass 绑定，带有过期时间和审计记录。
+CoSec 不存在根主体：任何主体 id、租户或属性都无法绕过策略。紧急 root 访问必须是有时限、可审计的 `cosec:root` break-glass 绑定。
 
 ### 黑名单 {#blacklist}
 
-请求是否被拦截由属性提供者报告：starter 默认不注册任何提供者。基于你自己的 `BlacklistSource` 注册一个 `BlacklistAttributeProvider` Bean，即可按主体（租户加 id）、客户端地址或设备（`CoSec-Device-Id`）拦截。被拦截的请求只读取平台文档，并遇到 `cosec:blacklist`：没有任何东西能放行它，break-glass 也不能。
+starter 默认不注册黑名单提供者。注册一个 `BlacklistSource` Bean（starter 会将其包装为 `BlacklistAttributeProvider`），即可按主体（`<tenant>:<id>`）、客户端 IP 或设备（`CoSec-Device-Id`）拦截请求。被拦截请求只读平台文档并命中 `cosec:blacklist`，包括 break-glass 在内的任何规则都无法放行。
 
-无法读取的黑名单绝不当作“未拦截”：除非有 DENY 命中，请求为 Indeterminate（`503`）。
+黑名单不可读时绝不当作“未拦截”：除非有 DENY 命中，决策为 `Indeterminate`（`503`）。
 
-**为什么排在最前。** 黑名单用于在事故期间立即封禁某个主体或地址。它是一条 DENY，而拒绝优先，因此任何文档中写的内容都解除不了它。
+**为何排在最前。** 黑名单用于在事故发生时立刻封禁主体或 IP；由于拒绝优先，任何策略都无法解除封禁。
 
 ## break-glass {#break-glass}
 
-break-glass 在有限时间内授予指定主体某条策略，用于紧急情况。break-glass 绑定：
+break-glass 用于紧急场景，在有限时间内为指定主体授予一条平台策略：
 
-- 只存在于平台文档中，只绑定主体，并且必须有 `expiresAt`。过期由各实例各自判断：请求时间（取自作出判定的那个实例的时钟）过了 `expiresAt`，引擎就跳过这个绑定，所以时钟落后的实例仍会应用它；绑定会一直留在文档里，直到被撤销（DR1-E-15）；
-- 绑定 `cosec:root` 时，只对平台租户 `(platform)` 的主体生效；
-- 只能通过控制面创建：一人申请，另一人批准，有效期最长为 `cosec.control.break-glass.max-duration`（[策略测试](../policies/testing.md)）；
-- 是最后一个候选。它只放行别处都不放行的请求，所有 DENY 对该主体照常生效；
-- 只作用于令牌由 CoSec 自己的校验器（`JwtTokenVerifier`）校验过的主体：从不作用于 API key（无论是否有上限）、其他 `TokenVerifier` 认可的令牌，也不作用于自定义认证器认可的主体，无论它的凭证叫什么名字。判断依据是令牌在哪里被校验，而不是名字：凭证方式 `jwt` 保留给 CoSec 的令牌，其他认证器无法用它构造主体（`BRK-8`）。它是给人的、有时限的授予，而不是给长期凭证的。网关只为 CoSec 的令牌转发 `jwt`，因此网关之后的服务按同一规则处理。
+- **仅限平台文档、`(platform)` 租户主体且必须过期。** 只能写在平台文档中、仅绑定 `(platform)` 租户的主体（适用于包括 `cosec:root` 在内的所有 break-glass 绑定），且必须设置 `expiresAt`。各实例依据自身时钟判断是否过期（时钟落后的实例仍会继续生效）；该绑定会一直留在文档中，直到被吊销。
+- **双人创建。** 只能通过控制面创建：一人提议、另一人审批，时长受 `cosec.control.break-glass.max-duration` 限制，且两步均须经 `REQUIRED` 变更监听器记录。修订记录保存 `provenance.publishedBy` 与 `approvedBy`；数据面不校验出处名称，因为拥有存储写权限的人同样可以伪造。`cosec-migrate` 绝不写入 break-glass 绑定（其写入记录执行者为 `cosec-migrate`，不进入变更日志）。
+- **排在最后且仅限 CoSec JWT。** 作为最后一个候选求值，只放行其他规则未放行的请求，所有 DENY 仍照常生效。仅对由 CoSec `JwtTokenVerifier` 校验的人类令牌生效——不适用于 API key、自定义 `TokenVerifier` 令牌或自定义认证器（凭证方式 `jwt` 保留给 CoSec 校验器，网关也仅为其转发 `jwt`）。
+- **强制审计。** 经 break-glass 放行的每个请求必须先由至少一个 `REQUIRED` `DecisionListener` 记录，缺失或失败则返回 `503`。若 `AuthorizationChecker` 仅因 break-glass 获得放行，返回 `false`，因为代码内检查不产生审计事件（[代码中的权限检查](../integration/checks.md)）。
 
-每个由 break-glass 放行的请求都必须先写入一个 REQUIRED 决策监听器。没有这样的监听器，或它失败时，请求返回 `503`。代码中的权限检查（`AuthorizationChecker`）如果只有 break-glass 放行，结果为 `false`，因为检查不写审计事件（[代码中的权限检查](../integration/checks.md)）。
+**信任根边界。** 持有 `cosec:approve`（及 `cosec:skip-shadow`）的平台管理员是控制面的信任根，发布自己的变更时可跳过授出分析与第二人审批——包括为自己绑定不过期的通配 ALLOW，而无需 break-glass 的时限与 `REQUIRED` 审计。若需强制双人复核，请开启 `cosec.control.approval.four-eyes`（[测试策略](../policies/testing.md#approval)），并在变更日志中监控宽泛的 ALLOW。
 
-两人原则是控制面的规则，对每一种会创建 break-glass 的变更都强制执行（`BRK-5`）：申请与批准是同一个变更的两步，每一步都由 REQUIRED 变更监听器记录，它发布的修订在出处中记录发布人与批准人（`provenance.publishedBy`、`approvedBy`）；申请人记在变更日志里。数据面不检查 break-glass 绑定是谁授予、谁批准的：能写文档的人同样能写出这些名字，它们证明不了什么。`cosec-migrate` 不写 break-glass 绑定；切换之后经控制面申请。它写入的东西（`publish`、`bootstrap`、`restore`）记为 `cosec-migrate`，即每个修订出处里的执行者，也不是变更日志里的变更：谁运行了它，由部署自己记录。
+**人与工作负载。** 只有人的凭证可以成为信任根或审批变更。每个凭证必须声明 `PERSON` 或 `WORKLOAD`（`Identity.Credential.Kind`），方式名仅作为审计标签。API key、`service` 身份、无凭证主体、缺少 `cosec.kind`（或值非 `person`）的令牌，以及缺少 `auth.kind` 的转发身份，均视为工作负载。自定义认证器必须将机器客户端标记为 `WORKLOAD`（[认证器](../architecture/extending.md#authenticators)），且不要为其授予 `cosec:approve` 或 `cosec:platform-admin`。
 
-这些保证不约束信任根。持有 `cosec:approve` 的平台管理员发布自己的变更既不经分析也不需要第二个人，又持有 `cosec:skip-shadow`：它可以独自给自己绑定一条不过期的、放行一切的 ALLOW，这正是 break-glass 给的东西，却没有第二个人、时间上限和 REQUIRED 审计。`cosec.control.approval.four-eyes` 补回的是分析和第二个人（另一位平台主体），并不给这样的绑定加上时间上限或 REQUIRED 审计。在需要第二个人的地方请开启 four-eyes（[策略测试](../policies/testing.md#approval)），并在变更日志中留意放行一切的 ALLOW。
-
-信任根是人。工作负载的凭证无论其主体持有什么，都不是信任根，也不能批准（`IDN-34`）。每个凭证都声明它是谁的，人的或工作负载的，只有这个种类决定；它的方式，即它带的名字，只是审计用的标签（`IDN-44`）。API key 以及服务以自己的主体调用控制面时声明的身份（`service`）按构造就是工作负载的。CoSec 签发的令牌写明它是谁的（`cosec.kind`，在登录时选定，`IDN-45`、`IDN-46`），网关随身份转发这个种类（`auth.kind`）。写明的不是人的、或什么都没写的凭证都是工作负载的：没有凭证的主体、较早的预览版签发的令牌、没有 `auth.kind` 的转发身份。你自己的认证器构造的凭证就是它声明的那种，所以把机器客户端的凭证声明为工作负载的（[认证器](../architecture/extending.md#authenticators)），并且不要给面向工作负载的认证器授予 `cosec:approve` 或 `cosec:platform-admin`。
-
-通过控制 API 的服务档（控制面宿主的服务端口，或进程内的 `ControlService`），没有人是信任根（`CTL-81`）。那里的身份只是由网络放行的某个工作负载声明的，所以在那里做出或发布的变更，不论声明的是谁都要经过分析，分析无法证明的内容要等人审批，审批在网关之后的运维人员路由上进行。同一个主体在运维人员的路由上（包括转发的身份）仍保留信任根的豁免。
+**服务档无信任根。** 经控制面服务端口或进程内 `ControlService` 发起的调用仅携带自述身份（非网关认证），因此不享受信任根豁免：所有变更均须经过授出分析，越权项须由人在网关后的运维路由上审批。
 
 ## 平台边界 {#platform-boundary}
 
-边界限制整个租户最多能被放行什么，不论它自己的文档授予了什么。平台文档定义边界策略（`"boundary": true`，只含 ALLOW 语句）和默认边界（`boundaries.default`）；控制面可以在某个租户的文档中为它设置另一个边界（`boundary`）。平台租户没有边界。
+平台边界限定整个租户可获得的权限上限，无论租户文档自身授予了什么。平台文档定义边界策略（`"boundary": true`，仅含 ALLOW 语句）及默认边界（`boundaries.default`）；控制面可在租户文档中为其指定另一条边界（`boundary`）。`(platform)` 不受边界约束。
 
-租户有边界时，只有边界策略中有语句命中该请求，Permit 才保持为 Permit。否则变成 Deny；如果有边界语句失败，则变成 Indeterminate。平台没有定义的边界会让请求成为 Indeterminate。边界只能把 Permit 变成 Deny 或 Indeterminate：它从不放行任何东西，没有边界时什么都不改变。被边界拒绝的请求不消耗限流配额。
+当租户配置了边界时，Permit 必须同时命中边界策略中的一条语句才能维持 Permit，否则转为 Deny（若边界语句失败或指定边界缺失，则转为 `Indeterminate`）。边界从不放行请求，被边界拒绝的请求也不消耗限流许可。
 
-只有平台主体能设置租户的边界（`BDY-2`），所以它是租户解除不了的限制。平台写进租户文档的 DENY 是劝告性的：它归租户，租户的管理员可以像对待自己文档里的任何条目一样删除或放宽它（`CTL-87`）。要对租户强制一条限制，请用它的边界或平台文档。
+只有平台主体能修改租户边界，因此这是租户无法自行解除的硬限制。平台写入租户文档的 DENY 仅具劝告性质，因为租户管理员可以修改或删除自己文档中的条目；要对租户施加强制限制，应使用平台边界或平台文档。
 
 ## 信任边界 {#trust-boundaries}
 
-决策的每项输入要么来自已校验的凭证，要么来自你的配置，要么来自客户端。授权的可信程度取决于它所依赖的输入。
+决策的每项输入均来自已校验凭证、你的配置或客户端。
 
-| 输入 | 来源 | 由谁控制 |
+| 输入 | 来源 | 控制方 |
 |---|---|---|
-| 主体 id、属性、角色和附加策略 | 已校验令牌的声明，或你的 `MembershipProvider`。API key 只给出它的主体、租户和属性 `apiKeyId`；它的角色总是来自提供者，再按 key 的上限收窄 | 签发凭证的一方，以及运行成员关系数据源的一方 |
-| 租户 | 凭证（`tenantId` 声明、API key 必填的租户）；令牌没有时为 `(0)`。匿名请求永远在 `(0)` | 签发凭证的一方 |
-| 应用 | 凭证的应用（令牌的 `aud`、API key 的 `app`）；宿主有应用时必须是它：在网关上是路由元数据 `cosec-app-id`，否则是 `cosec.authorization.scope.app-id`。匿名请求取宿主的应用 | 签发凭证的一方，以及你的配置 |
-| 空间 | `CoSec-Space-Id`，仅当主体在该空间有角色时接受 | 客户端，限凭证中的空间 |
+| 主体 id、属性、角色与附加策略 | 已校验令牌声明或 `MembershipProvider`。API key 仅提供主体、租户和 `apiKeyId`，角色始终来自提供者并按 key 上限收窄 | 凭证签发方与成员关系数据源 |
+| 租户 | 凭证（`tenantId` 声明或 API key 租户）；缺失或匿名时为 `(0)` | 凭证签发方 |
+| 应用 | 凭证（令牌 `aud` 或 API key `app`）；宿主配置了应用时必须与之匹配（网关路由元数据 `cosec-app-id`，否则 `cosec.authorization.scope.app-id`）；匿名请求使用宿主应用 | 凭证签发方与你的配置 |
+| 空间 | `CoSec-Space-Id`，仅当主体在该空间持有角色时接受 | 客户端（限于凭证包含的空间） |
 | 设备 | `CoSec-Device-Id` | 客户端 |
-| 方法、路径、查询 | HTTP 请求；路由映射把方法和路径变成动作和资源 | 客户端，限于你的路由映射 |
-| 客户端 IP | 连接地址、`X-Forwarded-For` 中不超过 `cosec.authorization.remote-ip.max-trusted-index` 跳的条目，或 Tomcat 的 `RemoteIpValve` 解析出的地址；只读取一次（`PIP-16`） | 客户端，限于你信任的代理之外 |
+| 方法、路径、查询 | HTTP 请求；路由映射将方法与路径转为动作和资源 | 客户端（限于你的路由映射） |
+| 客户端 IP | 连接对端、`X-Forwarded-For` 中不超过 `cosec.authorization.remote-ip.max-trusted-index` 跳的条目，或 Tomcat `RemoteIpValve`；只读取一次 | 客户端（限于可信代理之外） |
 | 请求头、`Origin`、`Referer`（`http.*`） | HTTP 请求 | 客户端 |
-| 请求属性（`request.attributes.*`） | 适配器，例如网关的路由 id | 你 |
-| 外部属性（`ext.*`） | 你的 `AttributeProvider` Bean | 你 |
-| gateway 模式服务的调用方：主体、租户、应用、空间、角色、声明 | `CoSec-Identity` 头 | 网关，以及其他任何能访问该服务的人 |
+| 请求属性（`request.attributes.*`） | 适配器（例如网关路由 id） | 你 |
+| 外部属性（`ext.*`） | `AttributeProvider` Bean | 你 |
+| gateway 模式服务的调用方（主体、租户、应用、空间、角色、声明） | `CoSec-Identity` 请求头 | 网关，以及任何能访问该服务的一方 |
 
-`ScopeResolver` 如何检查作用域：
+`ScopeResolver` 按精确匹配（不 trim、不折叠大小写）检查作用域：
 
-- **租户。** 永远取凭证中的租户。客户端不换凭证就无法切换租户。
-- **空间。** 只有主体在声明的空间中至少有一个角色时才接受；否则拒绝请求（`SPACE_NOT_MEMBER`），绝不退回默认空间。`*` 永远不是空间。不带 `CoSec-Space-Id` 时，请求位于默认空间。匿名主体没有角色，因此只能位于默认空间。
-- **应用。** 配置了应用的宿主只服务声明该应用的凭证；声明其他应用或未声明应用的凭证被拒绝（`APP_MISMATCH`）。宿主应用在网关上是路由元数据 `cosec-app-id`，优先于 `cosec.authorization.scope.app-id`；在其他宿主上就是这个属性。没有宿主应用时取凭证的应用，未声明应用的凭证不读取应用文档。客户端从不声明应用。凭证声明的应用不能作为应用 id（空白、`*`、含 `:`、`/` 或控制字符、或超过 128 个字符：与租户 id 的规则相同）时，在两种情况下都会被拒绝。应用在空间之前检查。
-- 匹配是精确的：不去除空白，不忽略大小写。
+- **租户。** 始终取自凭证；客户端不更换凭证就无法切换租户。
+- **应用。** 先于空间检查。配置了宿主应用的服务只接受声明该精确应用的凭证（否则 `APP_MISMATCH`）。未配置宿主应用时采用凭证的应用，未声明应用的凭证不读取应用文档。客户端从不声明应用。非法应用 id（空白、`*`、含 `:`、`/` 或控制字符、或超过 128 字符）一律拒绝。
+- **空间。** 非默认空间要求主体至少持有一个该空间下的角色（否则 `SPACE_NOT_MEMBER`，绝不回退默认空间）。`*` 永远不是合法空间。匿名主体无角色，只能处于默认空间。
 
-被拒绝的作用域即为 Deny：匿名调用方返回 `401`，已认证调用方返回 `403`（`scope-rejected`）。
+作用域被拒绝即为 Deny：匿名调用方返回 `401`，已认证调用方返回 `403`（`scope-rejected`）。
 
-**应用是薄弱环节。** 主体的角色属于空间，而不属于应用，客户端也从不指定应用：没有宿主应用时，由**凭证声明的应用**决定哪个应用文档的角色绑定生效。为应用 A 签发的令牌，用在没有设置 `cosec.authorization.scope.app-id` 的应用 B 的服务上，仍按 A 决策：如果两个应用的角色绑定在相同的动作和资源上授权（比如两个应用在同一路径前缀下共用 `http` 命名空间），决定哪组授权生效的是令牌的签发方，而不是该服务。没有应用（`aud`）的令牌完全不读取应用文档，所以应用文档绑定给角色的 DENY 永远不对它生效，而平台和租户中不限定应用的 ALLOW 仍然生效。凡是角色不来自令牌自身声明的地方，角色也不按应用区分：成员关系提供者只被问到租户和主体，每个 API key 的角色都取自提供者，所以它回答的角色在每个应用中都生效（见[应用](../integration/authentication.md#apps)）。要避免应用放大权限：
+**应用是薄弱环节。** 角色隶属于空间而非应用。在未绑定应用的宿主上（未设置 `cosec.authorization.scope.app-id` 或路由 `cosec-app-id`），由凭证声明的应用决定加载哪份应用文档——发给应用 A 的令牌访问应用 B 的服务时会按 A 求值，而缺少 `aud` 的令牌会跳过所有应用文档的角色 DENY，同时仍能命中未限定应用的平台/租户 ALLOW。此外，`MembershipProvider`（以及所有 API key）按 `(tenant, principal)` 而非按应用返回角色（[应用](../integration/authentication.md#apps)）。防护措施：
 
-- 在每个只服务一个应用的服务上设置 `cosec.authorization.scope.app-id`；
-- 在面向多个应用的网关上，用元数据 `cosec-app-id` 为每条路由指定它的应用（[网关](../integration/web.md#gateway)）。路由没有指定、网关也没有宿主应用时，请让各应用的路由映射和资源互不重叠，或为每个应用的前缀加一条平台 DENY，例如对 `http:path:/orders/**` 拒绝 `http:*`，条件为 `{"not": {"eq": ["scope.app", "order"]}}`。
+- 在每个单应用服务上配置 `cosec.authorization.scope.app-id`；
+- 在多应用网关上为每条路由设置元数据 `cosec-app-id`（[网关](../integration/web.md#gateway)），或确保各应用的路由映射与资源互不重叠，并为路径前缀添加平台 DENY（例如当 `{"not": {"eq": ["scope.app", "order"]}}` 时对 `http:path:/orders/**` 拒绝 `http:*`）。
 
-**路由映射决定哪些语句适用。**一个请求只有一个动作。匹配了服务[路由映射](../integration/web.md#route-maps)中某条路由的请求，是该路由在类型化资源上的 `service:verb`；其他请求是 `http:path:<path>` 上的 `http:<METHOD>`。`http:` 上的语句永远不匹配已映射的请求，`service:verb` 上的语句永远不匹配未映射的请求，[限流规则](../policies/rate-limiting.md#rules)的匹配方式也一样。所以映射是决策的一个输入，由拥有该服务的团队掌管：加一条路由，就把它的请求移出了 `http` 命名空间，也就移出了任何写在 `http:` 上的平台 DENY 或限流的作用范围。不论路径是否被映射都必须生效的限制，要写两次，一次针对 `http` 形式，一次针对动作（[按业务动作授权](../scenarios/route-maps.md)）。目前没有针对请求路径的条件，无法一次写完。
+**路由映射决定适用哪些语句。** 每个请求只有一个动作：命中路由映射时为类型化资源上的 `service:verb`，否则为 `http:path:<path>` 上的 `http:<METHOD>`。`http:` 语句与限流规则不会匹配已映射请求，`service:verb` 规则也不会匹配未映射请求。新增路由会将该路径移出 `http` 命名空间；无论是否映射都必须生效的路径限制，需要同时针对 `http:` 与业务动作各写一条（[按业务动作授权](../scenarios/route-maps.md)）。
 
-**客户端 IP。** CoSec 只读取一次客户端地址，且只从它信任的一方读取（`PIP-16`）。没有转发头策略时，`max-trusted-index` 是应用前面的代理数量（默认 `1`），CoSec 从 `X-Forwarded-For` 右侧数起取该位置的条目，也就是你的代理追加的那一条；在客户端可直接访问的宿主上，请设置为 `0`，否则客户端可以在该请求头里写入任意地址。Spring Boot 在它识别出的云平台上会自行开启 `native`：此时 Tomcat 的 `RemoteIpValve` 已经解析出地址，CoSec 直接采用；在 Reactor Netty 或 Jetty 上，CoSec 读取该请求头，绝不使用服务器转发来的地址。在 `framework` 下，Spring 的过滤器取的是客户端自己写的条目，所以启动失败（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
+**客户端 IP。** CoSec 只从单一可信来源读取一次客户端地址。未启用转发头策略时，`max-trusted-index`（默认 `1`）从 `X-Forwarded-For` 右侧数起指定可信代理跳数；直连客户端的宿主应设为 `0` 以防伪造。在 `web-server`（原 `native`）模式下（Spring Boot 在云平台上会自动开启），Tomcat 由 `RemoteIpValve` 解析地址，而 Reactor Netty 与 Jetty 仍按 `X-Forwarded-For` 解析。在 `framework` 模式下启动失败，因为 Spring 过滤器会采信客户端写入的条目（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
 
-**请求头是客户端输入。** 条件可以读取请求头（`http.header.<name>`）、`Origin` 和 `Referer`（`http.origin`、`http.referer` 及其主机）：它们全部由客户端写入。针对请求头的 DENY 只是客户端可以省略的提示，针对请求头的 ALLOW 则是客户端可以冒领的授权。以不同的值发送多次的请求头没有单一的值：请求所依据的文档读取它时，请求在求值之前即为 `400`，无论语句的效果是什么，因此这个回答既不暴露 DENY，也不暴露它读取哪个请求头（[请求头](../policies/language.md#headers)、`PIP-12`）。请求属性（`request.attributes.<name>`，例如网关的路由 id）由宿主设置，而不是客户端。
+**请求头属于客户端输入。** `http.header.<name>`、`http.origin` 与 `http.referer` 均由客户端控制：不要仅凭请求头放行，也不要把请求头 DENY 当作不可绕过的防护。若参与决策的文档读取了某个请求头，而该请求头在请求中出现多个不同值，Pipeline 会在求值前直接返回 `400`（无论语句效果如何），避免泄露 DENY 或被检查的头名（[请求头](../policies/language.md#headers)）。请求属性（`request.attributes.*`）由宿主设置。
 
-任何属性引用都不能读取携带凭证的请求头：`authorization`、`proxy-authorization`、`cookie`、`set-cookie`、`x-api-key` 和 `cosec-identity`，条件和限流规则的 `key` 都是如此（[请求头](../policies/language.md#headers)）。读取它们的文档无法编译。否则策略可以通过决策逐字符泄露其他主体的凭证，或者信任客户端写入的身份。用 `cosec.pipeline.api-key-header` 改名后的 API key 头同样是携带凭证的请求头：starter 在数据面和控制面编译每个文档时都拒绝它，而且无论文档由谁编译，管道都不会为条件读取它。
+**凭证头不可读取。** 条件与限流 `key` 均禁止读取 `authorization`、`proxy-authorization`、`cookie`、`set-cookie`、`x-api-key`、`cosec-identity` 以及自定义的 `cosec.pipeline.api-key-header`。引用这些头的文档无法编译，Pipeline 也不会为任何文档读取它们。
 
-**网关后面的服务。** gateway 模式（`cosec.pipeline.mode=gateway`）的服务不持有密钥和文档：它相信收到的 `CoSec-Identity` 头，自己不做任何决策。只有当网关是唯一能访问该服务的一方时，上面的保证才成立：
+**网关后的服务。** `cosec.pipeline.mode=gateway` 模式的服务不持有密钥与文档，完全信任 `CoSec-Identity` 头，其安全性完全依赖网络隔离：
 
-- 网关在每个请求上删除客户端发来的 `CoSec-Identity`，不受它自身配置的影响，并且只在已认证主体的 Permit 上设置它。所以经过网关的请求要么带着网关验证过的身份（以及它做决策时的作用域），要么不带。
-- 服务只有在运维方声明只有网关能访问它之后才会启动（`cosec.pipeline.identity.only-gateway-can-reach`），所以这条边界写在配置里，而不只是日志里的一行。网关还会从它转发的内容中移除方法覆盖头，服务也不能有 hidden-method 过滤器，所以服务执行的就是网关决策的那个方法。CoSec 只在能看到这种过滤器的地方拒绝启动：不是 CoSec 服务、从表单请求体或查询（`_method`）选择方法的后端必须关闭这一功能，因为网关无法移除字段。
-- 其他任何能向该服务发请求的人，都可以冒充任意主体、租户和角色。让服务只能从网关访问：网络策略、私有网络或双向 TLS（[网关后面的服务](../operations/deployment.md#services-behind-the-gateway)）。
-- 网关只把这个头发给接收身份的路由：指向已注册服务的路由（`lb://`），或元数据为 `cosec-identity: true` 的路由（[转发身份](../integration/web.md#forwarding-the-identity)）。
-- 这个头没有签名，也不指明受众：**信任边界是网关与服务之间的网络**，而不是这个头。任何能向服务发请求的人都能写出一个，收到它的服务也可以把它重放给另一个服务。服务拒绝签发时间早于 `cosec.pipeline.identity.max-age`（60 秒）加 `cosec.authentication.revocation.skew` 的头，以及凭证已过期的头，回答 `401` `token-expired`，所以在网络内截获的头只能在这段时间内重放。读不出或出现两次的头是 `400`，从不当作匿名。没有这个头的请求是匿名的。签名或受众会是这个头的新成员，因而是它的新版本（`v`）；8.0 两者都没有。
-- 按策略决策的服务会在处理器看到请求之前移除客户端发来的 `CoSec-Identity`，因此它不会把这样的头转递给它调用的服务。
-- 服务看到的就是网关决策时用的内容，仅此而已：那一个作用域的角色，没有策略，只有 `cosec.gateway.identity.claims` 列出的声明。
+- 网关在每个请求上都会剥离客户端传入的 `CoSec-Identity`（不受自身配置影响），仅在已认证主体的 Permit 上注入该头，且只转发给 `lb://` 路由或声明 `cosec-identity: true` 的路由（[转发身份](../integration/web.md#forwarding-the-identity)）。enforce 模式的服务同样会在进入处理器前剥离客户端伪造的 `CoSec-Identity`。
+- gateway 模式服务必须显式设置 `cosec.pipeline.identity.only-gateway-can-reach=true` 才能启动。网关会剥离方法覆盖头，CoSec 在检测到 hidden-method 过滤器时会拒绝启动；非 CoSec 后端也必须关闭表单或查询参数 `_method` 覆盖。
+- `CoSec-Identity` 不带签名也不含受众：**网关与后端服务之间的网络就是信任边界**。必须通过 `NetworkPolicy`、私有网络或 mTLS 隔离（[网关后面的服务](../operations/deployment.md#services-behind-the-gateway)）。
+- 内部网络中的重放窗口受 `cosec.pipeline.identity.max-age`（默认 `60s`）加 `cosec.authentication.revocation.skew` 以及凭证有效期约束（超时返回 `401` `token-expired`）。格式错误或重复出现的头返回 `400`（绝不当作匿名）；缺少该头按匿名处理。
+- 后端仅看到网关转发的内容：当前作用域下的角色、无策略信息，以及 `cosec.gateway.identity.claims` 列出的声明。
 
 ## 匿名调用方能做什么 {#what-anonymous-callers-can-do}
 
-不带凭证的请求，或凭证被拒绝的请求，是默认租户 `(0)` 中的匿名主体 `(0)`。它：
+未携带凭证或凭证被拒绝的请求，以默认租户 `(0)` 中的匿名主体 `(0)` 身份求值。匿名调用方：
 
-- 只匹配 `Anyone` 绑定：平台文档的，以及租户 `(0)` 文档的；
-- 没有角色和附加策略，永远不匹配主体绑定、角色绑定或 break-glass 绑定（id 以 `(` 开头的主体绑定无法编译，把 `subject.id` 与 `(0)` 比较的条件也不能：文档永远看不到匿名 id；请测试 `subject.authenticated`）；
-- 只能位于默认空间：声明了 `CoSec-Space-Id` 的请求以 `401` 被拒绝；
-- 被拒绝时返回 `401`，绝不返回 `403`，因此客户端的补救办法总是去认证。凭证被拒绝时，problem 会给出原因（`token-invalid`、`token-expired`、`token-revoked`）。
+- 仅匹配平台文档与租户 `(0)` 文档中的 `Anyone` 绑定；
+- 无角色与附加策略，绝不匹配主体绑定、角色绑定或 break-glass 绑定（id 以 `(` 开头的主体绑定和将 `subject.id` 与 `(0)` 比较的条件均无法编译，请改用 `subject.authenticated`）；
+- 只能使用默认空间（声明 `CoSec-Space-Id` 返回 `401`）；
+- 被拒绝时一律返回 `401`（绝不返回 `403`）；凭证被拒时，problem 会指明原因（`token-invalid`、`token-expired` 或 `token-revoked`）。
 
-因此匿名调用方能访问的正好是 `Anyone` 绑定所放行的内容（例如登录端点），除此之外什么都访问不了。所以租户 `(0)` 文档中的 `Anyone` 绑定也会作用于未认证的调用方；授出分析把每个这样的授出都送去审批（`ANONYMOUS`），不论谁提出，信任根除外。
+由于租户 `(0)` 文档中的 `Anyone` 绑定会作用于未认证调用方，授出分析会将除信任根之外的任何此类授出升级为审批项（`ANONYMOUS`）。
 
 ## 租户隔离 {#tenant-isolation}
 
-每个租户有自己的租户文档。请求读取平台文档和其主体所在租户的文档，从不读取其他租户的文档，因此其他租户的文档永远不会改变针对本租户主体的决策。租户文档只能引用它自己的策略和平台的策略，控制面也只允许租户的主体写入自己租户的文档。
+每个租户拥有独立文档。请求只读取平台文档和主体所属租户文档，绝不读取其他租户文档。租户文档只能引用自身策略与平台策略，租户管理员也只能修改自己租户的文档。
 
-以下内容跨租户共享，需要留意：
+以下跨租户共享部分需要特别留意：
 
-- **平台文档**作用于所有租户：它的 `Anyone` 绑定作用于每个租户的每个主体，包括匿名主体。
-- **应用文档**同样共享。不指定 `tenant` 的应用角色绑定，作用于所有在该作用域持有这个角色的租户主体；在绑定中指定租户，可将其限制在该租户的主体上。
-- **平台租户 `(platform)`** 享有特权：只有它的主体能通过 break-glass 绑定到 `cosec:root`，也只有它的主体能在控制面中操作平台文档和应用文档。请只从用户无法影响的来源签发 `(platform)` 令牌。
+- **平台文档：** 其 `Anyone` 绑定作用于所有租户的全部主体（含匿名主体）。
+- **应用文档：** 未限定 `tenant` 的角色绑定对所有持有该角色的租户生效；如需限定单一租户，请在绑定中指明 `tenant`。
+- **平台租户 `(platform)`：** 仅其主体可通过 break-glass 绑定 `cosec:root` 或管理平台与应用文档。只应从用户无法影响的来源签发 `(platform)` 令牌。
 
 ## 条件中的角色 {#roles-in-conditions}
 
-角色绑定严格使用请求的空间：只有主体在该空间拥有的角色才会让绑定生效。条件可以用三种方式读取角色，其中只有一种受作用域限制：
+角色绑定严格校验请求空间。条件可通过三种属性读取角色，其中仅一种受空间约束：
 
-| 属性 | 内容 |
+| 属性 | 含义 |
 |---|---|
-| `scope.roles` | 主体在请求空间中拥有的角色。 |
-| `subject.roles` | 主体在**任意**空间中拥有的角色 id（不带空间）。 |
-| `subject.scopedRoles` | 令牌声明中的角色原样：`role`、`role@space`。 |
+| `scope.roles` | 主体在当前请求空间中持有的角色。 |
+| `subject.roles` | 主体在**任意**空间中持有的裸角色 id。 |
+| `subject.scopedRoles` | 令牌原始声明中的角色（`role`、`role@space`）。 |
 
-在 DENY 中使用 `subject.roles`：`{"in": ["suspended", "subject.roles"]}` 这样的 DENY 在所有空间生效，被停用的主体无法通过声明其他空间逃出它。不要用它来授权：以 `subject.roles` 为条件的 ALLOW 在所有空间放行，包括主体并不持有该角色的空间。要在某个空间内授权，请使用角色绑定或 `scope.roles`。
+在 DENY 中使用 `subject.roles`（例如 `{"in": ["suspended", "subject.roles"]}`），确保被停用主体无法通过切换空间规避拒绝。切勿将其用于 ALLOW——按空间授权应使用角色绑定或 `scope.roles`。
 
 ## 路径变量的作用域 {#path-variable-scope}
 
-`order/{orderId}` 或 `http:path:/orders/{id}` 这样的资源模式会捕获变量，条件通过 `resource.var.<name>` 读取。这些变量属于捕获它们的那条语句：其他语句和策略条件都读不到。捕获的值永远不会改变模式；含有 `/`（解码后的 `%2F`）的捕获路径值会以 `400` 拒绝，而不会成为类型化资源 id 的一部分。
+资源模式（`order/{orderId}`、`http:path:/orders/{id}`）捕获的变量仅能通过 `resource.var.<name>` 在当前语句的条件中读取，对其他语句和策略条件不可见。捕获值不会改写模式，包含 `/`（解码后的 `%2F`）的捕获值直接返回 `400`。
 
-**原因。** 如果变量能跨语句泄漏，条件是否命中就取决于在它之前运行了哪些语句。限定作用域让每条语句无论放在哪里含义都相同。
+**原因。** 语句级作用域保证每条语句的语义独立于求值顺序。
 
 ## CoSec 不防护的范围 {#what-cosec-does-not-protect-against}
 
-CoSec 决定请求能否到达你的处理器。它不会：
+CoSec 仅控制请求能否到达处理器，它不会：
 
-- 在未设置宿主应用时，检查凭证声明的应用是否与路径相符（见[信任边界](#trust-boundaries)）；
-- 阻止网关以外的人访问 gateway 模式的服务：这是网络的职责（[信任边界](#trust-boundaries)）；
-- 授权没有网关路由匹配的请求，例如网关的 actuator 端点：在应用端口上暴露了 `health` 以外端点的网关不会启动（[网关上的 actuator](../integration/web.md#actuator-on-a-gateway)）；
-- 决定处理器返回哪些记录或字段：请在自己的代码中过滤数据，对象级规则可使用[代码中的权限检查](../integration/checks.md)；
-- 保护并非由它签发的凭证：被盗的令牌在过期或被吊销之前一直有效；
-- 拦住被策略误放行的请求：发布前请先试验变更（[策略测试](../policies/testing.md)）；
-- 取代传输层安全：请在 TLS 之后运行，并妥善保管 `cosec.jwt.secret`。
+- 在未配置宿主应用时校验凭证应用与路径是否对应（[信任边界](#trust-boundaries)）；
+- 在网络层隔离 gateway 模式服务（[信任边界](#trust-boundaries)）；
+- 授权未被网关路由匹配的路径，如 actuator 端点（网关在应用端口暴露除 `health` 外的 actuator 端点时拒绝启动，[网关上的 actuator](../integration/web.md#actuator-on-a-gateway)）；
+- 过滤处理器返回的数据行或字段（请使用领域查询和[代码中的权限检查](../integration/checks.md)）；
+- 保护非 CoSec 签发的凭证（被盗令牌在过期或吊销前依然有效）；
+- 拦截被错误策略放行的请求（发布前请先测试与影子验证，[测试策略](../policies/testing.md)）；
+- 替代传输层安全（请在 TLS 之后运行并妥善保管 `cosec.jwt.secret`）。
 
 ## 输出中的名称 {#names-in-output}
 
-同一个决策在不同输出里有不同的名字，因为每个输出（代码里的检查、控制面、审计事件、span、指标）都是为各自的读者写的。下面每一行是同一个概念在不同输出里的写法；没有任何一个被改名。
+不同输出（代码检查、控制面、审计事件、span、指标）面向各自读者使用不同的拼写：
 
-| 概念 | 在哪里、怎么写 |
+| 概念 | 位置与拼写 |
 |---|---|
-| 语句的效果 | 文档里是 `allow` 或 `deny`。正文把这些语句叫作 ALLOW 和 DENY。 |
-| 做出了什么决定 | 代码和场景的 `expect` 里是 `Permit`、`Deny`、`Indeterminate`、`Rejected`、`InvalidRequest`；审计的 `decision` 和 span 的 `cosec.authorize.result` 里是 `PERMIT`、`EXPLICIT_DENY`、`IMPLICIT_DENY` 等；指标的 `result` 用同样的词，小写（[每个输出里是什么做出了决定](../operations/observability.md#what-decided-in-every-output)）。决定说“放行”（permit），语句说“允许”（allow） |
-| 做出决定的语句 | 代码、场景以及控制面的 `simulate` 和 `explain` 里是 `by`：`policy`（策略 id）、`statement`（从零开始的序号）和 `name`。审计有 `authorization.source.policy` 和 `.statement`（`index`、`name`）；span 有 `cosec.authorize.policy.id`、`.statement.index` 和 `.statement.name`。**在场景里固定 `name`**：增加或调整语句顺序时序号会变 |
-| 语句是怎么生效的 | `by` 里的 `via`：代码和场景里是 `{"binding": id, "document": …}`、`{"attached": policyId}`、`"builtin"` 或 `{"boundaryOf": tenant}`；控制面的回答里是一个字符串，即绑定 id，旁边有 `document`，或者 `attached:<policyId>`。审计有 `binding`（同样的字符串）和 `authorization.source.via`；span 有 `cosec.binding.id`。策略自己的条件管着它的所有语句，是 `MatcherFailed` 原因里的 `guard` |
-| CoSec 派生的名称 | 简写权限是策略 `perm:<appId>/<id>`；角色条目为每个权限派生一条绑定 `role:<roleId>@<app>:<permission>`（[角色](../policies/role-permissions.md#roles)）；黑名单是 `builtin`。你没有写过这样名字的策略或绑定，它们也会出现在 `by` 和审计的 `binding` 里 |
-| 文档的修订 | 文档里是 `revision`；`explain` 的回答里是 `version`（`platform`、`app`、`tenant`）；审计里是 `snapshotVersion`；span 的 `cosec.snapshot.version` 里是 `<platform>/<app>/<tenant>`；`at` 是 `explain` 的请求成员，用来把 `version` 传回去（[解释决策](../integration/checks.md)） |
-| 动作属于哪里 | `service:verb` 里的 `service`；未映射的路由属于 `http` 命名空间，写作 `http:<METHOD>`（[路由映射](../policies/language.md#route-maps)） |
+| 语句效果 | 文档中为 `allow` 或 `deny`；正文中称 ALLOW 与 DENY。 |
+| 决策结果 | 代码与场景 `expect` 中为 `Permit`、`Deny`、`Indeterminate`、`Rejected`、`InvalidRequest`；审计 `decision` 与 span `cosec.authorize.result` 中为 `PERMIT`、`EXPLICIT_DENY`、`IMPLICIT_DENY` 等；指标 `result` 使用小写形式（[可观测性](../operations/observability.md#what-decided-in-every-output)）。 |
+| 决策语句 | 代码、场景、`simulate` 与 `explain` 中为 `by`（`policy`、从零开始的 `statement`、`name`）；审计中为 `authorization.source.policy` / `.statement`（`index`、`name`）；span 中为 `cosec.authorize.policy.id` / `.statement.index` / `.statement.name`。**在场景中请固定 `name`**，因为语句增删改序会改变序号。 |
+| 生效方式 | `by` 中的 `via`：代码与场景中为 `{"binding": id, "document": …}`、`{"attached": policyId}`、`"builtin"` 或 `{"boundaryOf": tenant}`；控制面应答中为绑定 id 加 `document` 或 `attached:<policyId>`；审计中为 `binding` 与 `authorization.source.via`；span 中为 `cosec.binding.id`。失败的策略条件在 `MatcherFailed` 中记为 `guard`。 |
+| 派生名称 | 简写权限 → `perm:<appId>/<id>`；角色条目 → `role:<roleId>@<app>:<permission>`（[角色](../policies/role-permissions.md#roles)）；黑名单 → `builtin`。 |
+| 文档修订 | 文档中为 `revision`；`explain` 应答中为 `version`（`platform`、`app`、`tenant`，请求中用 `at` 传入）；审计中为 `snapshotVersion`；span `cosec.snapshot.version` 中为 `<platform>/<app>/<tenant>`（[解释决策](../integration/checks.md)）。 |
+| 动作命名空间 | `service:verb` 中的 `service`；未映射路由属于 `http` 命名空间（`http:<METHOD>`，[路由映射](../policies/language.md#route-maps)）。 |
 
 ## 加固清单 {#hardening-checklist}
 
 上线之前：
 
-- 从密钥存储中读取 `cosec.jwt.secret`，并让访问令牌保持较短的有效期。
-- 按你的代理链设置 `cosec.authorization.remote-ip.max-trusted-index`，客户端可直接访问的宿主设为 `0`；使用 `native` 转发头策略时，改为在服务器上配置代理链（[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
-- 在每个只服务一个应用的服务上设置 `cosec.authorization.scope.app-id`，在面向多个应用的网关的每条路由上设置 `cosec-app-id`。
-- 在网关上，只给指向你自己服务、又不是 `lb://` 的路由标上 `cosec-identity: true`，并把 actuator 放在管理端口上。
-- 把 Redis 的写权限当成对每一个决策的权限：能写 CoSec 的 key 的人，就能改写每个请求据以决策的文档，也能吊销或恢复令牌。
-  通过 TLS 连接 Redis（`rediss://`，或 `spring.data.redis.ssl.enabled`），让中间网络上的任何人都无法读取或篡改实例读到的
-  内容；并给控制面和数据面实例各自的用户（[谁可以写哪些 key](../operations/storage.md#who-may-write-which-keys)）。数据面实例（不运行控制面
-  的实例：没有 `cosec-control`，或在承载两种角色的镜像上设置 `cosec.control.enabled=false`）以只读方式读取文档和候选，所以它的用户对它们只需要读权限，Redis 会拒绝这个用户写入其中任何一个。它的凭证仍会写入
-  影子报告和状态，启用 JWT 时还会写入吊销和刷新令牌族。运行控制面的进程需要对文档的写权限。数据面凭证仍能在文档的通道上
-  发布失效消息：这会让实例从 Redis 重新读取它持有的文档，代价是负载，从不改变决策，因为失效消息不携带文档。
-- 以 `maxmemory-policy noeviction` 运行 Redis，并从主节点读取（[Redis 要求](../operations/storage.md#redis-requirements)）。
-- 决定 `cosec.authentication.revocation.fail-closed`。默认值 `false` 在读不到吊销时接受请求的令牌，暴露窗口受访问令牌有效期限制；`true` 则返回 `503`，代价是 Redis 故障期间每个已认证请求都失败（[这个例外](#the-two-documented-exceptions)）。
-- 决定哪些租户不得按旧文档决策：只有 `cosec.authorization.snapshot.fail-closed.tenants` 中的租户，在其文档超过 `fail-closed.max-lag`（默认 30 分钟）后返回 `503`；其他租户继续按已安装的文档决策（[存储](../operations/storage.md#how-instances-read-documents)）。
-- 用一条平台限流规则按租户限制控制 API（[限流](../policies/rate-limiting.md#the-control-api)）。
-- 在任何人需要 break-glass 之前注册一个 REQUIRED 决策监听器。
-- 必须始终生效的 DENY 放在没有条件的策略里，并且永远不要基于客户端写入的请求头授权。
-- 路径上的平台 DENY 或限流，既要针对 `http` 形式写，也要针对路由映射赋予该路径的每个动作写：[已映射的路由不是 `http` 请求](#trust-boundaries)。
-- 用于防滥用的限流规则，如果 Redis 故障时也不能失效，请设置 `"strictFailure": true`。
-- 只从用户无法影响的来源签发 `(platform)` 令牌。
-- 让每个 gateway 模式的服务只能从网关访问：它所信任的头没有签名，所以没有 `NetworkPolicy` 的命名空间（Kubernetes 的默认状态）会让任何 Pod 都能冒充平台管理员（[选择部署方式](../operations/topologies.md#a-gateway-with-services-behind-it)）。
-- 只把 `cosec.jwt.secret` 交给你愿意让它签发令牌的进程：持有它的校验方可以为任意租户和主体签名，轮换它会终止所有会话（[选择部署方式](../operations/topologies.md#what-every-topology-shares)）。
-- 开启 Redis 持久化、带故障转移的副本和经过演练的备份：Redis 保存着文档和吊销记录的唯一一份（[Redis 要求](../operations/storage.md#redis-requirements)）。
-- 不要留下 `RevocationReader.NONE`：有了它，服务会接受签发方已吊销的每个令牌，直到它过期。校验另一个服务令牌的服务，要在签发方的 `cosec.key-prefix` 下读取签发方的 Redis（[校验另一个服务所签发令牌的服务](../scenarios/resource-server.md)）。
-- 移除快速开始留下的东西：演示用的 `/token` 端点及其语句，以及打印 `(platform)` 令牌的运行器（[上线前](./quick-start.md#before-you-deploy)）。
+- **密钥与令牌：** 从密钥存储加载 `cosec.jwt.secret`，保持访问令牌短有效期，仅将密钥分发给受信任的签发进程（[每种拓扑的共同要求](../operations/topologies.md#what-every-topology-shares)），并仅从用户无法影响的来源签发 `(platform)` 令牌。
+- **吊销：** 生产环境切勿保留 `RevocationReader.NONE`；校验其他服务令牌的资源服务器须使用签发方的 `cosec.key-prefix` 读取其 Redis（[资源服务器](../scenarios/resource-server.md)）。显式决策 `cosec.authentication.revocation.fail-closed`（`false` 将故障暴露窗口限于访问令牌有效期；`true` 在 Redis 故障期间返回 `503`，[已写明的例外](#the-two-documented-exceptions)）。
+- **Redis 安全与持久性：** 启用 TLS 连接（`rediss://` / `spring.data.redis.ssl.enabled`），配置 `maxmemory-policy noeviction` 并从主节点读取，开启持久化、故障转移副本与演练过的备份；为控制面和数据面分配独立的 Redis ACL 用户，使数据面对文档与候选仅具只读权限（数据面凭证仍需写入影子报告与状态、吊销和刷新令牌族，并发布触发重载但不改变决策的失效消息；[存储](../operations/storage.md#who-may-write-which-keys)）。
+- **快照时效：** 为不得按过期快照决策的租户配置 `cosec.authorization.snapshot.fail-closed.tenants` 与 `fail-closed.max-lag`（默认 30 分钟，[存储](../operations/storage.md#how-instances-read-documents)）。
+- **应用与 IP 信任边界：** 在单应用服务设置 `cosec.authorization.scope.app-id`，在多应用网关路由设置 `cosec-app-id`，并按代理链配置 `cosec.authorization.remote-ip.max-trusted-index`（直连设为 `0`，或在 `web-server`（原 `native`）模式下由服务器配置代理链；[代理后的客户端 IP](../integration/web.md#client-ip-behind-proxies)）。
+- **网关隔离：** 仅在指向自有服务的非 `lb://` 路由上设置 `cosec-identity: true`，将网关 actuator 移至管理端口，并通过 `NetworkPolicy`、私有网络或 mTLS 隔离 gateway 模式服务（[选择部署方式](../operations/topologies.md#a-gateway-with-services-behind-it)）。
+- **策略与限流：** 必须始终生效的 DENY 写在无条件策略中，切勿依据客户端请求头放行，路径级平台 DENY 与限流同时覆盖 `http:` 和映射动作（[信任边界](#trust-boundaries)），关键防滥用限流设置 `"strictFailure": true`，并按租户限流控制 API（[限流](../policies/rate-limiting.md#the-control-api)）。
+- **break-glass 与演示清理：** 在需要使用 break-glass 之前注册 `REQUIRED` `DecisionListener`，并移除快速开始的演示产物（`/token` 端点、对应 `public` 语句以及 `platformToken`；[上线前](./quick-start.md#before-you-deploy)）。
 
 **下一步：** 代码如何兑现这些保证，见[架构概览](../architecture/overview.md)；要开始使用 CoSec，见[快速开始](./quick-start.md)。

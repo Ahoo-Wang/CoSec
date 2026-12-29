@@ -31,21 +31,18 @@ From 8.0.0 on, two adjacent minor versions of 8.x (8.n and 8.n+1) run mixed, whi
 - a request that both refuse is not permitted while they run mixed;
 - a rollback of one minor version is supported, with the exceptions under [What is not supported](#what-is-not-supported).
 
-Two versions further apart (8.n with 8.n+2) are not promised: finish one upgrade before you start the next. The 8.0
-pre-releases (the alphas, betas and release candidates of 8.0.0) promise nothing to each other or to 8.0.0. A
-pre-release before 8.0.0-beta.9 refuses every identity member it does not know with `400` `invalid-request`, so a
-service of such a pre-release behind a newer gateway refuses what that gateway adds.
+Two versions further apart (8.n with 8.n+2) are not promised: finish one upgrade before you start the next.
 
 ### How the promise is kept {#how-the-promise-is-kept}
 
 | What crosses | Who writes, who reads | How an instance reads what a newer one wrote |
 |---|---|---|
-| The `CoSec-Identity` header, format `v: 1` | the gateway (and `HttpControlService`'s relay) writes, each service in `gateway` mode reads | It ignores a member it does not know, at any level, unless the header's `crit` lists it. A member `crit` lists that it does not know refuses the request with `503` `unavailable`, never read without it (`IDN-41`): once the service is upgraded the same request passes. A malformed `crit` is `400` `invalid-request`; a format version other than `v: 1` is `401` `token-invalid`. Every 8.x service reads a header up to 8 KB, and no 8.x version lowers that; CoSec's writers write at most 6 KB, so what a later version adds fits (`IDN-43`, [Services behind the gateway](../integration/web.md#services-behind-the-gateway)) |
-| A record in Redis that carries `format` (sessions, the control plane's and the shadow windows' records) | the instance that wrote it, and every other that reads it | It ignores a member it does not know unless the record's `crit` lists it. A member `crit` lists that it does not know, or a later format, refuses that one record, which it neither reads nor rewrites: the call that read it is `503`, and every other record reads as before (`SNP-27`). Format numbers change only with a major version (`SNP-29`) ([When a reader does not know a record's format](./storage.md#record-formats)) |
-| A policy document, `schema: 2` | the control plane and `cosec-migrate` write, every instance reads | Always strictly: it does not install a document it cannot compile (a member it does not know, a repeated key, a wrong type, a reserved character in a pattern), and the requests that need it fail closed: `503`, `DocumentInvalid` in the decision event, unless a DENY matches first. Each instance reports the document format level it reads (`formatLevel`, 1 in 8.0, [the readers of the store](../policies/testing.md#instances)) |
-| An API key record, `format: 3` | `RedisApiKeyStore` writes, every instance that authenticates API keys reads | Strictly, as an input of authentication, like a document: a missing cap must never read as "not capped". A key of another format or with a member it does not know is never read without it: the request that presents it fails closed with `503`. A later 8.x release writes a new member only on a key that uses it, so a key that uses nothing new is the same record in both versions |
-| A token | the issuer signs, every verifier reads | It reads the claims it knows ([the claims a client may read](../integration/clients.md#the-claims-a-client-may-read)) and ignores the rest. It reads the JWS `crit` header: a token whose `crit` names a header parameter it does not understand is refused with `503` `unavailable`, never read without it, and passes once the verifier is upgraded; 8.0 understands none, and a malformed `crit` is `401` `token-invalid` (`IDN-47`). It refuses a token with an `act` claim, a refresh token where an access token belongs, or incomplete session claims |
-| What two releases share on one Redis: how each key is derived, what the rate limit, session index and social count scripts store, the invalidation channels | every instance | Frozen within 8.x ([Redis keys](./storage.md#redis-keys), `SNP-26`): instances of two releases count a client once, see each other's revocations and read the same documents. A later 8.x release that counts or derives a key another way uses a new key space |
+| The `CoSec-Identity` header, format `v: 1` | the gateway (and `HttpControlService`'s relay) writes, each service in `gateway` mode reads | Ignores unknown members at any level unless `crit` lists them. An unknown member listed in `crit` fails closed with `503` `unavailable` until the service is upgraded. Malformed `crit` is `400` `invalid-request`; any format version other than `v: 1` is `401` `token-invalid`. Every 8.x service reads up to 8 KB and CoSec writers write at most 6 KB ([Services behind the gateway](../integration/web.md#services-behind-the-gateway)) |
+| A record in Redis that carries `format` (sessions, control plane and shadow window records) | the instance that wrote it, and every other that reads it | Ignores unknown members unless `crit` lists them. An unknown `crit` member or a later format refuses that record (`503`), neither reading nor rewriting it, while other records read normally. Format numbers change only with a major version ([When a reader does not know a record's format](./storage.md#record-formats)) |
+| A policy document, `schema: 2` | the control plane and `cosec-migrate` write, every instance reads | Always strictly: an instance never installs a document it cannot compile (unknown member, duplicate key, wrong type, reserved character in a pattern), and requests needing it fail closed (`503`, `DocumentInvalid`) unless a DENY matches first. Each instance reports its supported `formatLevel` (`1` in 8.x, [the readers of the store](../policies/testing.md#instances)) |
+| An API key record, `format: 3` | `RedisApiKeyStore` writes, every instance that authenticates API keys reads | Strictly, as an input of authentication: a missing cap must never read as uncapped. Another format or an unknown member fails closed with `503`. A later 8.x release writes a new member only on keys that use it |
+| A token | the issuer signs, every verifier reads | Reads known claims ([the claims a client may read](../integration/clients.md#the-claims-a-client-may-read)) and ignores the rest. Reads the JWS `crit` header: an unknown `crit` header parameter fails closed with `503` `unavailable` until the verifier is upgraded (8.x understands none; malformed `crit` is `401` `token-invalid`). Refuses tokens with an `act` claim, refresh tokens where access tokens belong, or incomplete session claims |
+| Shared Redis layout: key derivation, rate-limit/session/social scripts, invalidation channels | every instance | Frozen within 8.x ([Redis keys](./storage.md#redis-keys)): instances of two releases share counters, revocations and documents. Any incompatible change in a later 8.x release uses a new key space |
 
 The rule behind the first two rows: a member that an older reader may ignore, or drop when it rewrites a record, is
 one whose absence never widens what is decided or kept. A member whose absence would widen anything, a new
@@ -79,12 +76,11 @@ After a downgrade of the control plane or of `cosec-migrate`, run `repair-refere
 
 ### After an upgrade from 8.0.0, 8.0.1 or 8.1.0 {#after-an-upgrade-from-8-1-0}
 
-For a deployment that runs the control plane. Two checks of 8.0.0, 8.0.1 and 8.1.0 could be passed by who should not
-have passed them: the grant analysis (`CTL-50`), by someone who writes and publishes a tenant's document, and the port a
-control request arrived on (`CTL-58`, `CTL-69`), by whoever reaches the service or management port of a host that takes
-its caller from `CoSec-Identity`. A later version refuses both, but **what was published through them stays
-published**: a change is analyzed when it is published, not again after an upgrade. So, once, as a platform
-administrator:
+For a deployment that runs the control plane. Two checks in 8.0.0, 8.0.1 and 8.1.0 could be bypassed: grant analysis
+by someone who writes and publishes a tenant document, and port checking for control requests arriving on the service or
+management port of a host that reads its caller from `CoSec-Identity`. Later versions refuse both, but **what was
+published through them stays published**: a change is analyzed when it is published, not again after an upgrade. So,
+once, as a platform administrator:
 
 1. **Upgrade every control-plane instance, and start only when the last old one has stopped**: until then it still
    publishes with the old checks. `GET /instances` shows the release each process runs ([the readers of the
@@ -170,9 +166,10 @@ Each of these fails closed: an instance refuses what it must understand and does
 
 ### Seeing a mixed deployment {#seeing-a-mixed-deployment}
 
-Every CoSec process with `cosec-cocache` writes a status with the CoSec release it runs, once as it starts and then
-every 10 seconds, or every shadow report interval with shadowing on (`SNP-25`); its startup summary says `status=<instance> (release <v>)`. A status lives an hour after its last
-write; an instance is live, for a shadow window and `propagation`, only with a status from the last minute.
+Every CoSec process with `cosec-cocache` writes a status with the CoSec release it runs, once at startup and then every
+10 seconds (or every shadow report interval with shadowing on); its startup summary says
+`status=<instance> (release <v>)`. A status lives an hour after its last write; an instance is live, for a shadow window
+and `propagation`, only with a status from the last minute.
 
 - `GET /instances`, on the control API, lists every process that reported in the last hour with its release, and
   counts the releases ([The readers of the store](../policies/testing.md#instances)).
@@ -269,31 +266,33 @@ tool of the version you deploy. Every [GitHub release](https://github.com/Ahoo-W
 Java 21 or later:
 
 ```bash
-sha256sum -c cosec-migrate-8.0.0.zip.sha256   # macOS: shasum -a 256 -c
-unzip cosec-migrate-8.0.0.zip
-cosec-migrate-8.0.0/bin/cosec-migrate convert ...
+sha256sum -c cosec-migrate-8.1.2.zip.sha256   # macOS: shasum -a 256 -c
+unzip cosec-migrate-8.1.2.zip
+cosec-migrate-8.1.2/bin/cosec-migrate convert ...
 ```
 
 To build it from the CoSec sources instead, run `./gradlew :migrate:installDist`; the tool is then
 `migration/migrate/build/install/cosec-migrate/bin/cosec-migrate`.
 
 Its commands are below. Exit codes: `0` done, `1` the data was rejected, a write failed, `verify-chain` found a
-broken chain or `check-patterns` a pattern to rewrite, `2` a usage error.
-`publish`, `bootstrap`, `repair-references`, `verify-chain` and `check-patterns` take `--cluster` for a Redis Cluster: `--to-redis` then names seed
-nodes, comma-separated (`redis://node-1:6379,redis://node-2:6379`). The other commands read Redis with clients that
-do not: `convert`, `partition plan` and `api-keys` ask the node whether it is part of a Redis Cluster and stop before
-they read anything when it is, since a scan of one node sees one shard's keys (R2C-30). Each command takes only the options listed for it: another one, `publish --dry-run` for
-example, is a usage error before anything is read or written, never ignored.
+broken chain or `check-patterns` found a pattern to rewrite, `2` a usage error.
+`publish`, `bootstrap`, `repair-references`, `verify-chain`, `check-patterns` and `restore` take `--cluster` for a
+Redis Cluster: `--to-redis` then names seed nodes, comma-separated (`redis://node-1:6379,redis://node-2:6379`).
+`convert`, `partition plan` and `api-keys` use plain Redis clients and stop before reading if the target node belongs to
+a Redis Cluster (scanning one node sees only one shard). Each command takes only its listed options; any unknown option
+(such as `publish --dry-run`) fails immediately with exit code `2`.
 
 | Command | What it does |
 |---|---|
 | `convert` | Reads 7.x data (Redis or exported files), translates it, and writes 8.0 documents and a report into a new directory. Writes nothing to Redis. |
-| `publish` | Writes the documents of an accepted conversion to Redis as their first revisions, through the control plane's store. Never touches the 7.x keys. |
+| `publish` | Writes the documents of an accepted conversion (or one hand-written document via `--file` / `--document`) to Redis as revision 1 through the control plane's store. Never touches 7.x keys. |
 | `bootstrap` | Binds one principal of the platform tenant to `cosec:platform-admin`, so the control plane has someone who may write. |
 | `partition plan` | Converts twice, with `--partition platform` and `by-owner`, and writes one plan per tenant to submit through the control plane. Writes nothing to Redis. |
-| `repair-references` | Adds to the back-reference index what every document's head refers to and the index misses, removes what no head has, and completes the app list. |
-| `verify-chain` | Walks each document's revision chain and names a revision whose record is missing, the trace a write lost in a Redis failover leaves, and a revision index that does not follow the head's chain. Writes nothing. |
-| `check-patterns` | Names every pattern of the stored heads that this version does not compile, or reads with another meaning (`DOC-15`), in a store 8.0.0-beta.8 or an earlier pre-release wrote, with where it is and how to write it. Writes nothing. |
+| `repair-references` | Reconciles the back-reference index with every document's head, removes stale references, converts legacy list/index entries when present, and completes the app list. |
+| `verify-chain` | Walks each document's revision chain and reports missing revision records (such as writes lost in a Redis failover) or a revision index that does not follow the head's chain. Writes nothing. |
+| `check-patterns` | Scans stored document heads and open changes for patterns that fail to compile or change meaning under backslash escape rules, printing their location and rewrite. Writes nothing. |
+| `restore` | Restores one document from a kept `--revision <n>` or a `--file <document.json>` (dry run first, then `--confirm <head revision>`), for lock-out recovery ([Recovering from a lock-out](./storage.md#recovering-from-a-lock-out)). |
+| `api-keys` | Converts stored 7.x API keys under `<prefix>:api-key` to the 8.x format and writes `api-keys-report.json` ([API keys narrow, and memberships decide](#api-keys-narrow-and-memberships-decide)). |
 
 #### Convert
 
@@ -343,14 +342,14 @@ then convert again into a new directory.
 | `UNDEFINED_PERMISSION` | A role grant names a permission its app does not define (rule C6). | Define the permission, or remove it from the grant. |
 | `UNDECODABLE` | Not valid 7.x JSON, not decodable by 7.x's own model, or it needs a class missing from the classpath (an `ognl` condition, a custom matcher). | Fix the stored JSON. A custom matcher has no 8.0 form; see `CUSTOM_ACTION` and `CUSTOM_CONDITION`. |
 | `RESERVED_POLICY_ID` | A policy id starts with `perm:`, `g:`, `r:` or `cosec:`, which generated ids use. | Rename the policy and every attachment that names it. |
-| `INVALID_ID` | An id 8.0 cannot hold: `*` or empty as an app or space id, `:` in an app id, `@` in a role id, or an unpaired UTF-16 surrogate in any id of a converted document (a JSON escape such as `"\uD800"`, `IDN-10`), located by the document and its JSON path. | Rename it. In 8.0 `*` means any app or space. |
+| `INVALID_ID` | An id 8.0 cannot hold: `*` or empty as an app or space id, `:` in an app id, `@` in a role id, or an unpaired UTF-16 surrogate in any id of a converted document (such as `"\uD800"`), located by the document and its JSON path. | Rename it. In 8.0 `*` means any app or space. |
 | `SLASH_IN_ID` | A tenant id (a policy's `tenantId` under `--partition by-owner`) or an app id that holds `/`, which no 8.0 tenant or app id can ([below](#tenant-and-app-ids-hold-no-slash)). | Rename the tenant or app in the source system so that its id holds no `/`, then convert again. |
 | `DUPLICATE_ID` | The same policy twice in an export, the same app twice in an export (one entry would replace the other, and its grants would be lost), the same permission twice in one app, or two app or tenant ids whose converted file names differ only in case (`Order` and `order`: one file on macOS and Windows). Ids that differ in more than their file names, such as `strasse` and `straße`, are not a collision. | Keep one, or rename. |
 | `OWNER_TENANT` | `--partition by-owner`, and a policy whose `tenantId` names no tenant. | Set its `tenantId`, or convert with `--partition platform`. |
 | `CONDITION_NOT_TRANSLATED` | A built-in 7.x condition with no exact translation, such as a `regular` that is not a literal, a literal prefix or a choice of literals, or a `path` condition outside a statement whose action is `all`. Also, on a part only 7.x filled (`request.attributes.*` but the gateway's `cosec.audit.routeId`, set by a `RequestAttributesAppender`, and `resource.*`), always absent in 8.0, so a condition on it is a constant there: one that holds on the absent value, in a DENY or an ALLOW (it would hold for every request, where 7.x held it only when the part was empty), and one that does not, in a DENY or negated in one (the DENY would never hold, or hold for every request). Only an ALLOW that can no longer hold translates, recorded as `NOT-IN-8.0`; a comparison against a template (`eq resource.owner #{principal.id}`) is one, since an absent value equals nothing. 7.x's ip2region `ipRegion` (`country|region|province|city|isp`) translates in one shape only, a country prefix (`startsWith "中国|"`, or a `regular` that says it), which becomes `ext.ip2region.country`; any other condition on it is a part only 7.x filled. And a condition that tells method HEAD from GET where a DENY needs it, since 8.0 decides a HEAD request as GET (`not eq GET` in a DENY included). | Rewrite it with the conditions the message names (`eq`, `in`, `startsWith`, ...); a value an appender set becomes an `ext.*` attribute of an `AttributeProvider` (`ipRegion`: `ext.ip2region.*`). |
 | `EXPRESSION_CONDITION` | A `spel` or `ognl` condition. | Rewrite it as conditions of the [policy language](../policies/language.md). |
 | `CUSTOM_CONDITION` | A condition of a custom `ConditionMatcherFactory`. | Move the value it reads into an `AttributeProvider` and write a condition on that attribute ([Extending](../architecture/extending.md)). |
-| `ACTION_NOT_TRANSLATED` | A `#{...}` path template, a path `separator` other than `/`, an action array whose members have different methods, a method that is not an HTTP token, or a DENY on method HEAD without GET: 8.0 decides a HEAD request as GET (`PIP-18`), so it cannot deny HEAD apart from GET. | See [Path templates in actions](#path-templates-in-actions); split statements by method; remove methods no request can have; deny GET too, or remove HEAD. |
+| `ACTION_NOT_TRANSLATED` | A `#{...}` path template, a path `separator` other than `/`, an action array whose members have different methods, a method that is not an HTTP token, or a DENY on method HEAD without GET: 8.0 decides a HEAD request as GET, so it cannot deny HEAD apart from GET. | See [Path templates in actions](#path-templates-in-actions); split statements by method; remove methods no request can have; deny GET too, or remove HEAD. |
 | `CUSTOM_ACTION` | An action of a custom `ActionMatcherFactory`. | Rewrite it as HTTP paths and methods, or as route-mapped actions. |
 | `DOES_NOT_COMPILE` | A translated statement does not compile, such as a path pattern outside what 8.0 accepts; or a document does not compile as a whole, such as when each policy fits the budget of path patterns and all of them together exceed it. The rejection names the policy it can trace, else the document. | See the message and the [policy language](../policies/language.md). |
 
@@ -361,10 +360,10 @@ they are dropped).
 
 #### Tenant and app ids hold no slash {#tenant-and-app-ids-hold-no-slash}
 
-8.0 takes a tenant id or an app id as one path segment (`SCP-13`), so neither may hold `/`; 7.x accepted one. The
-control plane authorizes on resources such as `doc/tenant/<tenantId>/…`, where `acme/west` would read as tenant `acme`
-and more of the path. Rename such a tenant or app in the system that owns its id (the issuer that writes `tenantId`
-into tokens, the app's registration) before you upgrade:
+8.0 takes a tenant id or an app id as one path segment, so neither may hold `/`; 7.x accepted one. The control plane
+authorizes on resources such as `doc/tenant/<tenantId>/…`, where `acme/west` would read as tenant `acme` and more of the
+path. Rename such a tenant or app in the system that owns its id (the issuer that writes `tenantId` into tokens, the
+app's registration) before you upgrade:
 
 - **To find them,** run `cosec-migrate convert` on a copy of the data: it refuses each one with `SLASH_IN_ID`, at the app
   (`app-role-permissions.json[<i>]`) or, under `--partition by-owner`, at the policy whose `tenantId` holds it. A tenant
@@ -392,7 +391,7 @@ Other characters are kept, and file names still encode them: `acme%west` convert
 - `IP2REGION`: at a statement, a country prefix of `ipRegion` read as `ext.ip2region.country`; once per conversion, that
   the platform document declares that attribute, so every host that enforces such statements needs `cosec-ip2region`
   (without it the attribute is unavailable and such a DENY is Indeterminate, `503`), and that an address no loaded
-  database covers is unavailable too (`ATR-9`).
+  database covers is unavailable too.
 - `NOT-IN-8.0`: an ALLOW condition on a part 8.0 never sets (a request attribute an appender set, `resource.*`), or on
   method HEAD but not GET: the ALLOW matches fewer requests. In a DENY condition the same is rejected.
 
@@ -481,55 +480,37 @@ cosec-migrate repair-references --to-redis redis://localhost:6379 [--cluster] [-
 
 The control plane keeps an index of which documents refer to which policy, so that a platform change cannot remove a
 policy a document still uses, nor add one whose id a tenant document uses ([Storage](./storage.md#redis-keys)).
-On a store written before 8.0.0-beta.5 it first converts that index into sets, under a lease two runs share: each value
-of the old format a head touches becomes a set, a set is never replaced, and the old document list
-(`<s>:control:list:documents`) is copied into `<s>:control:documents:all` and removed last, once nothing failed; it
-prints how many it converted and `The store is in the format of 8.0.0-beta.5.` (`MIG-4`). In the same run it adds
-each change the old open-change list (`<s>:control:list:open-changes`) names and that is still open to the open-change
-sets, and only once every one of them was read marks the sets kept and removes the old list (`CTL-54`); it prints how
-many it listed and each id whose record does not read, and fails while one is left. Stop every control plane of an
-earlier version first: it writes the old format.
+If the store still contains legacy list or non-set entries (`<s>:control:list:documents`,
+`<s>:control:list:open-changes`, or legacy back-reference values), `repair-references` converts them into sets under a
+shared lease before removing the legacy list keys once every entry succeeds (stop any older control-plane instances
+first so they do not write back legacy entries).
 
-It reads each document's head and its own revision index, and never a whole back-reference set to look for one member
-(R2C-8): a document whose index already records its references costs those two reads, and one with no record, as a
-converted document is, adds each of its references once. It prints a progress line every 1,000 documents and each
-failure as it happens. One command at a time, each a round trip to Redis, measured in memory (`SaasScaleMeasurement`)
-on tenants that each hold 20 role bindings to one app's permissions and one binding to a platform policy:
+It reads each document's head and its revision index without scanning entire back-reference sets: a document whose index
+already records its references costs those two reads, and one with no record (such as a converted document) adds each
+reference once. It prints progress every 1,000 documents and prints each failure as it happens. Measured in memory
+(`SaasScaleMeasurement`) on tenants that each hold 20 role bindings to one app's permissions and one binding to a
+platform policy:
 
-| Tenants | First run, after the conversion | A second run, that changes nothing | The conversion itself |
+| Tenants | First run, after conversion | Second run, changing nothing | Legacy format conversion (if needed) |
 |---|---|---|---|
-| 10,000 | about 260,000 commands (210,000 member writes, 20,000 head reads, 30,000 index reads and writes): about 80 MB | about 31,000 commands (20,000 head reads, 10,000 index reads, 1,201 set reads): about 70 MB | each of the 21 old values read once and written once as a set (about 7 MB), and each tenant's head read once more |
-| 50,000 | about 1.3 million commands: about 390 MB | about 151,000 commands: about 350 MB | the same 21 values (about 35 MB), and each tenant's head once more |
+| 10,000 | ~260,000 commands (~80 MB) | ~31,000 commands (~70 MB) | 21 legacy values read/written as sets (~7 MB) plus one extra head read per tenant |
+| 50,000 | ~1.3 million commands (~390 MB) | ~151,000 commands (~350 MB) | same 21 values (~35 MB) plus one extra head read per tenant |
 
-At a round trip of 1 ms the first run at 50,000 tenants takes about 22 minutes, a second run about 3; at 0.2 ms, a
-fifth of that. The run holds the lease `repair-references`, renewed every 1,000 documents, for 10 minutes past its last
-renewal. A second run that finds it held says who holds it and since when, and exits with `1`; a run that died leaves
-it for at most 10 minutes: run again then, or delete the key `<key-prefix>:control:lease:repair-references` once you
-know no run is alive.
+At a 1 ms round trip, the first run at 50,000 tenants takes ~22 minutes and a second run ~3 minutes (a fifth of that at
+0.2 ms). The run holds the lease `repair-references`, renewed every 1,000 documents for 10 minutes past the last
+renewal. If a second run finds the lease held, it prints the holder and exits `1`; a dead run's lease expires after at
+most 10 minutes (or delete `<key-prefix>:control:lease:repair-references` once you are sure no run is alive).
 
-`repair-references` reads the head of every document the store lists and adds whatever its own record misses; it prints
-how many documents it visited and how many references it added. Then it removes the references no head has, which a
-publish indexed before a head write it lost, and prints how many: left there, one would block removing that policy for
-good. A reference goes only once its document's head is at or above the revision that indexed it, so a publish still in
-flight keeps its own, and a lost one stays until that document has published past it. So it may run while the control
-plane runs, and running it again changes nothing. A
-document whose head cannot be read is printed as `FAILED <doc>: <reason>`, the others are still visited, and the
-command exits with `1`.
+`repair-references` visits every listed document's head, adds missing back-references, and prunes references that no
+head still holds (only once a document's head is at or above the revision that indexed them, so in-flight publishes are
+preserved). It may run while the control plane is live, and running it again is a no-op. Any unreadable head prints
+`FAILED <doc>: <reason>` and causes exit code `1` while the remaining documents are still processed.
 
-Run it once every control-plane instance and every `cosec-migrate` binary that writes to this Redis runs this
-version, not during a rolling upgrade, and again after a downgrade. While an older instance runs, it decides with the
-older analysis itself: what RC1-4 protects does not hold for the changes it checks, and the app documents it publishes
-are not listed. Each new instance reconciles the list at startup, and every reclamation pass again: a complete list
-that misses an app document with a head is marked incomplete
-([Storage](./storage.md#publishing-through-the-control-plane)), so new instances send grants over every app back to
-approval. The run of `repair-references` after the upgrade is complete is what ends that.
-
-It then lists every app document among the documents in the app list and marks the list complete, printing
-`The app list is complete: <n> app(s).`; until then the grant analysis takes every grant over every app as
-unknown. If the list kept changing under it, it prints `FAILED the app list could not be completed` and exits with
-`1`: run it again. The list it completes is as good as `<s>:control:documents:all`, which names every document the
-control plane or `cosec-migrate` ever published, as long as that list has not been lost; a document written to Redis
-another way is in neither.
+Run `repair-references` once every control-plane instance and `cosec-migrate` binary writing to Redis is on the new
+version (not mid-rollout), and again after a downgrade. It then lists every app document in the app list and marks it
+complete (`The app list is complete: <n> app(s).`); until complete, grant analysis treats cross-app grants as unknown
+and requires approval ([Storage](./storage.md#publishing-through-the-control-plane)). If the list changes concurrently,
+it prints `FAILED the app list could not be completed` and exits `1` — run it again.
 
 #### Verify the revision chains {#verify-the-revision-chains}
 
@@ -549,10 +530,10 @@ document as it verifies it, so a long run shows how far it got:
 - `BROKEN <doc>: no record holds revision <n> (<digest>): ...` when the record of a revision the chain needs is
   missing or holds another revision;
 - `INDEX <doc>: the revision index does not follow the head's chain: ...` when the document's revision index is behind
-  the head by more than a publication in flight, or on another branch (a failover or a partial restore left it so,
-  `CTL-35`): its last entry is not the head's, or an entry names another parent than the entry below it. **A finding:
-  it fails the run.** Nothing is lost: the next read of the document's history rebuilds the index from the head's
-  records, and `verify-chain` repairs nothing itself;
+  the head by more than a publication in flight, or on another branch (from a failover or partial restore): its last
+  entry is not the head's, or an entry names another parent than the entry below it. **A finding: it fails the run.**
+  Nothing is lost: the next read of the document's history rebuilds the index from the head's records, and
+  `verify-chain` repairs nothing itself;
 - `note <doc>: the revision index is one revision behind the head ...` when the index ends exactly at the head's
   parent: a publication that is settling (its head is written, its index entry not yet), or one whose index write
   failed. **Not a failure**; the next read adds the entry;
@@ -578,50 +559,22 @@ cosec-migrate check-patterns --to-redis redis://localhost:6379 [--cluster] [--ke
   [--document platform|app:<id>|tenant:<id>] [--prefix tenant:acme]
 ```
 
-Only for a store that 8.0.0-beta.8 or an earlier pre-release wrote: before moving it to this version, run it with this
-version's `cosec-migrate` against the store of the version you run. It reads the head of every document the store lists, or of the one `--document` names, or of those whose key
-starts with `--prefix`, as that version stored it (only each document's current revision: the history is not read,
-and a rollback to an older revision publishes it again, compiled then), then the operations of each of that document's
-open changes, which are also the candidates of the staged and shadowing ones, and compiles each action and resource of
-their statements, rate limit rules and catalog permissions with the new rules
-([Reserved characters](../policies/language.md#reserved-characters), `DOC-15`). A pattern it does not compile is a
-finding, and so is every pattern that holds a backslash, though it compiles: the earlier preview read a backslash as a
-character, this version reads it as an escape, so such a pattern means another thing after the upgrade without an
-error. An open change it names fails or changes meaning after the upgrade: its publish or rebase sends it back to
-`DRAFT` with a `COMPILE` finding naming the character, and its shadow window closes blocked on the first upgraded
-instance. Rewrite it, or abandon it and propose it again once every instance is upgraded. It prints, where `<doc>` is
-the document or `<doc> change <id>` one of its open changes:
+Read-only check of stored document heads and open changes against the current pattern compiler and backslash escape
+rules ([Reserved characters](../policies/language.md#reserved-characters)). It checks statements, rate-limit rules and
+catalog permissions in every listed document (or `--document` / `--prefix`), plus each open change's operations, and
+reports any pattern that fails to compile or contains a backslash:
 
-- `ok <doc>` for a document whose patterns all compile and hold no backslash;
-- `PATTERN <doc> <JSON path>: <why>; write <pattern>, in JSON "<pattern>", once every instance runs this version;
-  until then ...` for a pattern that holds a reserved character or a backslash: `<pattern>` is the pattern as the
-  earlier preview read it (a reserved character and a backslash as text), written as the new version needs it to mean
-  the same. What follows "until then" depends on what the entry does:
-  - for a DENY or a rate limit rule with an unescaped reserved character, the bridge both versions read alike for the
-    window of the upgrade (the character as `?` in a path pattern, the action's name or the typed segment that holds it
-    as `*`), which matches more; where no wildcard stands in (a reserved character in a typed resource's type), keep the
-    DENY as it is: an upgraded instance fails its document closed (`503`) until the exact form is published;
-  - for a DENY or a rate limit rule with a backslash in a typed resource or an action, keep the stored pattern and add
-    the exact form beside it in the same entry: each version matches what was meant with one of the two, and the other
-    matches a little more on this version, nothing that was meant on 8.0.0-beta.8. It never advises narrowing or
-    removing a DENY;
-  - for an ALLOW or a catalog permission, narrow or remove it for the window: a wildcard would grant more;
-- `PATTERN <doc> <JSON path>: <why>; no escape writes it: ...` for a path pattern that matches no request path (a `;`,
-  a control character, a dot segment, a segment longer than 256 characters, or a backslash before any other character):
-  it denied nothing before either, so name the path as the pipeline sees it;
-- `PATTERN <doc> <JSON path>: <why>; it granted nothing on 8.0.0-beta.8 and grants that path on this version: remove
-  it before the upgrade, ...` for an ALLOW whose path holds a backslash before a reserved character or `* ? { }`, which
-  matched nothing before and matches the escaped character now; for a DENY so written, `keep it, or remove it`;
-- `FAILED <doc>: <reason>` when the head or the change could not be read (`<doc> change *` when the open changes could
-  not be listed); the others are still checked.
+- `ok <doc>`: every pattern compiles and contains no backslash;
+- `PATTERN <doc> <JSON path>: <why>; ...`: a pattern containing an unescaped reserved character or backslash, together
+  with the exact escaped form to publish and safe transition guidance (bridging with a wider wildcard or adding the
+  escaped form alongside the existing pattern for DENYs and rate-limit rules, or narrowing/removing affected ALLOWs;
+  never narrowing a DENY);
+- `FAILED <doc>: <reason>` (or `<doc> change *` if open changes cannot be listed): read failure; other documents are
+  still checked.
 
-Then `Checked <n> document(s) and <c> open change(s): <p> pattern(s) to rewrite in <d> of them, <f> could not be read.` It exits with `1`
-when there is a pattern to rewrite or a document it could not read, so a deployment script can stop on it. Then, through
-the control plane: on the version you run, publish each DENY with its bridge, or with its exact form beside it, and
-narrow or remove each affected ALLOW; upgrade every instance; publish the form the tool printed, alone. No other order works: an unescaped reserved character fails the whole
-document on the new version, and the old one reads the escaped form as a backslash and the character: in a path it
-matches nothing, in a typed resource or an action another id or verb. It only reads, so it may run while the
-control plane runs.
+It finishes with `Checked <n> document(s) and <c> open change(s): <p> pattern(s) to rewrite in <d> of them, <f> could not be read.`
+and exits `1` if any pattern needs rewriting or any document could not be read. It only reads, so it may run while the
+control plane is live.
 
 #### Run it as a Kubernetes Job {#run-as-a-kubernetes-job}
 
@@ -660,7 +613,7 @@ spec:
           image: eclipse-temurin:21-jdk # has curl and jar; the JRE image has no jar
           env:
             - name: VERSION
-              value: 8.0.0 # the CoSec version you deploy
+              value: "8.1.2" # the CoSec version you deploy
           volumeMounts:
             - name: tool
               mountPath: /tool
@@ -824,37 +777,37 @@ In 8.0 these are the rules; each has an id in the conformance suite. Without err
 
 | Rule | 8.0 | 7.x | Affected 7.x shapes |
 |---|---|---|---|
-| **C1a** (`ALG-4`) | An ALLOW statement (or its policy condition) that fails counts as no match: another ALLOW may still permit, otherwise the implicit deny (`401`/`403`). | `500`. | An ALLOW whose condition could fail (an expression, a regular expression, a template, a custom matcher). The only rule that can let a request through that 7.x refused with `500`. |
-| **C1b** (`ALG-1`) | A matching DENY decides (`403`/`401`) whatever errors, missing or unavailable data exist elsewhere. | `500` when the failure came first in layer order. | Every DENY statement. |
+| **C1a** | An ALLOW statement (or its policy condition) that fails counts as no match: another ALLOW may still permit, otherwise the implicit deny (`401`/`403`). | `500`. | An ALLOW whose condition could fail (an expression, a regular expression, a template, a custom matcher). The only rule that can let a request through that 7.x refused with `500`. |
+| **C1b** | A matching DENY decides (`403`/`401`) whatever errors, missing or unavailable data exist elsewhere. | `500` when the failure came first in layer order. | Every DENY statement. |
 | **C1c** | A policy condition is evaluated when one of its statements is first visited; if it fails, its DENY statements fail and its ALLOW statements do not match. | Every policy condition of a layer evaluated first; a failure was `500` for the layer. | A policy-level `condition` other than `all`. |
-| **C1d** (`BLK-1`) | A blacklisted principal, and a break-glass principal, still need the platform document; while it is unavailable the request is `503`. | Blacklist and root read no policy. | Root, the blacklist. |
-| **C2** (`BRK-1`) | A matching DENY denies a break-glass principal too. | Root skipped every policy. | Root, together with any global DENY. |
-| **C3** (`SCP-1`) | A declared space (`CoSec-Space-Id`, not empty) must be one where the principal has a role; otherwise the request is denied with `scope-rejected` (`403`), or `401` when anonymous. It never falls back to the default space. | Evaluated in the declared space: role permissions were empty there, policies applied as usual. | Role grants in a space other than the default one; clients that send a space. |
-| **C4** (`SCP-2`) | With `cosec.authorization.scope.app-id` set, a request declaring another app is denied (`scope-rejected`); without a declaration the host's app applies. | The declared app always applied. | Hosts that serve one app. |
-| **C5** (`BND-2`) | A principal attaches only attachable policies of its own tenant's document or of the platform. | Any principal could attach any policy. | Principal policies, with `--partition by-owner` only. The default partition keeps 7.x's behavior. |
+| **C1d** | A blacklisted principal, and a break-glass principal, still need the platform document; while it is unavailable the request is `503`. | Blacklist and root read no policy. | Root, the blacklist. |
+| **C2** | A matching DENY denies a break-glass principal too. | Root skipped every policy. | Root, together with any global DENY. |
+| **C3** | A declared space (`CoSec-Space-Id`, not empty) must be one where the principal has a role; otherwise the request is denied with `scope-rejected` (`403`), or `401` when anonymous. It never falls back to the default space. | Evaluated in the declared space: role permissions were empty there, policies applied as usual. | Role grants in a space other than the default one; clients that send a space. |
+| **C4** | With `cosec.authorization.scope.app-id` set, a request declaring another app is denied (`scope-rejected`); without a declaration the host's app applies. | The declared app always applied. | Hosts that serve one app. |
+| **C5** | A principal attaches only attachable policies of its own tenant's document or of the platform. | Any principal could attach any policy. | Principal policies, with `--partition by-owner` only. The default partition keeps 7.x's behavior. |
 | **C6** | A role grant that names a permission its app does not define is rejected by `convert`. | `500` on the request that reached it. | Grants with stale permission ids. |
-| **C7** (`MIG-2`) | A DENY of every action (`*`) also refuses checks in code and the control plane's actions (`cosec:*`) for the requests it matches. | Only HTTP requests were decided. | DENY statements on every action ([Every action is every HTTP request](#every-action-is-every-http-request)). |
-| **C8** (`MIG-2`) | An ALLOW of every action is `http:*`, every HTTP request, and a [route map](../policies/language.md#route-maps) takes each route it maps out of it: a mapped route is its business action, which the converted policy does not grant. | The route was an HTTP request. | ALLOW statements on every action, which the report records at their action. After a route map is added, grant the mapped actions with policies of their own ([Every action is every HTTP request](#every-action-is-every-http-request)). |
-| **C9** (`MIG-5`) | A DENY or a rate limit rule written for a request no route map maps stops applying to a route the route map later maps: an `http:` action or an `http:path:` resource, or a condition on `resource.id`, `action.verb` or `resource.var.*` (7.x's `request.path`, `request.method`, `request.path.var.*`). The route is its business action on its own resource, so the statement does not match it, and the route is no longer denied or limited. | The route was an HTTP request, and the statement matched it. | DENY statements and rate limit rules of that shape, which the report records at their statement. Before a route map is added, rewrite each for the mapped action ([Every action is every HTTP request](#every-action-is-every-http-request)). |
+| **C7** | A DENY of every action (`*`) also refuses checks in code and the control plane's actions (`cosec:*`) for the requests it matches. | Only HTTP requests were decided. | DENY statements on every action ([Every action is every HTTP request](#every-action-is-every-http-request)). |
+| **C8** | An ALLOW of every action is `http:*`, every HTTP request, and a [route map](../policies/language.md#route-maps) takes each route it maps out of it: a mapped route is its business action, which the converted policy does not grant. | The route was an HTTP request. | ALLOW statements on every action, which the report records at their action. After a route map is added, grant the mapped actions with policies of their own ([Every action is every HTTP request](#every-action-is-every-http-request)). |
+| **C9** | A DENY or a rate limit rule written for a request no route map maps stops applying to a route the route map later maps: an `http:` action or an `http:path:` resource, or a condition on `resource.id`, `action.verb` or `resource.var.*` (7.x's `request.path`, `request.method`, `request.path.var.*`). The route is its business action on its own resource, so the statement does not match it, and the route is no longer denied or limited. | The route was an HTTP request, and the statement matched it. | DENY statements and rate limit rules of that shape, which the report records at their statement. Before a route map is added, rewrite each for the mapped action ([Every action is every HTTP request](#every-action-is-every-http-request)). |
 | **D1** | `inRole: r` in an ALLOW matches only a role in effect in the requested space; `inRole: r@s` in an ALLOW matches only while the request is in space `s`; `inRole: r` in a DENY matches the role held in any space. | Literal role match, a bare role also matching `r@<requested space>`. | `inRole` conditions. A DENY never narrows and an ALLOW never widens. |
-| **D2** (`CND-1`) | An absent attribute equals no value, not the empty string. | An absent part read as `""`. | `eq` against `#{principal.id}`, `#{principal.attributes['k']}` or `#{tenant.tenantId}`. In an ALLOW, an absent part no longer matches an empty attribute (narrower). In a DENY, `convert` keeps 7.x's reading by adding the 7.x cases. |
+| **D2** | An absent attribute equals no value, not the empty string. | An absent part read as `""`. | `eq` against `#{principal.id}`, `#{principal.attributes['k']}` or `#{tenant.tenantId}`. In an ALLOW, an absent part no longer matches an empty attribute (narrower). In a DENY, `convert` keeps 7.x's reading by adding the 7.x cases. |
 | **D3** | No regular expressions, so no regex timeouts. | A `RegexTimeoutException` was an implicit deny. | `regular` conditions; only literal, literal-prefix and choice-of-literals patterns translate. |
-| **D4** (`ALG-10`) | A statement with several path patterns matches when its condition holds under the variables of any matching pattern. | Only the first matching pattern's variables were read. | Path actions with several patterns and a condition on `request.path.var.*`: a DENY now denies what any of its patterns would, an ALLOW permits what any of them would. |
+| **D4** | A statement with several path patterns matches when its condition holds under the variables of any matching pattern. | Only the first matching pattern's variables were read. | Path actions with several patterns and a condition on `request.path.var.*`: a DENY now denies what any of its patterns would, an ALLOW permits what any of them would. |
 
 #### Anonymous requests that declare a space are 401
 
-Rule `SCP-3`: an anonymous request with a non-empty `CoSec-Space-Id` header is answered `401`
-`unauthorized`, even on a path everyone may call. An anonymous principal has no roles, so it is a member of no space
-(C3). A request whose token was rejected is anonymous too, and gets `401` with the token's problem type. Clients that
-send `CoSec-Space-Id` on public endpoints must stop sending it there.
+An anonymous request with a non-empty `CoSec-Space-Id` header is answered `401` `unauthorized`, even on a path everyone
+may call. An anonymous principal has no roles, so it is a member of no space (C3). A request whose token was rejected is
+anonymous too, and gets `401` with the token's problem type. Clients that send `CoSec-Space-Id` on public endpoints must
+stop sending it there.
 
 #### Root becomes break-glass
 
 `cosec.authorization.root-enabled` and the root principal are gone. The 8.0 counterpart is a break-glass binding:
 bounded in time (at most 24 hours, `cosec.control.break-glass.max-duration`, default 4 hours), bound by every DENY
-(C2), and allowed to permit only when a REQUIRED decision listener records the request (otherwise `503`, rule
-`OBS-2`). Request one through the control plane when you need it, where two people take part. `cosec-migrate` writes
-no break-glass binding: `convert` does not convert 7.x root, and `--root-enabled`, `--root-id`, `--root-expires-at` and
+(C2), and allowed to permit only when a REQUIRED decision listener records the request (otherwise `503`). Request one
+through the control plane when you need it, where two people take part. `cosec-migrate` writes no break-glass binding:
+`convert` does not convert 7.x root, and `--root-enabled`, `--root-id`, `--root-expires-at` and
 `publish --break-glass-max-duration` are gone (passing one is a usage error that says so).
 
 #### Every action is every HTTP request
@@ -862,8 +815,8 @@ no break-glass binding: `convert` does not convert 7.x root, and `--root-enabled
 7.x decided HTTP requests and nothing else, so its every-action forms meant every HTTP request: the pattern `*`, `all`
 without methods, a `path` array holding `*`, and an array or composite holding one of them. In 8.0, `*` also matches
 the control plane's actions (`cosec:*`) and those of [checks in code](../integration/checks.md), which 7.x never
-granted. So `convert` writes an ALLOW of every action as `"action": "http:*"` (`MIG-2`), and the decisions on HTTP
-requests are those of 7.x.
+granted. So `convert` writes an ALLOW of every action as `"action": "http:*"`, and the decisions on HTTP requests are
+those of 7.x.
 
 A DENY of every action stays `"action": "*"`: it keeps refusing what it refused, now also through a check in code
 or the control plane, and the report records it as C7. Where such a DENY can match the administrator's own requests,
@@ -879,7 +832,7 @@ no route map maps, such as `{"effect": "deny", "action": {"path": {"pattern": "/
 `action.verb`), stops applying to a route the route map maps: the request is the business action on its own resource, and the
 route is let through where 7.x denied it, wherever an ALLOW for the mapped action exists. The report records each as C9, at its
 statement. **Rewrite each for the mapped action before you add a route map**, or deny the route by its mapped action and
-resource. A host with a route map also warns when it installs such a document (`RTE-5`). A condition on the path reads it as
+resource. A host with a route map also warns when it installs such a document. A condition on the path reads it as
 received, percent-encoded, as 7.x read the raw request URI: `/%61dmin/x` is not `/admin/x`; a DENY on a path pattern decodes it.
 
 #### Path templates in actions
@@ -895,8 +848,8 @@ templates inside `eq` conditions translate (D2).
 platform document's rate limits. A rule applies to a request the policies permit, as in 7.x: the first exhausted rule
 answers `429`, and denied requests spend nothing. A rule with `strictFailure` whose limiter fails now answers `503`
 instead of `429` (R3). The Redis limiter counts when a `ReactiveStringRedisTemplate` bean exists, otherwise each
-instance counts alone. Its keys are new, `<cosec.key-prefix>:rate-limiter:{<rule>:<bucket>}:<window>`, so that a
-bucket's two windows share a Redis Cluster slot. Each version counts apart: while 7.x and 8.0 instances both serve,
+instance counts alone. Its keys are new, `<cosec.key-prefix>:rate-limiter:<ruleId>:<bucket>` (a single hash holding both
+windows on one Redis Cluster slot). Each version counts apart: while 7.x and 8.0 instances both serve,
 and for up to two windows after the last 7.x one stops, a rule lets through up to twice its limit. See
 [Rate limiting](../policies/rate-limiting.md).
 
@@ -936,7 +889,7 @@ still `200`; when it is denied, the problem names why the credential was rejecte
 
 | Rule | 8.0 | 7.x |
 |---|---|---|
-| **R1** (`PIP-2`) | No decision could be made (a document unavailable or not loaded in time, memberships unavailable, a blacklist that cannot be read, an external attribute that cannot be fetched): `503`. | `500`. |
+| **R1** | No decision could be made (a document unavailable or not loaded in time, memberships unavailable, a blacklist that cannot be read, an external attribute that cannot be fetched): `503`. | `500`. |
 | **R2** | The authenticator's own dependency (a revocation store or an API key store that cannot be read) failed: `503`. | `500`. |
 | **R3** | A rate limit rule with `strictFailure` could not be counted: `503`. | `429`. |
 
@@ -944,8 +897,8 @@ still `200`; when it is denied, the problem names why the credential was rejecte
 
 #### Ambiguous CoSec parameters are 400
 
-Rule `SCP-4`: when `CoSec-Space-Id` or `CoSec-Device-Id` arrives with two different non-blank values,
-between the header and the query string or within either, the request is `400`. 7.x did not refuse such a request.
+When `CoSec-Space-Id` or `CoSec-Device-Id` arrives with two different non-blank values, between the header and the query
+string or within either, the request is `400`. 7.x did not refuse such a request.
 
 #### Spring MVC reads query parameters from the query string only {#spring-mvc-reads-query-parameters-from-the-query-string-only}
 
@@ -969,12 +922,12 @@ records nothing, so logout silently did nothing. A service that issues no tokens
 `cosec.jwt.enabled=false` instead ([Logout and revocation](../integration/authentication.md#logout-and-revocation)); one
 that only issues tokens keeps it on, with the stores ([A service that only issues tokens](../integration/authentication.md#a-service-that-only-issues-tokens)).
 Revocations written by 7.x stay in force: 8.0 reads them under the same keys (`<prefix>:token:revoked:*`). An error
-the revocation check reports is `503`, never an accepted token (`PIP-7`).
+the revocation check reports is `503`, never an accepted token.
 
 #### Tokens and API keys
 
 - Tokens issued by 7.x keep working: 8.0 reads the same claims (`roles`, `policies`, `attributes`, `tenantId`), and
-  role claims as 7.x did (`role` in the default space, `role@space` in that space only, rule `MEM-3`).
+  role claims as 7.x did (`role` in the default space, `role@space` in that space only).
 - **Tokens issued by 6.x** carry what 6.1's `JwtTokenConverter` writes: `jti`, `sub`, `iat` and `exp`, and `roles`
   (`role`, or `role@space`), `policies`, `attributes` and a string `tenantId` when the principal has them. 8.0 verifies
   them when it holds the same `cosec.jwt.algorithm` and `cosec.jwt.secret` (of at least the length below), and requires
@@ -985,7 +938,7 @@ the revocation check reports is `503`, never an accepted token (`PIP-7`).
   issuer. A 6.x issuer revokes only with `cosec.jwt.token-revocation.enabled=true`, by token id, and whether an 8.0
   verifier reads what it writes is not established: do not rely on a 6.x issuer's logout reaching an 8.0 verifier, and
   keep access tokens short until the issuer is on 8.0 ([A service that verifies tokens another service issues](../scenarios/resource-server.md)).
-- **A token with an `act` claim is now refused** as `token-invalid` (`IDN-4`). 7.x ignored the claim, so an RFC 8693
+- **A token with an `act` claim is now refused** as `token-invalid`. 7.x ignored the claim, so an RFC 8693
   delegation token was read as its `sub` and the actor got the subject's permissions. CoSec never issues such
   tokens; a verifier that accepts tokens from another issuer must not pass them on until delegation is supported
   ([Authentication](../integration/authentication.md#tokens)). A deny is audited with the reason code
@@ -995,7 +948,7 @@ the revocation check reports is `503`, never an accepted token (`PIP-7`).
   API keys only), makes the token `token-invalid`; 7.x read such a tenant as none. **`cosec.jwt.secret`** must be at least
   32, 48 or 64 UTF-8 bytes for `hmac256`, `hmac384` or `hmac512`, or startup fails.
 - **Break-glass, 7.x's root,** applies only to a token CoSec's own `JwtTokenVerifier` verified, never to a token of a
-  custom `TokenVerifier` or to a principal another authenticator accepted (`BRK-8`).
+  custom `TokenVerifier` or to a principal another authenticator accepted.
 - **Tenant switch and social login.** A tenant switch (7.x's `AbstractSwitchTenantAuthentication`, now
   `SwitchTenantAuthentication` with a `TenantSwitch`) answers the user's
   `TenantMembership` in the target tenant and app instead of a principal, so the new token never carries the previous
@@ -1010,9 +963,9 @@ the revocation check reports is `503`, never an accepted token (`PIP-7`).
   naming it. `DirectSocialUserPrincipalConverter` signs only `cosec_oauth_provider` and `cosec_oauth_user_id`,
   not the provider's user info ([Authentication](../integration/authentication.md#tenants)).
 - `cosec.api-key.header` is now `cosec.pipeline.api-key-header` (default `X-API-Key`), and no document may read the
-  header it names (`CND-5`).
+  header it names.
   `cosec.api-key.store-blocking` is gone: the Redis key reader never blocks. A request that carries an API key is
-  judged by the key alone, even if it also carries a token (`PIP-8`).
+  judged by the key alone, even if it also carries a token.
 - `cosec.authorization.allow-query-token` is now `cosec.pipeline.allow-query-token` (default `false`).
 - Custom 7.x `SecurityContextParser` beans are not used. Register an `Authenticator` bean instead
   ([Authentication](../integration/authentication.md)).
@@ -1025,29 +978,27 @@ the revocation check reports is `503`, never an accepted token (`PIP-7`).
 #### API keys narrow, and memberships decide {#api-keys-narrow-and-memberships-decide}
 
 In 7.x an API key granted its own roles, policies and attributes. In 8.0 a key grants nothing: its memberships are its
-principal's, from the `MembershipProvider`, narrowed to the key's `roles` (RFC 0009 §4,
-[API keys](../integration/authentication.md#api-keys)). What breaks:
+principal's, from the `MembershipProvider`, narrowed to the key's `roles`
+([API keys](../integration/authentication.md#api-keys)). What breaks:
 
 - **`MembershipProvider` answers `MembershipAnswer`** (`Known(memberships)` or `Unknown`), and so does
-  `MembershipLoader.load`. A provider written for the 8.0 milestones, which answered `Memberships`, no longer
-  compiles: decide what each principal it does not know is, `Unknown`, and stop answering empty memberships for it,
-  which would keep that principal's API keys valid. `Memberships` has `active`, false for a deactivated principal.
-  An unknown or deactivated principal's API keys, and its tokens marked `cosec.membership: provider`, are refused as
-  `token-invalid` (`IDN-3`). [Extending](../architecture/extending.md#memberships) has the contract.
+  `MembershipLoader.load`. `Memberships` has `active`, false for a deactivated principal. An unknown or deactivated
+  principal's API keys, and its tokens marked `cosec.membership: provider`, are refused as `token-invalid`.
+  [Extending](../architecture/extending.md#memberships) has the contract.
 - **Stored keys.** The Redis format changes. A key stored before 8.0 is refused when it is read: a request with it is
   `503` and the log names `cosec-migrate api-keys`. Convert the keys before switching (below).
-- **A provider is required.** `cosec.api-key.enabled=true` without a `MembershipProvider` bean fails startup
-  (`IDN-6`). `cosec.api-key.enabled` is `true` or `false`; `on`, `yes` or `1` fail startup.
+- **A provider is required.** `cosec.api-key.enabled=true` without a `MembershipProvider` bean fails startup.
+  `cosec.api-key.enabled` must be `true` or `false` (`on`, `yes` or `1` fail startup).
 - **A cap narrows principal bindings and break-glass too.** A key with `roles` gets no grant from its principal's
   principal bindings and attached policies, though their DENYs still apply to it, `roles: []` only what `Anyone`
-  bindings give, and no API key ever gets break-glass (`BND-9`, `BRK-8`).
+  bindings give, and no API key ever gets break-glass.
 - **Configured keys** (`cosec.api-key.keys[]`): `tenant-id` is required, and each key sets exactly one of `roles`
   (its cap; `[]` for no roles) and `uncapped: true`. `policies` and `attributes` are gone; a key that still sets them
   stops startup, and so does one that sets neither or both of `roles` and `uncapped`. A 7.x key held only the roles
   and policies it named; to keep a key with none, give it `roles: []`.
-- **`ApiKey`** is a plain class `ApiKey(id, principalId, tenantId, roles, expiresAt, enabled)`: `policies`,
-  `attributes` and `toPrincipal()` are gone, `tenantId` is required and `roles: Set<String>?` is the cap, with no
-  default.
+- **`ApiKey`** is a plain class `ApiKey(id, principalId, tenantId, app, roles, expiresAt, enabled)`: `policies`,
+  `attributes` and `toPrincipal()` are gone, `tenantId` is required, `app: String?` names the scoped app (`null` for
+  none), and `roles: Set<String>?` is the cap, with no default.
 
 **Converting stored keys.** `cosec-migrate api-keys` reads every key under `<--key-prefix>:api-key` (default
 `cosec:api-key`), where the deployment reads them, and writes `api-keys-report.json` to `--out`. `--app <id>` says which
@@ -1072,7 +1023,7 @@ A key goes one of three ways (`keys[].mode`):
 
 By the documents, memberships and blacklist given, no key gains access, and no principal does unless named in
 `--grant-to-principal`. A key never moves to a principal of its own while a DENY, or the blacklist, names its principal
-by its id (`MIG-6`), since `apikey:<key id>` would escape it:
+by its id, since `apikey:<key id>` would escape it:
 - a condition, in a DENY or under a negation in an ALLOW, that compares `subject.id` with a value holding of the
   principal (`eq`, `in`, `prefix`), or with a value the documents do not settle (another attribute: then every key is
   refused this way);
@@ -1110,9 +1061,9 @@ request with the key would be `401`.
    through the control plane (a change request).
 3. Run again without `--dry-run`. Each key is rewritten only while it still holds what was read, so a key revoked or
    disabled in between is never brought back: the report lists it under `changedSinceRead`, and the command exits `1`
-   and asks to be run again. Keys already converted are left as they are, so the command can be repeated. A key an 8.0
-   pre-release stored in another format (`"format":2`) is neither converted nor read by 8.0: the command refuses the run,
-   naming it as stored by a pre-release; issue a new key for it and delete the old one, then run again.
+   and asks to be run again. Keys already converted are left as they are, so the command can be repeated. A stored key
+   with an unsupported format (such as `"format":2`) is neither converted nor read by 8.0: the command refuses the run;
+   issue a new key and delete the old one, then run again.
 
 The converted key does not keep its old roles and policies: the report is the only place they are. It is written
 (`status: planned`) before the first key is rewritten, replaced by the final one (`converted`) when the run is done, and
@@ -1203,7 +1154,7 @@ defaults every key 8.0 still reads stays where it was. With `<p>` the value of `
 A deployment that set either 7.x prefix to something else sets `cosec.key-prefix` and, before switching, copies each
 revocation and API key under the new prefix (`COPY`, or `RENAME`, which keeps the key's expiry): **a revocation left
 under the old prefix is no longer read, so the token it revoked is accepted again**. `cosec-migrate api-keys` converts
-the keys under `<--key-prefix>:api-key`. `cosec.key-prefix` holds no `:` (`SNP-9`), so a 7.x prefix that held one
+the keys under `<--key-prefix>:api-key`. `cosec.key-prefix` holds no `:`, so a 7.x prefix that held one
 cannot be kept: choose one without, and copy the keys under it.
 
 #### Startup fails when Redis's eviction policy cannot be read {#startup-fails-when-redis-s-eviction-policy-cannot-be-read}
@@ -1356,7 +1307,7 @@ Code that uses any of these no longer compiles or is no longer called.
 | `BlacklistChecker` | A `BlacklistSource` behind an `AttributeProvider` bean (`BlacklistAttributeProvider`). |
 | `RequestAttributesAppender`, `GatewayRouteRequestAttributesAppender` | `AttributeProvider`. |
 | `SimpleSecurityContext`, the extension `CoSecPrincipal.tenant` | None: the pipeline makes the request's `SecurityContext`. In a test, mock or implement the interface; the tenant is `SecurityContext.tenantId`. |
-| The principal and tenant wrappers of `cosec-core`: `SimplePrincipal`, `SimpleTenantPrincipal`, `TenantPrincipal`, `TokenPrincipal`, `TokenTenantPrincipal`, `SimpleTokenPrincipal`, `SimpleTokenTenantPrincipal`; `SimpleTenant`, `Tenant`, `TenantCapable` | What a token is issued for is a `TokenSubject` (`me.ahoo.cosec.login.token`): the principal's `id`, whose the token is (`kind`, required: `PERSON` for a user's sign-in, `WORKLOAD` for a machine's; a workload never approves a change, is never the control plane's trust root and has no break-glass, [Logging in](../integration/authentication.md#logging-in), `IDN-45`), the `app` and `tenant` it is for, its claimed `roles` and `policies`, and `attributes`. An `Authentication` answers one, and `TokenConverter` turns it into tokens ([Authentication](../integration/authentication.md)). What a request reads is `CoSecPrincipal` (`SecurityContext.principal`), with its tenant in `SecurityContext.tenantId`. The tenant ids are `TenantId.DEFAULT` and `TenantId.PLATFORM` (`me.ahoo.cosec.model`). |
+| The principal and tenant wrappers of `cosec-core`: `SimplePrincipal`, `SimpleTenantPrincipal`, `TenantPrincipal`, `TokenPrincipal`, `TokenTenantPrincipal`, `SimpleTokenPrincipal`, `SimpleTokenTenantPrincipal`; `SimpleTenant`, `Tenant`, `TenantCapable` | What a token is issued for is a `TokenSubject` (`me.ahoo.cosec.login.token`): the principal's `id`, whose the token is (`kind`, required: `PERSON` for a user's sign-in, `WORKLOAD` for a machine's; a workload never approves a change, is never the control plane's trust root and has no break-glass, [Logging in](../integration/authentication.md#logging-in)), the `app` and `tenant` it is for, its claimed `roles` and `policies`, and `attributes`. An `Authentication` answers one, and `TokenConverter` turns it into tokens ([Authentication](../integration/authentication.md)). What a request reads is `CoSecPrincipal` (`SecurityContext.principal`), with its tenant in `SecurityContext.tenantId`. The tenant ids are `TenantId.DEFAULT` and `TenantId.PLATFORM` (`me.ahoo.cosec.model`). |
 | `RoleCapable`, `PolicyCapable` (a principal's `roles` and `policies`) | The principal's memberships, `Memberships` (`me.ahoo.cosec.model`), from the token's claims or a `MembershipProvider`. The roles effective for a request are `SecurityContext.scope.roles`: the roles in the request's space, by their bare names (`editor`, not `editor@team-a`). The principal's roles in other spaces are not on the context, and neither are the policies attached to it: the attached policy ids of the token or of the membership provider are not exposed in 8.0. To branch on what an attached policy meant, check an action the policy permits ([Checks in code](../integration/checks.md)), or give the role the permission. |
 | The `String` aliases `RoleId`, `PolicyId` and `PermissionId` of `cosec-api` | `RoleId` and `PolicyId` are value classes of `me.ahoo.cosec.model`, with the same names in another package: `RoleId("admin")`, and `.value` for the string. `PermissionId`: none. A permission is an action, granted by a policy or by a catalog entry ([Role permissions](../policies/role-permissions.md)). |
 | `KafkaAuditEventSink` | `KafkaAuditListener`, a `DecisionListener` the starter registers when `cosec-kafka` is on the classpath ([Observability](./observability.md)). The record's key is the same, and its value is the audit event ([Observability changes](#observability-changes)). |
@@ -1372,14 +1323,14 @@ Code that uses any of these no longer compiles or is no longer called.
 | `Jwts.toPrincipal(String)`, `Jwts.decode`, `Jwts.verifyTimeClaims` | None: `Jwts` is internal to `cosec-jwt`. Turn a token into a principal with `TokenVerifier.verify`, which checks the signature, the expiry and the claims, then call `TokenRevocation.check` (`me.ahoo.cosec.runtime.token`, the starter's bean) on what it returns: `verify` alone accepts a revoked token. A revocation store that cannot be read throws `RevocationUnavailableException`, which your code decides on ([Verifying a token outside the pipeline](../integration/authentication.md#verifying-a-token-outside-the-pipeline)). |
 | `PrincipalConverter`, `TokenVerifier.toPrincipal` | `TokenVerifier.verify`, then `TokenRevocation.check` on its result (the starter's bean), as above ([Verifying a token outside the pipeline](../integration/authentication.md#verifying-a-token-outside-the-pipeline)). |
 | `Authentication.authenticate`, `TokenCompositeAuthentication.authenticateAsToken`: `Mono<...>` | Suspending functions that return the value; a failed login throws ([Logging in](../integration/authentication.md#logging-in)). |
-| `SocialAuthenticationProvider` of your own, registered with `SocialProviderManager` | None in 8.0: the provider interface and its registry are `@InternalCoSecApi`, and the social providers are JustAuth's, chosen by each registration's `type` under `cosec.authentication.login.social.registration.<name>` ([Social login](../integration/authentication.md#social-login)). A provider JustAuth has moves to its registration. For one it does not have, implement `Authentication` for credentials of your own and serve the OAuth exchange yourself, as any login of your own ([Logging in](../integration/authentication.md#logging-in)): it then keeps the `state` single use and bound to the browser that started the sign-in, which CoSec's social login does for its providers. A provider of one's own is a candidate for the external identity providers of 8.1. |
+| `SocialAuthenticationProvider` of your own, registered with `SocialProviderManager` | None in 8.x: the provider interface and its registry are `@InternalCoSecApi`, and the social providers are JustAuth's, chosen by each registration's `type` under `cosec.authentication.login.social.registration.<name>` ([Social login](../integration/authentication.md#social-login)). For a provider JustAuth does not ship, implement `Authentication` for credentials of your own and serve the OAuth exchange yourself ([Logging in](../integration/authentication.md#logging-in)), keeping `state` single-use and bound to the initiating browser. |
 | `DefaultAuthenticationProvider` and `SocialProviderManager` as objects | None for an application: both are `@InternalCoSecApi`, as is `AuthenticationProvider`. Declare `Authentication` beans, which the starter registers, and log in through the `TokenCompositeAuthentication` bean; start a social sign-in with the `SocialAuthentication` bean. |
 | `AuthorizationChecker.check(...)`: `Mono<Boolean>` | `AuthorizationChecker.check(security, action, resource)`, a suspending function; `cosec-webflux` adds a `Mono<Boolean>` form and `cosec-webmvc` a blocking one ([Checks](../integration/checks.md)). |
 | Filters `ReactiveAuthorizationFilter`, `AuthorizationFilter` (servlet), `AuthorizationGatewayFilter`, and their constructors taking an `Authorization` | `PipelineWebFilter`, `PipelineServletFilter`, `PipelineGatewayFilter`, created by the starter. |
 | `ReactiveInjectSecurityContextWebFilter`, `InjectSecurityContextFilter` (inject mode) | `cosec.pipeline.mode=gateway` behind a CoSec gateway ([Inject mode becomes identity propagation](#inject-mode-becomes-identity-propagation)). The 8.0 filters put the security context on every permitted request. |
 | Path variables left in the caller's security context after authorization | None. Read path variables from your web framework. |
 | `cosecPolicyGenerator`, `cosecAppPermissionGenerator` actuator endpoints | `cosecServiceGenerator/routes` (a route map) and `cosecServiceGenerator/app` (an app document). |
-| `StringIdGenerator`, `UuidGenerator` (CosId) in `JwtTokenConverter`, `JustAuthProvider` and the starter's beans; in the 8.0 previews also `PipelineComponents.idGenerator` and `IdentityGate` | `IdGenerator` (`cosec-spi`, [Ids](../architecture/extending.md#ids)), `RandomIdGenerator` by default. `JustAuthProvider` takes no id generator: it draws its OAuth `state` from `SecureRandom`. |
+| `StringIdGenerator`, `UuidGenerator` (CosId) in `JwtTokenConverter`, `JustAuthProvider` and the starter's beans | `IdGenerator` (`cosec-spi`, [Ids](../architecture/extending.md#ids)), `RandomIdGenerator` by default. `JustAuthProvider` takes no id generator: it draws its OAuth `state` from `SecureRandom`. |
 | `SocialUserConverter` (`cosec-social`) | None: it is internal to `cosec-social`. Turn a provider's user into your principal with a `SocialUserPrincipalConverter` bean ([Social login](../integration/authentication.md#social-login)). |
 
 Still available: `SecurityContext` (now with `scope`, the validated app, space and roles; read it rather than the
@@ -1387,17 +1338,12 @@ Still available: `SecurityContext` (now with `scope`, the validated app, space a
 `HttpServletRequest`, now named `requireSecurityContext()` (throws) and `securityContextOrNull()` ([Web](../integration/web.md)), `AuditEventSink`, `TokenStore`, and the `cosec-api` audit types, some of them
 in new packages ([Modules, artifacts and packages](#modules-artifacts-and-packages)).
 
-During the 8.0 previews an application could replace, with beans of its own, the parts that enforce the control plane's
-authorization and approvals: `ControlAuthorizer`, `ChangeAuthority`, `Changes`, `ControlPlane` and `ControlHttp`. It no
-longer can: a second bean of one of these types fails startup (for `ControlHttp`, where the control routes are served).
-`ControlAuthorizer`, `DocumentConfirmation`, `PipelineControlAuthorizer`, `ChangeAuthority`, `Changes`,
-`DefaultControlPlane`, `ControlHttp`, `ControlHttpRequest` and `ControlHttpResponse` are `@InternalCoSecApi`, and
-so are `ControlPlane` and the `Operator` every one of its methods takes: the control plane is not a library an application
-calls, and an application writes through its HTTP API
-([Roles from an external source](../scenarios/external-source.md)). Of the control plane, an application implements
-only change listeners ([Change listeners](../architecture/extending.md#change-listeners)): its storage (`ControlStore`
-and its records, the shadow window ports), `ChangeOptions` and `Revisions` are `@InternalCoSecApi` too
-([Control store](../architecture/extending.md#control-store)).
+Control-plane authorization, approval and storage components (`ControlAuthorizer`, `DocumentConfirmation`,
+`PipelineControlAuthorizer`, `ChangeAuthority`, `Changes`, `DefaultControlPlane`, `ControlPlane`, `Operator`,
+`ControlHttp`, `ControlHttpRequest`, `ControlHttpResponse`, `ControlStore`, `ChangeOptions`, `Revisions`) are
+`@InternalCoSecApi` and cannot be replaced by application beans (declaring a second bean fails startup). Applications
+write to the control plane through its HTTP API ([Roles from an external source](../scenarios/external-source.md)) and
+extend it only via `ChangeListener` ([Change listeners](../architecture/extending.md#change-listeners)).
 
 #### Policy test suites
 
@@ -1456,31 +1402,24 @@ read; no property turns the check off ([Unknown properties](./configuration.md#u
 | `cosec.jwt.token-revocation.enabled` | Removed: revocation is always on ([Token revocation is always on](#token-revocation-is-always-on)). |
 | `cosec.authorization.cache.key-prefix` | `cosec.key-prefix`, the prefix of every key: copy the token revocations first ([One key prefix](#one-key-prefix)). |
 | `cosec.api-key.key-prefix` | `cosec.key-prefix`: copy the API keys first ([One key prefix](#one-key-prefix)). |
-| `cosec.authorization.snapshot.key-prefix` (8.0 previews) | `cosec.key-prefix`: set it to this prefix. |
-| `cosec.unknown-properties` (8.0 previews) | Removed: an unknown key always fails startup. |
 
 `cosec.authorization.cache.token.*` is now `cosec.authentication.revocation.cache.*`.
 
-New groups: `cosec.pipeline.*` (timeouts, query and cookie tokens, API key header, trace level, mode),
-`cosec.gateway.identity.*`, `cosec.authorization.scope.app-id`,
-`cosec.authorization.{membership,attributes,rate-limit}.timeout`, `cosec.authorization.routes.location`,
-`cosec.authorization.snapshot.*`, `cosec.authorization.shadow.*`, `cosec.authentication.revocation.*`,
-`cosec.audit.kafka.delivery`, `cosec.observability.listener.*` and `cosec.control.*`.
+New groups: `cosec.pipeline.*` (overall timeout from which stage timeouts are computed, query and cookie tokens, API key
+header, trace level, mode), `cosec.gateway.identity.*`, `cosec.authorization.scope.app-id`,
+`cosec.authorization.routes.location`, `cosec.authorization.snapshot.*`, `cosec.authorization.shadow.*`,
+`cosec.authentication.revocation.*`, `cosec.audit.kafka.delivery` and `cosec.control.*`.
 
-Two defaults need a decision during the upgrade:
+Notable defaults and host changes:
 
 - `cosec.authorization.routes.location` is unset, and an unset host loads no route map: every request is an action of
   the `http` namespace on its path. A host with a map names it; one left at `classpath:cosec-routes.json` with the
   property unset fails startup. A gateway loads no route map.
 - `cosec.authorization.scope.app-id` is unset. Set it on a host that serves one app (rule C4).
-
-Two settings changed during the 8.0 previews:
-
-- `cosec.control.http.base-path` names where the control API is served, without its version: the routes are under
-  `{base-path}/v1`, so the default `/cosec/control` serves `/cosec/control/v1`. A value that ended in `/v1` drops it.
-- The CoSec gateway server reads only `application.yaml`: it no longer starts a Spring Cloud bootstrap context. A
-  deployment that configured it through `bootstrap.yaml`, such as Spring Cloud Config or Nacos, moves that into
-  `application.yaml`, with `spring.config.import`.
+- `cosec.control.http.base-path` names where the control API is served without the version suffix (routes are under
+  `{base-path}/v1`, default `/cosec/control`).
+- `cosec-gateway-server` reads only `application.yaml` and no longer starts a Spring Cloud bootstrap context: move
+  `bootstrap.yaml` imports (such as Spring Cloud Config or Nacos) into `application.yaml` with `spring.config.import`.
 
 ### Observability changes
 
@@ -1530,51 +1469,5 @@ Two settings changed during the 8.0 previews:
   not `boundedElastic`. Code that relies on a thread name or a `ThreadLocal` must not.
 
 See [Observability](./observability.md).
-
-### RFC change lists
-
-The RFCs behind 8.0 list known differences. Each item is covered above, or describes an intermediate state between
-7.x and 8.0 that no released version has.
-
-| Item | Where |
-|---|---|
-| RFC 0002 X1 (layer-by-layer reads) | Intermediate. 8.0 reads no policy per request ([Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot)). |
-| RFC 0002 X2 (`BlockingAware` thread switch) | Intermediate. `BlockingAware` is removed ([Removed and replaced APIs](#removed-and-replaced-apis)). |
-| RFC 0002 X3 (path variables not left in the caller's context) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0002 X4 (custom matchers writing path variables) | Intermediate. Custom matchers are removed. |
-| RFC 0002 X5 (`Statement.verify` overrides) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0002 X6 (explain output of the 7.x explainer) | Intermediate. The 7.x explainer is removed; `explain` is a control-plane operation. |
-| RFC 0002 X7 (`SimpleAuthorization` debug log) | [Observability changes](#observability-changes). |
-| RFC 0002 X8 (which throwables the engine catches) | Intermediate. No policy runs code in 8.0; an unmodelled exception is `500` `internal-error`. |
-| RFC 0003 X1 (Redis outage) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0003 X2 (I/O shape) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0003 X3 (order of global policies) | When several statements of the same effect match, which one is recorded as deciding (audit `source`, `binding`) can differ from 7.x, whose order was undefined. The decision is the same. |
-| RFC 0003 X4 (exception type) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0003 X5 (index entry without content) | `GLOBAL_INDEX_WITHOUT_CONTENT` ([Rejections](#rejections)). |
-| RFC 0003 X6 (cold start) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0003 X7 (write API) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0003 X8 (first request of a new app) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0004 C1a–C6 | [What 8.0 decides differently](#what-8-0-decides-differently). |
-| RFC 0004 §13 X1 (audit source) | [Observability changes](#observability-changes): the source types keep their 7.x names, and `binding` is added. |
-| RFC 0004 §13 X2 (three documents per request) | [Each instance decides from a snapshot](#each-instance-decides-from-a-snapshot). |
-| RFC 0004 §13 X3 (explain by binding) | The control plane's `explain` ([Checks](../integration/checks.md)). |
-| RFC 0004 §13 X4 (writes name a document) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0004 §13 X5 (new exceptions and causes) | [503 replaces 500 when no decision can be made](#_503-replaces-500-when-no-decision-can-be-made); [Troubleshooting](./troubleshooting.md). |
-| RFC 0004 §13 X6 (`SecurityContext.scope`) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0005 D1–D3 | [What 8.0 decides differently](#what-8-0-decides-differently). |
-| RFC 0006 R1–R3 | [503 replaces 500 when no decision can be made](#_503-replaces-500-when-no-decision-can-be-made). |
-| RFC 0006 X1–X4 (audit, timing, tracing, metrics) | [Observability changes](#observability-changes). |
-| RFC 0006 X5 (response body) | [Error bodies are problem+json](#error-bodies-are-problem-json). |
-| RFC 0006 X6 (threads) | [Observability changes](#observability-changes). |
-| RFC 0006 X7 (API) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0006 X8 (configuration) | [Removed and renamed properties](#removed-and-renamed-properties). The listener queues are `cosec.observability.listener.*` ([Configuration](./configuration.md#decision-listeners)). |
-| RFC 0007 X1 (write API, policy history) | [Removed and replaced APIs](#removed-and-replaced-apis), [Rollback](#rollback). |
-| RFC 0007 X2 (shadow) | [Removed and replaced APIs](#removed-and-replaced-apis), [Removed and renamed properties](#removed-and-renamed-properties). |
-| RFC 0007 X3 (explain) | [Removed and replaced APIs](#removed-and-replaced-apis). |
-| RFC 0007 X4 (document format) | Intermediate: 7.x has no documents. 8.0 reads only its own format; there is no 8.0 schema marker. |
-| RFC 0007 X5 (configuration) | [Removed and renamed properties](#removed-and-renamed-properties). `cosec.policy.limits.*` never existed in 7.x; limits are in the platform document. |
-| RFC 0007 X6 (generated JSON schema) | The `schema/` files describe the 8.0 formats ([policy language](../policies/language.md)). |
-| RFC 0007 X7 (control-plane audit, `BOUNDARY`) | [Observability changes](#observability-changes). |
-| RFC 0007 X8 (Redis namespaces) | [Redis keys](#redis-keys). |
 
 **Next:** before the deployment carries traffic, work through the [hardening checklist](../guide/security-model.md#hardening-checklist).

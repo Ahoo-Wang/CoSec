@@ -28,8 +28,7 @@ or a request that bypassed the gateway:
   identity it is derived, 16 KB at the defaults, unless set, however the mode is set. The startup line names the limit
   in effect: `derived from`, the headers really are over it; `below ... as the operator set it`, raise it or unset it;
   `not derived`, something other than CoSec set or created `ServerProperties` first: set the property explicitly
-  (IDN-43). In 8.0.0-beta.9 a host whose own environment post-processor set the mode late kept 8 KB while the line
-  said `derived`. A check that reads `server.max-http-request-header-size` from the `Environment` finds null when the
+  (`IDN-43`). A check that reads `server.max-http-request-header-size` from the `Environment` finds null when the
   limit is derived, and one that falls back to Spring Boot's default reports 8192 while the server applies 16 KB: read
   the bound `ServerProperties.maxHttpRequestHeaderSize`, or the startup line.
 - 503 `unavailable`: a member the header's `crit` names that the service does not know (IDN-41): a later CoSec
@@ -43,9 +42,10 @@ or a request that bypassed the gateway:
 - On the gateway, a 500 with `Request [<id>]: the identity cannot be forwarded.`: the credential never expires (an API
   key without `expires-at`), or the identity is too large or a `cosec.gateway.identity.claims` value is not a string
   (at most 1024 characters), number or boolean.
-- Every request anonymous behind the gateway: the gateway forwards the identity only to a `lb://` route or one whose
-  metadata says `cosec-identity: true`; an `http(s)://` route without it, or with `cosec-identity: false`, gets none.
-  Mark the route `cosec-identity: true` if it leads to your own service.
+- Every request anonymous behind the gateway: the gateway forwards the identity only to a registered-service route
+  (`lb://`, `lb:http://`, `lb:https://`, `lb:ws://`, `lb:wss://`) or one whose metadata says `cosec-identity: true`; an
+  `http(s)://` route without it, or with `cosec-identity: false`, gets none. Mark the route `cosec-identity: true` if it
+  leads to your own service.
 - A backend that verifies tokens itself gets no credentials (`Authorization`, the API key header, the `authorization`
   query parameter, the `authorization` cookie) unless `cosec.gateway.identity.forward-authorization=true`, and then
   only on a route that would receive the identity. JWT is off by default on a gateway-mode service; one that issues

@@ -25,7 +25,7 @@ with the host stopped. Its probes are on the management port 8081, never on 8080
   JSON paths. Usually a document a newer CoSec wrote during a rolling upgrade, or a direct write to the store. Compile the stored
   document yourself (see "Reproduce narrowly" in [SKILL.md](../SKILL.md)) to see the errors. Documents compile against the platform's `limits` and
   `attributes`, so a platform change can make an app or tenant document stop compiling.
-- A compilation does not end (R2D-11): `Compiling snapshot document [<doc>] revision <n> did not end within <budget>`
+- A compilation does not end: `Compiling snapshot document [<doc>] revision <n> did not end within <budget>`
   at `ERROR`. The load fails at the next revalidation tick (cold: 503; reload: the previous revision is kept); the
   revision is not compiled again while that compilation runs, each such revision holding one compile thread. Usually
   a revision written to Redis outside the control plane: publish a corrected one.
@@ -60,21 +60,15 @@ with the host stopped. Its probes are on the management port 8081, never on 8080
   cannot be read lets the request's token through instead (the documented exception to fail closed), unless
   `cosec.authentication.revocation.fail-closed` is on. A refresh fails then (`RevocationUnavailableException`, `IDN-14`):
   answer it 503 and retry once Redis answers.
-- **An id with an unpaired UTF-16 surrogate** (IDN-10, RC1-52): an authenticator gave a principal whose id, tenant,
+- **An id with an unpaired UTF-16 surrogate** (`IDN-10`): an authenticator gave a principal whose id, tenant,
   credential id or claimed roles hold one (`Principal [<id>] of tenant [<tenant>] holds an id with an unpaired UTF-16
   surrogate`), an API key record names one (`API key [<id>] holds an id ...`), or the `MembershipProvider` answered a
   space, role or policy id with one (`The membership provider answered an id with an unpaired UTF-16 surrogate`). A
   Redis key would hold `?` in its place, sharing another id's key, so the request fails closed. Fix the source: an id
   is Unicode text. Logs write such a surrogate as `\uD800`, never `?`: `beta\uD800` is not the tenant `beta?`.
-- **Every request is 503 after upgrading from 8.0.0-alpha** (revoked tokens `503` instead of `401`, the control API
-  `500`) and the log says `holds content this cache cannot read (format[1], this node writes format[2]`: the data
-  alpha wrote through CoCache 6. Stop every instance and move it with the `cosec-migrate` of 8.0.0-alpha.4 (dry run
-  first): 8.0.0's no longer has the command. Never delete those keys by hand: a deleted revocation accepts its token
-  again.
 - **`cosec-migrate publish` refuses** with `Refused: [<p>:meta:cocache8] marks a CoCache 6 to 8 upgrade`: an
-  8.0.0-alpha upgrade stopped after it deleted the documents, which are in its export. Finish it with the 8.0.0-alpha.4
-  `cosec-migrate` (`publish --resume`, `--in` on the export the message names), or check every document the marker
-  lists is published and delete the key.
+  incomplete CoCache 6-to-8 store upgrade left the marker key after clearing documents. Verify every document listed
+  in the marker is published, then delete the marker key.
 - **Every request with one API key is 503** and the log says `API key format [null] is not 3.` (`null`: the record has
   no `format`, as a key written by 7.x; `2`: an 8.0 pre-release key, which must be re-issued and deleted): convert
   the 7.x keys with `cosec-migrate api-keys` (dry run first; grant the report's memberships and role bindings, then run

@@ -5,14 +5,14 @@ description: "Limit how often permitted requests may run, per caller, path or an
 
 # Rate Limiting
 
-For policy authors and operators protecting APIs from overuse. Rate limit rules live in the policy documents and run
-only after a request is permitted; this page covers writing rules, choosing a counter backend, and what clients see
-when a limit is hit.
+For policy authors and operators protecting APIs from overuse. Rate limit rules live in policy documents and run only
+after a request is permitted; this guide covers writing rules, choosing a counter backend, and what clients see when a
+limit is hit.
 
-A policy decides whether a request is allowed; a rate limit rule decides how often permitted requests may pass. The
-rules are *obligations* of a permit: a request that is denied or cannot be decided spends nothing, so it never uses up
-the quota of legitimate callers. [Checks in code](../integration/checks.md), `simulate`, `explain` and shadow
-evaluations spend nothing either.
+A policy decides whether a request is allowed; a rate limit rule decides how often permitted requests may pass. Rules
+are *obligations* of a Permit: denied or indeterminate requests spend nothing, so they never consume legitimate
+callers' quotas. [Programmatic checks](../integration/checks.md), `simulate`, `explain`, and shadow evaluations spend
+nothing either.
 
 ```mermaid
 flowchart LR
@@ -60,153 +60,144 @@ Every document can hold rules in `rateLimits` ([fields](./language.md#rate-limit
 }
 ```
 
-A rule matches a permitted request the way a DENY statement would: one of its action patterns, one of its resource
+A rule matches a permitted request the way a DENY statement does: one of its action patterns, one of its resource
 patterns, and its condition. A window allows `permitsPerSecond × windowSeconds` requests, and at least one. A route in a
-service's [route map](../integration/web.md#route-maps) is not an `http` request, so a rule on `http:` and a path does
-not limit it: write the rule for the route's action too
+service's [route map](../integration/web.md#route-maps) is not an `http` request, so an `http:` rule does not limit it:
+write a rule for the route's action too
 ([Authorizing business actions](../scenarios/route-maps.md#a-request-has-one-action)).
 
-Which rules a request is held to:
+Matching rules run in fixed order — **platform**, then **app** (when the request read that app document: the request has
+an app, and either the principal holds a role in the request's space or the tenant document binds one of the app's
+permission policies to `Anyone` or a principal; see [Role permissions](./role-permissions.md#app-documents)), then
+**tenant** — and in document order within each document:
 
-- the platform document's rules, for every permitted request;
-- the app document's rules, when the request read that document: it has an app, and the principal holds a role in the
-  request's space or the tenant's document binds one of the app's permission policies to `Anyone` or to a principal
-  ([Role permissions](./role-permissions.md#app-documents));
-- the tenant document's rules, for requests of that tenant.
+- Each matching rule spends one permit. The first exhausted rule answers `429`; later rules spend nothing, while earlier
+  rules keep what they spent.
+- Platform rules run first and bound a request before any app or tenant rule spends a permit.
+- Rules are additive: an app or tenant rule never replaces or relaxes a platform rule, even with the same `id`. A
+  request passes only while every matching rule has permits left.
 
-They run in that order, platform first, then app, then tenant, and in document order within a document. Each matching
-rule spends one permit. The first rule whose bucket is exhausted answers `429`; the rules after it spend nothing, and
-the rules before it keep what they spent. Because the platform's rules run first, a platform rule bounds a request
-before any app or tenant rule spends anything. Rules add up: a tenant or app rule never replaces or relaxes a platform
-rule, even one with the same id, so a request passes only while every rule it matches has permits left.
-
-Every rule a permitted request matches costs one call to the limiter, made one after another: with the Redis limiter,
-one round trip each. So a document holds at most 64 rules (`DOC-6`): a document with more does not compile, and the
-control plane answers a change that would make one with a `COMPILE` finding, `422`. Keep the rules a request matches
-few; one rule with a `key` replaces many rules that differ only in what they count.
+Each matching rule makes one sequential call to the limiter (one round trip each with Redis). A document holds at most
+**64** rules; more fails compilation (and the control plane answers `422` with a `COMPILE` finding). Keep the number
+of rules matching one request small; one rule with a `key` replaces many per-target rules.
 
 ## Keys
 
-`key` names the attribute whose value picks the bucket: a String or Ip attribute of the
-[catalog](./language.md#attributes), such as `environment.ip`, `subject.id`, `scope.tenant`,
-`subject.attributes.plan` or `resource.var.orderId`. A `resource.var.<name>` key must be captured by every resource
-pattern of the rule; when several match, the value is the first pattern's, in written order, under whose captures the
-rule's condition holds ([path variables](./language.md#path-variables)).
+`key` names the `String` or `Ip` attribute from the [attribute catalog](./language.md#attributes) whose value selects
+the bucket (for example `environment.ip`, `subject.id`, `scope.tenant`, `subject.attributes.plan`, or
+`resource.var.orderId`). A `resource.var.<name>` key must be captured by every resource pattern of the rule; when
+several patterns match, the value comes from the first matching pattern in written order whose captures satisfy the
+rule's condition ([path variables](./language.md#path-variables)).
 
 | `key` | Buckets |
 |---|---|
-| absent | One bucket shared by every request the rule matches. |
+| absent | One shared bucket (`global`) for every request the rule matches. |
 | present | One bucket per value. Requests where the value is absent share one bucket of their own. |
 
-A value is its bucket as it is, `k:<value>`, which every limiter writes as UTF-8. A value with an unpaired UTF-16
-surrogate (a JSON escape such as `"\uD800"` in a token attribute) has no UTF-8 encoding: its bucket is `e:<value>`
-with each unpaired surrogate as its `\uXXXX` escape and each `\` doubled, so it never counts in the bucket of the
-value with `?` in its place (`IDN-10`). A value that, so written, is longer than 256 characters (the longest path
-segment) is named by its hash instead: its bucket is `h:` and the SHA-256 of `k:<value>` or `e:<value>`, in hex, 66
-characters whatever the value's length. The same value is always the same bucket, and two values are two buckets
-however much of them they share; a client that chooses the value (a header the key reads) chooses how many buckets it
-makes, never how long each one is, in the local limiter's memory or in Redis. A limiter of your own gets only buckets
-that are well-formed text of at most 258 characters.
+Bucket names are normalized before reaching any limiter:
 
-Rules of different documents never share buckets: a rule counts under its document and its id, `platform/<id>`,
-`app:<appId>/<id>` or `tenant:<tenantId>/<id>`
+- **Well-formed text** up to 256 UTF-16 code units: `k:<value>` (written as UTF-8).
+- **Unpaired UTF-16 surrogates** (such as a JSON escape `"\uD800"` in a token attribute): `e:<value>` with each `\`
+  doubled and each unpaired surrogate written as `\uXXXX`, so it never collides with a value containing `?`.
+- **Longer than 256 code units** after the prefix: `h:<sha256>` (66 characters total, SHA-256 hex of the `k:` or `e:`
+  form). A client that controls the key value (for example a header) controls how many buckets it creates, never how
+  long each bucket name is. Custom `RateLimiter` implementations always receive well-formed text of at most 258
+  characters.
+
+Rules of different documents never share buckets: a rule's counter id is `platform/<id>`, `app:<appId>/<id>`, or
+`tenant:<tenantId>/<id>`
 ([`CompiledRateLimit.counterId`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/engine/src/main/kotlin/me/ahoo/cosec/engine/CompiledRateLimit.kt)).
-A rule id cannot contain `:` or `/`, so no rule can name another document's counter: a tenant cannot spend, or reset,
-the platform's quotas.
+Because a rule `id` cannot contain `:` or `/`, a tenant can never spend or reset platform or app quotas.
 
-A key that reads `subject.id` gives anonymous callers one shared bucket; key them by `environment.ip` in a separate
-rule. The login, refresh and logout routes are anonymous (a refresh carries the access token that expired, `PIP-6`), and
-each refresh verifies a signature and reads the session store: hold them to an `environment.ip` rule, as the
-[`clients` example](../integration/clients.md#what-your-application-serves) does. The routes the starter serves have no
-limiter of their own. A key or condition that reads an [external attribute](./language.md#external-attributes-and-onmissing) which
-cannot be fetched leaves the rule without a bucket: with `onMissing: "nomatch"` (platform rules only) it is skipped,
-otherwise `strictFailure` decides as for a [failing limiter](#failure-behavior).
+Keying on `subject.id` puts all anonymous callers in one shared bucket; limit anonymous callers by `environment.ip` in a
+separate rule. The login, refresh, and logout routes are anonymous (refresh carries an expired access token and verifies
+its signature and session store), and starter routes have no built-in limiter: protect them with an `environment.ip`
+rule as in the [`clients` example](../integration/clients.md#what-your-application-serves).
+
+If a key or condition needs an [external attribute](./language.md#external-attributes-and-onmissing) that cannot be
+fetched, `onMissing: "nomatch"` (platform rules only) skips the rule; otherwise `strictFailure` decides as for a
+[failing limiter](#failure-behavior).
 
 ## Counting and backends
 
-Both limiters count with the same sliding window: the estimate is the previous window's count, weighted by how much
-of it still overlaps, plus the current window's count. A request is allowed while the estimate is below the limit;
-refused requests are not counted. A bucket's window never moves back: the local limiter reads its clock under the
-bucket's lock, and a time behind the bucket's window (a clock set back) counts in that window, never clearing it
-(`OBL-5`); the Redis limiter takes the time from Redis (`OBL-4`).
+Both built-in limiters use the same sliding window: `previousCount × overlapRatio + currentCount`. A request passes
+while the estimate is below `permitsPerSecond × windowSeconds`; refused requests are not counted. A bucket's window
+never moves backward: `LocalRateLimiter` reads its clock under the bucket lock (a clock set back still counts in the
+current window rather than clearing it), and `ReactiveRedisRateLimiter` uses Redis time.
 
 | Limiter | Used when | Scope |
 |---|---|---|
-| `ReactiveRedisRateLimiter` | `cosec-cocache` is on the classpath and a `ReactiveStringRedisTemplate` bean exists | Cluster-wide, checked and counted atomically by a Lua script, without blocking the caller's thread. Each bucket is one key, `<cosec.key-prefix>:rate-limiter:<rule>:<bucket>`, which holds its current and previous window and expires two windows after its last count. The script takes the time from Redis, so instances whose clocks differ count in the same window, and it touches only that key, so it runs on a Redis Cluster as on one node. |
-| `LocalRateLimiter` | otherwise, and for a pipeline built with `Pipeline.builder` or the test kit's `PipelineFixture` unless given another | Per JVM: with N instances the effective limit is N times higher. A bucket is removed once it has been idle for an hour and for two of its rule's windows, when its count can no longer refuse a request. At most 100,000 buckets in all, 50,000 of one rule and 25,000 of one document's rules ([below](#the-local-limiter-is-bounded)). |
+| `ReactiveRedisRateLimiter` | `cosec-cocache` is on the classpath and a `ReactiveStringRedisTemplate` bean exists | Cluster-wide, checked and counted atomically by a non-blocking Lua script. Each bucket is one key, `<cosec.key-prefix>:rate-limiter:<rule>:<bucket>`, storing the current and previous windows and expiring two windows after its last count. Because the script reads Redis time and touches only one key, it works across skewed clocks and on Redis Cluster. |
+| `LocalRateLimiter` | otherwise, and in `Pipeline.builder` or testkit `PipelineFixture` unless another limiter is supplied | Per JVM (with N instances, effective quota is N× higher). A bucket is swept once idle for at least one hour and two of its rule's windows. Bounded to 100,000 buckets total, 50,000 per rule, and 25,000 per document ([below](#the-local-limiter-is-bounded)). |
 
-**The counters are memory a client can grow.** They live in the same Redis as the documents, which must not evict
-([Storage](../operations/storage.md#redis-requirements)): one key per bucket value, for two windows. A rule whose `key`
-reads something the client chooses, a header above all, with a long window, lets a client create keys as fast as it
-sends requests, and keep them for two windows; a full Redis then refuses every write, publishing and revocations
-included. That is why a window is at most a day. Key a rule on what a client cannot multiply (the principal, the
-address a trusted proxy reports) and keep windows short; to keep the counters away from the documents altogether, give
-the limiter a Redis of its own: declare a `RateLimiter` bean,
-`ReactiveRedisRateLimiter(ReactiveStringRedisTemplate(<a connection factory of its own>), "<prefix>:rate-limiter")`, and
-the starter's is not created.
-
+**Counters are client-addressable memory.** By default they live in the same Redis as policy documents, which must run
+with `noeviction` ([Storage](../operations/storage.md#redis-requirements)): one key per bucket value, kept for two
+windows. A rule keyed on client-chosen input (especially headers) with a long window lets a client fill Redis and block
+all writes, including publishes and revocations. That is why `windowSeconds` is capped at one day (`86400`). Key rules
+on inputs a client cannot multiply (principal id, trusted-proxy IP) and keep windows short. To isolate counters from
+the document Redis altogether, declare a custom `RateLimiter` bean backed by a dedicated Redis
+([Extending](../architecture/extending.md#rate-limiters)); the starter then skips creating its own limiter.
 
 ### The local limiter is bounded
 
-`LocalRateLimiter` keeps its counters in the instance's memory, at most 100,000 buckets in all, 50,000 of one rule
-(`OBL-6`) and 25,000 of the rules of one document (the platform's, an app's or a tenant's). It never removes a bucket to make room: the count is the state the rule exists to keep, and dropping it
-would give its key fresh permits (`OBL-5`). So a full limiter cannot count a new bucket, and the rule's `strictFailure`
-decides as for any [failing limiter](#failure-behavior): a strict rule answers `503`, a lenient one is skipped. The log
-line `Rate limiter unavailable: rule [<id>] ...` then carries
-`The local rate limiter holds its maximum of buckets (rule [<id>]: <n> of <max>, its document: <n> of <max>, all: <n> of <max>).`,
-and `cosec.ratelimit.local.refused` counts each bucket refused, by the kind of document whose rule asked
-([Observability](../operations/observability.md#metrics)). Buckets that already exist keep
-counting. A bucket holds at most about 1 KB, however long the key a client sent, since its name is at most 258
-characters ([Keys](#keys)): one document's share at most about 25 MB, the whole limiter at most about 100 MB.
+`LocalRateLimiter` holds at most **100,000** buckets total, **50,000** per rule, and **25,000** per document (platform,
+app, or tenant). It never evicts a live bucket to make room, because dropping a count would grant fresh permits. When a
+limit is reached, existing buckets keep counting while new buckets cannot be admitted and are handled by the rule's
+`strictFailure` ([Failure behavior](#failure-behavior)):
 
-A rule whose `key` reads something a client can vary fills only its own share, and the rules of one tenant or one app
-only their document's: two such rules of one tenant hold at most a quarter of the buckets, and the other documents'
-rules keep admitting new buckets. It takes four documents whose rules' keys clients vary to fill the limiter. Such a
-rule limits nothing, though: each new value is a fresh bucket, and once its share is full every new value is skipped
-(lenient) or refused (strict). Key local rules on what a client cannot multiply, as for Redis. Other bounds take a
-`RateLimiter` bean of your own,
-`LocalRateLimiter(maximumBuckets = ..., maximumBucketsPerRule = ..., maximumBucketsPerOwner = ...)`; the per-rule
-bound defaults to half the total, the per-document bound to a quarter.
+- The log line `Rate limiter unavailable: rule [<id>] ...` includes
+  `The local rate limiter holds its maximum of buckets (rule [<id>]: <n> of <max>, its document: <n> of <max>, all: <n> of <max>).`
+- `cosec.ratelimit.local.refused` counts refused buckets tagged by document kind
+  ([Observability](../operations/observability.md#metrics)).
+- Because bucket names are capped at 258 characters ([Keys](#keys)), each bucket retains at most ~1 KB (~25 MB per
+  document share, ~100 MB total).
 
-Your own `RateLimiter` bean replaces both ([Extending](../architecture/extending.md)). Each call has
-the rate limit timeout (10 % of `cosec.pipeline.timeout`, `500ms` at the default, [Configuration](../operations/configuration.md#computed-not-configured)); a call
-that takes longer counts as a failure.
+A high-cardinality rule fills only its own rule and document share (one tenant's rules take at most a quarter of the
+limiter, so other documents keep admitting buckets; it takes four such documents to fill the whole limiter). Still, a
+rule keyed on client-chosen values stops protecting once its share is full, so key local rules on inputs clients cannot
+multiply. To customize bounds, register your own `LocalRateLimiter` bean:
+`LocalRateLimiter(maximumBuckets = ..., maximumBucketsPerRule = ..., maximumBucketsPerOwner = ...)` (per-rule defaults
+to half the total; per-document defaults to a quarter).
+
+Any custom `RateLimiter` bean replaces both built-in limiters ([Extending](../architecture/extending.md#rate-limiters)).
+Each limiter call has a timeout of 10 % of `cosec.pipeline.timeout` (`500ms` at the default;
+[Configuration](../operations/configuration.md#computed-not-configured)); exceeding it counts as a failure.
 
 ## Responses and headers
 
-A request stopped by a rule is answered `429 Too Many Requests` with the `too-many-requests` problem
-([status codes](../integration/web.md)). A permitted request that spent at least one permit carries the headers of the
-rule with the fewest permits left; a `429` carries those of the exhausted rule:
+An exhausted rule returns `429 Too Many Requests` with the `too-many-requests` problem
+([Web integration](../integration/web.md)). A permitted request that spent at least one permit carries the headers of
+the rule with the fewest permits left; a `429` carries those of the exhausted rule:
 
 | Header | Value |
 |---|---|
 | `RateLimit-Limit` | Permits per window of that rule, rounded up. |
-| `RateLimit-Remaining` | How many more requests its current window would allow right now, rounded up: a part of a permit left still admits one. |
-| `RateLimit-Reset` | Seconds until its current window ends, rounded up to a whole second, at least `1`: a client that waits that long is not refused again by the same window. |
-| `Retry-After` | Only on `429`: the same as `RateLimit-Reset`. |
+| `RateLimit-Remaining` | Additional requests the current window would allow right now, rounded up (a fractional permit still admits one). |
+| `RateLimit-Reset` | Whole seconds until the current window ends, rounded up, at least `1`. |
+| `Retry-After` | Only on `429`: same value as `RateLimit-Reset`. |
 
-A request that matched no rule, or whose rules were all skipped, has none of these headers.
+A request that matched no rule, or whose rules were all skipped, carries none of these headers.
 
 ## Failure behavior
 
-A rule cannot be counted when the limiter fails (Redis unreachable, a script error, a [full local limiter](#the-local-limiter-is-bounded)),
-times out, is not configured, or the rule's bucket cannot be read. Its `strictFailure` decides:
+When a limiter fails (Redis unreachable, Lua error, [full local limiter](#the-local-limiter-is-bounded)), times out, is
+unconfigured, or an external attribute required for the bucket cannot be fetched, `strictFailure` decides:
 
-| `strictFailure` | The request |
+| `strictFailure` | Effect |
 |---|---|
-| `false` (default) | The rule is skipped; the next rule runs. Logged at `WARN`. |
-| `true` | Refused with `503 Service Unavailable` (`unavailable` problem, no `Retry-After`). Logged at `ERROR`. |
+| `false` (default) | Rule is skipped; subsequent rules still run. Logged at `WARN`. |
+| `true` | Request is refused with `503 Service Unavailable` (`unavailable` problem, no `Retry-After`). Logged at `ERROR`. |
 
-A bucket that cannot be read for any reason other than a missing external attribute refuses the request even without
-`strictFailure`. Failure logs are throttled to one per ten seconds. Skipping a lenient rule is one of the documented
-exceptions to [fail closed](../guide/security-model.md); set `strictFailure` on rules that protect against abuse, such
-as login attempts, and leave it off on rules that only smooth load.
+If a bucket cannot be read for any reason other than a missing external attribute, the request is refused even when
+`strictFailure` is `false`. Failure logs are throttled to at most one every 10 seconds. Skipping lenient rules is one of
+the documented exceptions to [fail closed](../guide/security-model.md): enable `strictFailure` on abuse-protection rules
+(such as login) and leave it off on load-smoothing rules.
 
 ## The control API
 
-The [control API](./testing.md#the-control-plane) is served behind the pipeline, so a platform rule limits it like any
-other path, and keyed by `scope.tenant` it gives each tenant a bucket of its own. Cover the routes that compile,
-evaluate or check: `simulate`, `explain`, `analyze` and `changes`, under `cosec.control.http.base-path` and its `/v1`:
+The [control API](./testing.md#the-control-plane) runs behind the pipeline, so a platform rule keyed by `scope.tenant`
+gives each tenant its own bucket across the compute-heavy routes (`simulate`, `explain`, `analyze`, and `changes` under
+`cosec.control.http.base-path` + `/v1`):
 
 ```json
 {
@@ -225,45 +216,42 @@ evaluate or check: `simulate`, `explain`, `analyze` and `changes`, under `cosec.
 }
 ```
 
-- The rule belongs in the platform document: a tenant's own rules count in their own buckets and never relax it.
-- The bucket is the caller's tenant, counted after the pipeline permits the request and before the control plane
-  authorizes it: every principal of the tenant that the pipeline lets onto these paths spends it, administrator or not,
-  and every `(platform)` principal spends the platform's. Permit the control paths in the pipeline only to principals
-  bound to a control role, so that no other principal can hold off a tenant's administrators.
-- An exhausted bucket answers `429` before the control API does any work. The control API serves only these exact
-  paths: one with a trailing `/` is a `404`, and the pipeline refuses one with an empty segment (`//`) with `400`, so
-  the patterns cover every request it serves.
-- Leave the break-glass routes (`/break-glass` and below) out of it: give them a rule of their own, or none, so that
-  a spent bucket never holds off an emergency revoke. `changes/*` still covers three steps of break-glass: the
-  `:publish` that makes an approved break-glass grant take effect, the `:publish` that recovers a stalled revoke, and
-  `:abandon` of a break-glass change. Give the platform's bucket room for them, or keep the platform's principals out
-  of the rule with `"condition": {"not": {"eq": ["scope.tenant", "(platform)"]}}`.
-- `documents/{key}:apply` and `:rollback` propose changes too, and can join the rule.
+- Place the rule in the platform document so tenant rules can never relax it.
+- Counting happens after pipeline Permit and before control-plane authorization: every principal of the tenant that the
+  pipeline lets onto these paths spends the tenant's bucket (and `(platform)` principals spend the platform's). Restrict
+  pipeline access to control paths to principals with a control role so other callers cannot starve tenant admins.
+- Exhausted buckets return `429` before the control API does any work. The control API serves only these exact paths (a
+  trailing `/` is `404`, and the pipeline rejects empty segments `//` with `400`).
+- Keep `/break-glass` routes out of this rule (give them a dedicated rule or none) so an exhausted bucket never blocks
+  an emergency revoke. Note that `changes/*` still covers `:publish` of an approved break-glass grant, `:publish`
+  recovering a stalled revoke, and `:abandon` of a break-glass change — leave headroom in the platform bucket or exclude
+  platform principals with `"condition": {"not": {"eq": ["scope.tenant", "(platform)"]}}`.
+- You can also include `documents/{key}:apply` and `:rollback`, which propose changes.
 
-No such rule is published for you, by `cosec-migrate bootstrap` or otherwise: the limits depend on the deployment's
-size.
+Neither CoSec nor `cosec-migrate bootstrap` publishes this rule automatically because appropriate limits depend on
+deployment size.
 
 ## Publishing rules
 
-Rules are part of their documents, so they are checked and compiled with them: an invalid id, a duplicate id in one
-document, more than 64 rules in one document, `permitsPerSecond` not above `0`, `windowSeconds` below `1` or above a
-day (`86400`), a quota `permitsPerSecond × windowSeconds` above 2⁶³, a `key` that is not a String or Ip attribute,
-or a variable a pattern does not capture fails the whole document ([Testing policies](./testing.md#validating-policies)).
+Rules are validated and compiled with their document ([Validating policies](./testing.md#validating-policies)): an
+invalid or duplicate `id`, more than 64 rules, `permitsPerSecond <= 0`, `windowSeconds` outside `1..86400`, a window
+quota (`permitsPerSecond × windowSeconds`) exceeding 2⁶³, a `key` that is not `String` or `Ip`, or a `resource.var.*`
+not captured by every resource pattern fails the whole document.
 
-Change rules through the control plane like any other entry ([Changes](./testing.md#changes)):
+Modify rules through the control plane like any other entry ([Changes](./testing.md#changes)):
 
-- `putRateLimit` (`rateLimit`, optional `ifMatch`) adds a rule, or replaces the one with its id where it stands;
-  `removeRateLimit` (`id`, optional `ifMatch`) removes one;
-- `POST /documents/{key}:apply` proposes them from a whole document: `MERGE` puts new and changed rules, `REPLACE` also
-  removes the rules the document leaves out. Order is part of the rules (the first exhausted rule answers), so a
-  rule out of place is removed and put again; a rollback restores the rules of its revision the same way.
+- `putRateLimit` (`rateLimit`, optional `ifMatch`) adds a rule or replaces an existing rule in place; `removeRateLimit`
+  (`id`, optional `ifMatch`) deletes one.
+- `POST /documents/{key}:apply` proposes rule changes from a whole document (`MERGE` puts added/changed rules; `REPLACE`
+  also removes omitted ones). Because rule order determines which exhausted rule answers first, a reordered rule is
+  removed and re-added; `:rollback` restores the target revision's rules the same way.
 
-Each operation needs `cosec:write` on the entry `doc/<document>/rateLimit/<id>`, such as
-`doc/tenant/acme/rateLimit/export-per-user`. A tenant's rule changes, tightening or loosening, need no second person:
-its rules count in its own buckets, and every platform and app rule still applies to its requests. A rule change to the
-platform or app document, removals included, needs [approval](./testing.md#approval) as any other change there does.
+Each operation requires `cosec:write` on `doc/<document>/rateLimit/<id>` (for example
+`doc/tenant/acme/rateLimit/export-per-user`). Tenant rule changes — tightening or loosening — need no second approver
+because they count only in the tenant's buckets and never weaken platform or app rules. Platform and app rule changes
+(including removals) require [approval](./testing.md#approval) like any other change to those documents.
 
-A shadow window compares decisions, and a rule never changes a decision, so a change that touches only rate limit rules
-shows no difference in its window: the window tells you nothing about the quota.
+Because shadow windows compare authorization decisions and rate limit rules never change decisions, a change touching
+only `rateLimits` shows zero differences in shadow mode.
 
 **Next:** catch mistakes before they reach production, in [Testing policies](./testing.md).

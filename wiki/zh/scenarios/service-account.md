@@ -16,7 +16,7 @@ description: "给机器客户端一个只能在一个应用的一个空间里行
 | 文档 | [使用空间的应用](./spaces.md)的应用文档，加上扫描器的角色 |
 | 概念 | key 自身不授予任何权限；上限；`uncapped`；空间必须是凭证列出的空间 |
 
-即使账号的权限全部来自角色也需要 provider：key 的成员关系永远是它主体的，从 provider 读取，所以没有 provider 应用无法启动（`IDN-6`）。账号必须在 provider 里存在；provider 不认识或认为已停用的主体，它的 key 会被拒绝。因此停用账号就停用了它的所有 key。
+即使账号的权限全部来自角色也需要 `MembershipProvider`：key 的成员关系始终来自其主体并从提供者读取，因此没有提供者时应用无法启动。账号必须在提供者中存在；提供者不认识或判定已停用的主体，其所有 key 都会被拒绝。停用账号即可同时停用其所有 key。
 
 ## 角色 {#the-role}
 
@@ -24,16 +24,16 @@ description: "给机器客户端一个只能在一个应用的一个空间里行
 
 <<< @/examples/service-account/documents/apps/wms.json [documents/apps/wms.json]
 
-provider 对租户 `acme` 的 `svc-scanner` 回答：它在 `wh-01` 和 `wh-02` 都持有 `wms.scanner`。账号服务两个仓库，每个 key 只服务一个。
+提供者对租户 `acme` 的 `svc-scanner` 返回：它在 `wh-01` 和 `wh-02` 都持有 `wms.scanner`。账号服务两个仓库，每个 key 只服务一个。
 
 ## key {#the-key}
 
 生成 key，不要放进配置；配置里只写它的 SHA-256：
 
 ```bash
-KEY=cosec_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')   # the form ApiKeys.generate() makes
-echo "$KEY"                                             # give this to the client, once
-printf '%s' "$KEY" | shasum -a 256 | cut -d' ' -f1      # the hash; Linux: sha256sum
+KEY=cosec_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')   # ApiKeys.generate() 生成的格式
+echo "$KEY"                                             # 仅交给客户端一次
+printf '%s' "$KEY" | shasum -a 256 | cut -d' ' -f1      # 哈希值；Linux 用 sha256sum
 ```
 
 ```yaml
@@ -42,7 +42,7 @@ cosec:
     enabled: true
     keys:
       - id: scanner-wh-01
-        hash: <the hash from above>
+        hash: <上面生成的哈希值>
         principal-id: svc-scanner
         tenant-id: acme
         app: wms
@@ -83,12 +83,12 @@ TokenSubject(id = "svc-scanner", kind = Kind.WORKLOAD, app = "wms", tenant = "ac
 
 ## 轮换与吊销 {#rotate-and-revoke}
 
-为账号添加新 key，把客户端迁过去，再删除旧 key。要立即停用某个 key，把 key 存在 Redis 里（`cosec.api-key.store: redis`）并在那里吊销；要停用账号的所有 key，在你的 provider 里停用账号（[成员关系](../integration/authentication.md#memberships)）。
+为账号添加新 key，把客户端迁过去，再删除旧 key。要立即停用某个 key，把 key 存在 Redis 里（`cosec.api-key.store: redis`）并在那里吊销；要停用账号的所有 key，在你的 `MembershipProvider` 里停用账号（[成员关系](../integration/authentication.md#memberships)）。
 
 ## 出问题时 {#if-it-fails}
 
-- 启用 API key 后应用无法启动：没有 `MembershipProvider`（`IDN-6`）、key 没有 `roles` 或 `uncapped`，或 hash 不是 64 位小写十六进制（[API key 导致启动失败](../operations/troubleshooting.md#startup-fails-on-api-keys)）。
-- 用 key 请求得到 `401` `token-invalid`：key 未知、被停用或已过期，或 provider 不认识这个账号。
+- 启用 API key 后应用无法启动：缺少 `MembershipProvider`、key 未配置 `roles` 或 `uncapped`，或 hash 不是 64 位小写十六进制（[API key 导致启动失败](../operations/troubleshooting.md#startup-fails-on-api-keys)）。
+- 用 key 请求得到 `401` `token-invalid`：key 未知、被停用或已过期，或提供者不认识这个账号。
 - `403` `scope-rejected`：key 的上限没有列出该空间，或它的应用不是服务的应用（[`scope-rejected`](../operations/troubleshooting.md#scope-rejected)）。
 
-**下一步：**每个租户一个所有者，无需修改文档，见[租户所有者](./tenant-owner.md)。
+**下一步：** 每个租户一个所有者，无需修改文档，见[租户所有者](./tenant-owner.md)。

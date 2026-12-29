@@ -100,4 +100,4 @@ TokenSubject(id = user.id, kind = Kind.PERSON, app = "wms", tenant = user.tenant
 - `403` `scope-rejected`：令牌的应用不是 `wms`（[`scope-rejected`](../operations/troubleshooting.md#scope-rejected)）。
 - 应该放行的角色得到 `403`：用[解释决策](../integration/checks.md#explaining-a-decision)问一问决策原因。
 
-**下一步：**让租户添加自己的角色，见[系统角色与自定义角色](./roles.md)。
+**下一步：** 让租户添加自己的角色，见[系统角色与自定义角色](./roles.md)。

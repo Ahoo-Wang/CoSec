@@ -1,6 +1,6 @@
 ---
 name: cosec-troubleshoot
-description: "Diagnose CoSec 8.0 failures - startup failures (unknown cosec.* keys, pipeline mode, Redis eviction check, missing TokenStore or revocation reader, route maps, actuator endpoints on a gateway), instances that stay not ready, services behind a gateway that refuse the forwarded identity, unexpected 400/401/403/429/503 problem responses, Indeterminate decisions, documents that do not compile or lag, rate limits, control-plane errors, and what a browser client sees (@ahoo-wang/cosec-fetcher, @ahoo-wang/cosec-react: the npm placeholder, refreshes that end the session, refused tenant switches, CORS) - and explain which statement decided. Do not change behavior unless the user asks for a fix."
+description: "Diagnose CoSec 8.x failures - startup failures (unknown cosec.* keys, pipeline mode, Redis eviction check, missing TokenStore or revocation reader, route maps, actuator endpoints on a gateway), instances that stay not ready, services behind a gateway that refuse the forwarded identity, unexpected 400/401/403/429/503 problem responses, Indeterminate decisions, documents that do not compile or lag, rate limits, control-plane errors, and what a browser client sees (@ahoo-wang/cosec-fetcher, @ahoo-wang/cosec-react: the npm placeholder, refreshes that end the session, refused tenant switches, CORS) - and explain which statement decided. Do not change behavior unless the user asks for a fix."
 ---
 
 # CoSec Troubleshooting
@@ -38,7 +38,7 @@ Indeterminate in an explanation.
 
 | Status | Problem `type` slug | Meaning |
 |---|---|---|
-| 400 | `invalid-request` | The request is ambiguous: a path that does not normalize (a dot segment, a malformed escape, an empty segment before its end such as `//`, an encoded `/`, a `\` or `%5C`, an encoded `;` or a control character, encoded such as `%3B`, `%00` or `%0A` or raw, refused from 8.0.0-beta.5 where clients sent them before: find the path in the audit record's `request.path` or the access log, then send the value in the query, or encode its `%` again), two different values of one `CoSec-*` header (`CoSec-Space-Id` or `CoSec-Device-Id`, read from headers only, never from the query string; a blank value beside a non-blank one counts, and only ASCII whitespace is blank), a route-map capture that cannot be a resource id segment, or a header sent with different values that a document of the request's view reads (any statement, policy condition, boundary or rate limit rule, whatever its effect; PIP-12): typically `X-Forwarded-For` from two proxies that each append a line; have them send one line, or read `environment.ip`. The engine never saw it. |
+| 400 | `invalid-request` | The request is ambiguous: a path that does not normalize (a dot segment, a malformed escape, an empty segment before its end such as `//`, an encoded `/` or `%5C` including inside a path parameter like `;path=a%2Fb`, a `\`, an encoded `;` or a control character, encoded such as `%3B`, `%00` or `%0A` or raw: find the path in the audit record's `request.path` or the access log, then send the value in the query, or encode its `%` again), two different values of one `CoSec-*` header (`CoSec-Space-Id` or `CoSec-Device-Id`, read from headers only, never from the query string; a blank value beside a non-blank one counts, and only ASCII whitespace is blank), a route-map capture that cannot be a resource id segment, or a header sent with different values that a document of the request's view reads (any statement, policy condition, boundary or rate limit rule, whatever its effect; PIP-12): typically `X-Forwarded-For` from two proxies that each append a line; have them send one line, or read `environment.ip`. The engine never saw it. |
 | 401 | `unauthorized` | Denied, and the caller is anonymous (no credentials, or an anonymous caller asking for a space). |
 | 401 | `token-invalid`, `token-expired`, `token-revoked` | The credentials were rejected (an invalid API key is `token-invalid`); the request was evaluated as anonymous and denied. |
 | 403 | `forbidden` | Denied for an authenticated principal: a DENY matched, or nothing allowed (both look the same on purpose). |
@@ -92,13 +92,13 @@ The files quote CoSec's messages (`...`, `<x>` and `[x]` stand for what varies),
 | What shows | Read |
 |---|---|
 | Every request is 503, or the instance is not ready; `Snapshot document [<doc>] revision <n> does not compile`, or its compilation does not end; `cosecSnapshotEviction` is `DOWN` | [unavailable.md](references/unavailable.md) |
-| One principal, tenant, route, issuer or API key gets 503; every request does after an upgrade from 8.0.0-alpha | [unavailable.md](references/unavailable.md) |
-| A refresh, logout or switch is 503 during a rolling upgrade; `cosec-migrate publish` refuses | [unavailable.md](references/unavailable.md) |
+| One principal, tenant, route, issuer or API key gets 503; `cosec-migrate publish` refuses (`<p>:meta:cocache8`) | [unavailable.md](references/unavailable.md) |
+| A refresh, logout or switch is 503 during a rolling upgrade | [unavailable.md](references/unavailable.md) |
 | Probes answer 401 or 503, or pods restart before the first publish | [unavailable.md](references/unavailable.md) |
 | Unexpected 401, or a refresh that always answers one | [unauthorized.md](references/unauthorized.md) |
 | Unexpected 403 or missing allow; a role, an API key or break-glass grants less than expected | [permissions.md](references/permissions.md) |
 | A request is allowed unexpectedly; a check in code is false though the documents permit it | [permissions.md](references/permissions.md) |
-| After an upgrade from 8.0.0-beta.8 a DENY stopped denying or an ALLOW started granting | [documents.md](references/documents.md) |
+| A pattern with a backslash or reserved metacharacter does not compile, or a DENY/ALLOW changed meaning after an upgrade | [documents.md](references/documents.md) |
 | A change is not visible, the snapshot lags or regressed; snapshot log lines are missing (housekeeping) | [documents.md](references/documents.md) |
 | 429; a rate limit counts per instance, never applies or is skipped; `CROSSSLOT`; the local limiter is full | [responses.md](references/responses.md) |
 | A refusal has CoSec's body though a `ProblemRenderer` is declared | [responses.md](references/responses.md) |

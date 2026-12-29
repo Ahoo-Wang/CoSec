@@ -11,9 +11,8 @@ the server's CoSec version, the error's `name` with its `problem` and `status` (
   version.
 - **The old `@ahoo-wang/fetcher-cosec` (or `@ahoo-wang/fetcher-react`'s security hooks) against an 8.0 server**: it
   speaks CoSec 7's contract. What shows: `403 scope-rejected` on every request of a host with an app though the client
-  sets `appId` (8.0 reads no app header; the app is the token's `aud`); users signed out when the refresh route
-  answers `429` or `503` (the revocations cannot be read, `IDN-14`; a refresh of a switched session that reaches an
-  8.0.0-beta.7 instance mid-upgrade, `IDN-36`), since it ends the session on any failed refresh; a refresh after every
+  sets `appId` (8.x reads no app header; the app is the token's `aud`); users signed out when the refresh route
+  answers `429` or `503` (the revocations cannot be read, `IDN-14`), since it ends the session on any failed refresh; a refresh after every
   `token-revoked` or `token-invalid`. Move to `@ahoo-wang/cosec-fetcher` and `@ahoo-wang/cosec-react`.
 - **Every session ends at its first access-token expiry**, the request failing with `RefreshTokenError` whose
   `problem` is `token-expired` (or `unauthorized`): the refresh route is closed to anonymous callers (see
@@ -60,8 +59,7 @@ the server's CoSec version, the error's `name` with its `problem` and `status` (
   route's own answer.
   `sessionEnded: false` keeps the pair: `503` while the revocation or session store cannot be read (call again), no
   `status` (network error or timeout: calling again is safe, the switch does not rotate the pair), or the application's
-  own refusal (its `TenantSwitch`). A switch request without the pair in its body fails against an endpoint of
-  8.0.0-beta.8 or later, which reads it (`IDN-22`). `No tenantSwitcher: ...`: the configurer has no
+  own refusal (its `TenantSwitch`). A switch request must carry the token pair in its body (`IDN-22`). `No tenantSwitcher: ...`: the configurer has no
   `CoSecTenantSwitcher`.
 - **`logout()` rejects with `LogoutUnconfirmedError`**: the pair is gone here, the server did not confirm (`503`,
   `500`, network error), or the client has no `tokenRevoker` (`No tokenRevoker: ...`) or, in React, the hook has no

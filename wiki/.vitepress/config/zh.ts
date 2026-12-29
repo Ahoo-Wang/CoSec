@@ -87,9 +87,8 @@ export const zh: DefaultTheme.Config & { label: string, lang: string, link: stri
   lang: 'zh-CN',
   link: '/zh/',
   title: 'CoSec',
-  description: '面向 Spring 的多租户响应式安全框架：IAM 风格的策略与基于角色的权限，按“拒绝优先”求值。',
+  description: '面向 Spring 的多租户非阻塞授权框架：IAM 风格策略文档与基于角色的权限，按拒绝优先求值。',
   themeConfig: {
-    outline: [2, 3],
     nav: [
       { text: '指南', link: '/zh/guide/introduction' },
       { text: '集成', link: '/zh/integration/web' },
@@ -117,6 +116,7 @@ export const zh: DefaultTheme.Config & { label: string, lang: string, link: stri
       next: '下一页',
     },
     outline: {
+      level: [2, 3],
       label: '页面导航',
     },
     lastUpdated: {

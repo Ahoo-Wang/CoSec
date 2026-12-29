@@ -17,7 +17,7 @@ hero:
 features:
   - icon: 🛡️
     title: 策略即数据
-    details: 平台、每个应用、每个租户各有一份 JSON 文档。无论来自哪里，拒绝都优先于允许；未匹配的请求一律拒绝；读不到的数据永远不会带来放行，但有两个已写明的例外（[吊销存储不可读时，以及快照滞后](/zh/guide/security-model#the-two-documented-exceptions)）。
+    details: 平台、每个应用、每个租户各有一份 JSON 文档。无论来自哪里，拒绝都优先于允许；未匹配的请求一律拒绝；读不到的数据永远不会带来放行，但有已写明的例外（[吊销存储不可读、非严格限流与快照滞后](/zh/guide/security-model#the-two-documented-exceptions)）。
     link: /zh/policies/language
   - icon: 🏢
     title: 多租户与角色权限

@@ -17,7 +17,7 @@ hero:
 features:
   - icon: 🛡️
     title: Policies as data
-    details: JSON documents for the platform, each app and each tenant. A deny wins wherever it comes from, anything unmatched is denied, and data that cannot be read never permits, with two documented exceptions ([revocation while its store is down, and snapshot lag](/guide/security-model#the-two-documented-exceptions)).
+    details: JSON documents for the platform, each app and each tenant. A deny wins wherever it comes from, anything unmatched is denied, and data that cannot be read never permits, with documented exceptions ([revocation while its store is down, non-strict rate limits, and snapshot lag](/guide/security-model#the-two-documented-exceptions)).
     link: /policies/language
   - icon: 🏢
     title: Multi-tenant, role-based

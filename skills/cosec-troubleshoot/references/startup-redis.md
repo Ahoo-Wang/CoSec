@@ -18,9 +18,9 @@
   inside it: move the keys to an allowed prefix (stop the writers, copy with their TTL, switch). Braces are a hash tag
   only around the whole prefix.
 - **`CoSec does not read ... cosec.authorization.snapshot.key-prefix`** (or `cosec.authorization.cache.key-prefix`,
-  `cosec.api-key.key-prefix`): one `cosec.key-prefix` replaced them (SNP-9), and they fail startup as unknown keys. Which
-  families move, from where to where, is at https://github.com/Ahoo-Wang/CoSec/blob/v8.0.0-rc.2/wiki/operations/upgrading-previews.md (section "From 8.0.0-alpha.2"). Have the token
-  revocations and API keys copied to the new keys first (`COPY`, or `RENAME`, which keeps the expiry): a revocation
+  `cosec.api-key.key-prefix`): one `cosec.key-prefix` replaced them (`SNP-9`), and they fail startup as unknown keys
+  (see https://cosec.ahoo.me/operations/upgrading#one-key-prefix). Copy token
+  revocations and API keys to the new keys first (`COPY`, or `RENAME`, which keeps the expiry): a revocation
   left under the old prefix is no longer read, so the token it revoked would be accepted again. Then set
   `cosec.key-prefix` to the snapshot documents' prefix and remove the old properties; never suggest only renaming them.
 - **`cosec.authorization.snapshot.revalidate-interval (<value>) must be ...`**: the periodic revalidation is the only
@@ -54,8 +54,7 @@
 - **`Read-only store of Keyspace(...): Redis denied the command [evalsha_ro]`**, **`allow the key pattern [%R~...]`** or
   **`allow the channel pattern [&...]`**: an instance without the control plane (no `cosec-control`, or `cosec.control.enabled=false`) reads the
   documents and the candidates read-only (SNP-18), and its Redis user lacks `+evalsha_ro +eval_ro`, read permission on `<s>:snapshot:*` or
-  `<s>:candidate:*`, or the channels `&<s>:*`; add what the message names (8.0.0-beta.1's example user lacks the two
-  commands). **`Redis denied publishing to the invalidation channel[<s>:inv:snapshot]`**: a process with `cosec-control`
+  `<s>:candidate:*`, or the channels `&<s>:*`; add what the message names (including `+evalsha_ro +eval_ro`). **`Redis denied publishing to the invalidation channel[<s>:inv:snapshot]`**: a process with `cosec-control`
   writes the documents but was given a read-only data-plane user; give it a user that writes `<s>:*`, or, on a
   data-plane instance whose image carries the control plane, set `cosec.control.enabled=false`.
   **`cosec.control.enabled must be true or false, not [...]`**: the key is read strictly; write `true` or `false`.

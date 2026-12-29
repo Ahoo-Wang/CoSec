@@ -1,94 +1,83 @@
 ---
 title: "Extending CoSec"
-description: "Plug your own authenticators, membership sources, attribute providers, decision listeners, rate limiters, stores and route maps into the 8.0 pipeline."
+description: "Plug your own authenticators, membership sources, attribute providers, decision listeners, rate limiters, stores and route maps into the 8.x pipeline."
 ---
 
 # Extending CoSec
 
-For developers who need behavior CoSec does not ship. This page lists every extension point of the 8.0 pipeline and
-control plane, what each one must guarantee, and how the starter picks it up. The guarantees come from the
+For developers who need behavior CoSec does not ship. This page lists every extension point of the 8.x pipeline and
+control plane, what each must guarantee, and how the starter wires it. These guarantees come from the
 [architecture invariants](./overview.md#invariants): an extension that blocks a thread or hides a failure weakens every
 decision.
 
 ## Extension points
 
-With the starter you extend CoSec by declaring a Spring bean. Some extension points collect every bean of their type;
-the others are single beans that replace the starter's default (`@ConditionalOnMissingBean`). Without Spring, build the
-pipeline over your document store with `Pipeline.builder(authenticator, store)`, pass your implementations to the
-builder (`memberships`, `attributes`, `listener`, `rateLimiter`, `ids`), and call `awaitDocuments()` before the first
-request. The builder is `@ExperimentalCoSecApi` ([Stability levels](#stability-levels)); tests get a real pipeline from
-`PipelineFixture` (`cosec-testkit`).
+With the starter, extend CoSec by declaring a Spring bean: some extension points collect every bean of their type; the
+rest accept a single bean replacing the starter's default (`@ConditionalOnMissingBean`). Without Spring, build a
+`Pipeline` via `Pipeline.builder(authenticator, store)` (`memberships`, `attributes`, `listener`, `rateLimiter`, `ids`)
+and call `awaitDocuments()` before serving requests. The builder is `@ExperimentalCoSecApi`
+([Stability levels](#stability-levels)); tests obtain a real pipeline from `PipelineFixture` (`cosec-testkit`).
 
-Extension points are implemented in Kotlin. The data plane's ports are `suspend` functions, and the ids (`TenantId`,
-`AppId`, `PrincipalId`) are value classes, so a method with one in its signature has a mangled JVM name
-(`memberships-hPxUw84`) that Java cannot declare. A Java application configures the starter, reads the caller, and checks with `checkMono` (WebFlux) or `checkBlocking`
-(WebMvc); the pipeline, token issuing and revocation suspend, which Java cannot call. It
-writes its implementations of CoSec's ports in Kotlin. Durations, instants and clocks in public and SPI signatures are
-`java.time`'s, never `kotlin.time`'s (`KotlinTimeSignatureTest`).
+Extension points are implemented in Kotlin. Data-plane ports `suspend` and use value-class ids (`TenantId`, `AppId`,
+`PrincipalId`), producing mangled JVM method names (`memberships-hPxUw84`) that Java cannot declare. A Java application
+configures the starter, reads the caller, and checks permissions with `checkMono` (WebFlux) or `checkBlocking`
+(WebMvc), while writing SPI implementations in Kotlin. Durations, instants and clocks in public and SPI signatures are
+always `java.time` (`KotlinTimeSignatureTest`).
 
 | Extension point | Module, package | Implement it to | The starter takes |
 |---|---|---|---|
-| `Authenticator` | `cosec-spi`, `spi.authn` | Accept another kind of credential, or replace token and API key authentication. | one bean, replacing the built-in one |
-| `TokenStore`, `RevocationReader` | `cosec-spi`, `spi.token` | Keep revoked tokens somewhere other than Redis. | one bean of each |
-| `ApiKeyReader` | `cosec-spi`, `spi.apikey` | Look API keys up somewhere other than memory or Redis. | one bean |
-| `MembershipProvider` | `cosec-spi`, `spi.membership` | Supply the roles and attached policies of principals whose credential does not carry them: tokens with the provider marker, and every API key. Say whether a principal is known and active. | one bean; required with API keys |
-| `MembershipLoader` | `cosec-cocache`, `cocache` | Load the memberships that `CoCacheMembershipProvider` keeps in each instance's memory, never in Redis (`MEM-5`). | one bean, wrapped in `CoCacheMembershipProvider` when there is no `MembershipProvider` |
-| `AttributeProvider` | `cosec-spi`, `spi.attribute` | Give conditions external attributes (`ext.<provider>.<name>`). | every bean |
+| `Authenticator` | `cosec-spi`, `spi.authn` | Accept another credential format, or replace token and API key authentication. | one bean, replacing the built-in composite |
+| `TokenVerifier` | `cosec-spi`, `spi.token` | Verify access and refresh tokens in another format or signing scheme (pure computation, no I/O). | one bean, replacing `JwtTokenVerifier` |
+| `TokenStore`, `RevocationReader` | `cosec-spi`, `spi.token` | Store and check revoked tokens outside Redis. | one bean of each, replacing `CoCacheTokenStore` and its reader |
+| `TokenFamilyStore` | `cosec-spi`, `spi.token` | Store refresh-token sessions outside Redis. | one bean, replacing `CoCacheTokenFamilyStore` |
+| `TokenRevoker` | `cosec-spi`, `spi.token` | Customize token logout and subject-wide revocation. | one bean, replacing `StoreTokenRevoker` |
+| `ApiKeyReader` | `cosec-spi`, `spi.apikey` | Look up API keys outside memory or Redis. | one bean |
+| `MembershipProvider` | `cosec-spi`, `spi.membership` | Supply roles and attached policies for API keys and provider-marked tokens, and report active/unknown status. | one bean; required with API keys |
+| `MembershipLoader` | `cosec-cocache`, `cocache` | Load memberships cached strictly in each instance's memory by `CoCacheMembershipProvider` (never in Redis). | one bean, wrapped when no `MembershipProvider` bean exists |
+| `AttributeProvider` | `cosec-spi`, `spi.attribute` | Supply external attributes (`ext.<provider>.<name>`) to conditions. | every bean |
 | `AuditEventSink` | `cosec-spi`, `spi.audit` | Receive the flat audit record of each decision. | every bean, as a `BEST_EFFORT` listener |
-| `RateLimiter` | `cosec-spi`, `spi.ratelimit` | Count rate limit permits somewhere other than Redis or memory. | one bean, replacing the built-in one |
-| `SnapshotDocumentStore` | `cosec-spi`, `spi.snapshot` | Keep policy documents somewhere other than Redis. Experimental in 8.0 (`@ExperimentalCoSecApi`): its shape follows its one backend, and a batched or store-wide conditional read is planned. | one bean, without `cosec-cocache` |
-| `IdGenerator` | `cosec-spi`, `spi.id` | Give request, token and change ids your own format. `cosec-cosid` implements it over CosId 5. | one bean, replacing `RandomIdGenerator` |
-| `Authentication` | `cosec-login`, `login` | Check another kind of login credential and say what its token holds. Throw to refuse. | every bean, by the credential type it supports |
-| `TenantSwitch` | `cosec-login`, `login.token` | Say what a user holds in the tenant, and the app, it switches to, and which app the new token is for ([Switching tenant and app](../integration/authentication.md#switching-tenant-and-app)). Throw to refuse. | none: declare `SwitchTenantAuthentication(tokenVerifier, tokenFamilies, tokenRevocation, YourCredentials::class.java, yourSwitch)` as an `Authentication` bean; your credentials carry the token pair the switch presents |
-| `MembershipRefresh` | `cosec-login`, `login.token` | Say what a user holds now when its token is refreshed, so changed roles apply ([Refreshing tokens](../integration/authentication.md#refreshing-tokens)). Throw a `TokenVerificationException` to refuse (`401`); any other exception is an error (`500`); null keeps the claims. | none: pass it to `RefreshTokenAuthentication`; the starter's refresh route takes a `MembershipRefresh<RefreshTokenCredentials>` bean, or startup fails until `cosec.jwt.session.memberships-on-refresh=from-token` keeps the token's memberships (`STA-8`) |
+| `RateLimiter` | `cosec-spi`, `spi.ratelimit` | Count rate-limit permits outside Redis or local memory. | one bean, replacing the built-in limiter |
+| `SnapshotDocumentStore` | `cosec-spi`, `spi.snapshot` | Store policy documents outside Redis. `@ExperimentalCoSecApi` in 8.x (batched/store-wide conditional reads planned). | one bean, without `cosec-cocache` |
+| `IdGenerator` | `cosec-spi`, `spi.id` | Generate request, token and change ids (`cosec-cosid` adapts CosId 5). | one bean, replacing `RandomIdGenerator` |
+| `SocialStateStore` | `cosec-spi`, `spi.social` | Store single-use OAuth states outside Redis (`put` with binding hash, atomic `take`, both suspending). `InMemorySocialStateStore` ships for tests and single instances. | one bean, replacing `RedisSocialStateStore` |
+| `Authentication` | `cosec-login`, `login` | Verify a login credential type and describe its token subject; throw to refuse. | every bean, by supported credential type |
+| `TenantSwitch` | `cosec-login`, `login.token` | Resolve memberships and target app when switching tenant/app ([Switching tenant and app](../integration/authentication.md#switching-tenant-and-app)); throw to refuse. | none: declare `SwitchTenantAuthentication(tokenVerifier, tokenFamilies, tokenRevocation, YourCredentials::class.java, yourSwitch)` as an `Authentication` bean |
+| `MembershipRefresh` | `cosec-login`, `login.token` | Refresh a user's memberships on token refresh ([Refreshing tokens](../integration/authentication.md#refreshing-tokens)). Throw `TokenVerificationException` (`401`) to refuse; other errors → `500`; `null` keeps current claims. | none: pass to `RefreshTokenAuthentication`; the starter's refresh route takes a `MembershipRefresh<RefreshTokenCredentials>` bean, or fails startup unless `cosec.jwt.session.memberships-on-refresh=from-token` is set |
 | `TokenConverter` | `cosec-login`, `login.token` | Issue tokens in another format. | one bean, replacing `JwtTokenConverter` |
-| `SocialUserPrincipalConverter` | `cosec-social`, `social` | Turn a provider's user into your principal. | one bean, replacing `DirectSocialUserPrincipalConverter` |
-| `SocialStateStore` | `cosec-spi`, `spi.social` | Keep the OAuth states social login issues somewhere other than Redis: `put` a state with its binding's hash, and `take` removes it atomically, so a state is used once. Both suspend: over a blocking client, make the calls on a dispatcher of your own. Throw when the store fails. `InMemorySocialStateStore` (same package) is one for tests and a single instance. | one bean, replacing `cosec-cocache`'s `RedisSocialStateStore` |
-| `BlacklistSource` | `cosec-runtime`, `runtime.attribute` | Say which principals, addresses and devices are blocked. | one bean, wrapped in `BlacklistAttributeProvider` |
-| `DecisionListener` | `cosec-runtime`, `runtime.event` | Observe every decision: audit, alerting, analytics. | every bean |
-| `BridgeContextContributor` | `cosec-runtime`, `runtime.event` | Carry a thread-local context (logging, tracing) into the pipeline. | every bean |
-| `ProblemRenderer` | `cosec-runtime`, `runtime.http` | Write the body of a refusal in your framework's own problem catalog ([Problem renderer](#problem-renderer)). | one bean, replacing CoSec's own body; two fail startup |
-| `Headers`, `Cookies` | `cosec-runtime`, `runtime.http` | Give the pipeline a request's headers and cookies from a transport of your own ([Pipeline outside the adapters](#pipeline-outside-the-adapters)). | none: pass them in the `HttpFacts` you give `Pipeline.evaluate` |
+| `SocialUserPrincipalConverter` | `cosec-social`, `social` | Convert a social provider's user into your principal. | one bean, replacing `DirectSocialUserPrincipalConverter` |
+| `BlacklistSource` | `cosec-runtime`, `runtime.attribute` | Report blocked principals, client IPs and devices. | one bean, wrapped in `BlacklistAttributeProvider` |
+| `DecisionListener` | `cosec-runtime`, `runtime.event` | Observe every decision (audit, alerting, analytics). | every bean |
+| `BridgeContextContributor` | `cosec-runtime`, `runtime.event` | Propagate thread-local context (logging, tracing) into the coroutine pipeline. | every bean |
+| `ProblemRenderer` | `cosec-runtime`, `runtime.http` | Render refusal bodies in your framework's problem catalog ([Problem renderer](#problem-renderer)). | one bean, replacing CoSec's body (two fail startup) |
+| `Headers`, `Cookies` | `cosec-runtime`, `runtime.http` | Provide request headers and cookies from a custom transport ([Pipeline outside the adapters](#pipeline-outside-the-adapters)). | none: passed in `HttpFacts` to `Pipeline.evaluate` |
 | `ChangeListener` | `cosec-control`, `control.audit` | Observe or gate control-plane changes. | every bean, with `cosec-control` |
-| Route maps | `cosec-document`, `document.route` | Give requests `service:verb` actions on typed resources. | `cosec.authorization.routes.location` |
+| Route maps | `cosec-document`, `document.route` | Map HTTP routes to `service:verb` actions and typed resources. | `cosec.authorization.routes.location` |
 
-Packages are under `me.ahoo.cosec`. The ports whose signatures need only the model and the contracts live in
-`cosec-spi`, with their value types and in-memory implementations (`InMemorySnapshotDocumentStore`,
-`InMemoryMembershipProvider`, `InMemoryApiKeyStore`); it depends on `cosec-model`, `cosec-api`, `cosec-annotations`
-and kotlinx-coroutines only, so an implementation of one of them needs nothing else from CoSec. A port whose signature
-carries a layer's own types stays with that layer: `DecisionListener` takes the runtime's `DecisionEvent`, and
-`ChangeListener` the control plane's events. The control plane's storage is not an extension point in 8.0: `ControlStore`
-with its records, and the shadow window ports of `spi.shadow` (`CandidateStore`, `ShadowReportSink`,
-`ShadowReportReader` and their values), are `@InternalCoSecApi`, and the starter wires the one implementation,
-`CoCacheControlStore` and `CoCacheShadowReports` on Redis ([Control store](#control-store)).
+All packages live under `me.ahoo.cosec`. Ports needing only model and contract types live in `cosec-spi` (alongside
+in-memory implementations `InMemorySnapshotDocumentStore`, `InMemoryMembershipProvider`, `InMemoryApiKeyStore`);
+layer-specific ports (`DecisionListener`, `ChangeListener`) live in their layer. Control-plane storage (`ControlStore`
+and `spi.shadow` ports) is `@InternalCoSecApi`, not an extension point ([Control store](#control-store)).
 
-Each of these interfaces carries `@CoSecSpi`: changing one, rather than implementing it, breaks every application that
-implements it ([Stability levels](#stability-levels)).
+Every interface in the table carries `@CoSecSpi`, enforced by `SpiMarkerTest`.
 
-The adapters themselves call a `RequestGate` (`cosec-runtime`): the `Pipeline`, or, on a service behind a CoSec
-gateway (`cosec.pipeline.mode=gateway`), `IdentityGate`. It is not an extension point: both build every outcome through
-`StatusMapping`, and a gate of your own would be a second decision path. The compiler holds this: implementing
-`RequestGate` requires the `@InternalCoSecApi` opt-in (`@SubclassOptInRequired`), which applications never give.
+The web adapters call `RequestGate` (`Pipeline` in enforce mode, `IdentityGate` in `gateway` mode). `RequestGate` is
+not an extension point (`@SubclassOptInRequired(InternalCoSecApi::class)`) so no custom gate can bypass `StatusMapping`.
+In the starter's login layer, `CompositeAuthentication` (`@Primary`) and `TokenCompositeAuthentication` also back off
+for user-declared beans; control-plane authorization beans are intentionally non-replaceable and fail startup if
+duplicated.
 
-Two beans of the starter's login are replaceable too, though they are not extension points: `CompositeAuthentication`,
-which the login routes use, and `TokenCompositeAuthentication`, which issues the token pair after it. Each backs off
-when the application defines a bean of the same type, so a bean of your own is the only one (the starter's
-`CompositeAuthentication` is `@Primary`, and two would be ambiguous). The control plane's authorization beans are the
-ones that are not replaceable on purpose: startup fails when another exists.
-
-To ship any of these SPI beans—or a Spring Cloud Gateway extension such as a custom `GatewayFilter` or
-`ReactorServiceInstanceLoadBalancer`—into the ready-made `cosec-gateway-server` image without rebuilding it, mount the
+To add SPI beans — or Spring Cloud Gateway extensions such as custom `GatewayFilter` or
+`ReactorServiceInstanceLoadBalancer` beans — to the pre-built `cosec-gateway-server` image without rebuilding it, mount
 extension jars via [External plugins](../operations/deployment.md#external-plugins). Gateway extensions follow the
-gateway [filter order](../integration/web.md#filter-order) and read the verified `SecurityContext` as described in
+[filter order](../integration/web.md#filter-order) and read the verified `SecurityContext` as documented in
 [Accessing the security context](../integration/web.md#accessing-the-security-context).
 
 ## Pipeline outside the adapters
 
-A transport of your own (an internal port, a WebSocket handshake, a custom server) reads the request into `HttpFacts`
-and calls `Pipeline.evaluate`, as the web adapters do. It answers an `Outcome`. A refused request has a `status`, a
-`problem` to write with `ProblemEncoder` and `headers` to set. A permitted one (`proceed`) carries the context of the
-request, `Outcome.security?.securityContext`: the `SecurityContext` your code reads, and the only kind an
-`AuthorizationChecker` accepts ([Checks in code](../integration/checks.md)):
+A custom transport (internal port, WebSocket handshake, custom server) reads the request into `HttpFacts` and calls
+`Pipeline.evaluate`. A refused `Outcome` carries `status`, `headers` and a `problem` encoded with `ProblemEncoder`; a
+permitted one (`proceed`) exposes `Outcome.security?.securityContext`, the only `SecurityContext` accepted by
+`AuthorizationChecker` ([Checks in code](../integration/checks.md)):
 
 ```kotlin
 pipeline.evaluate(facts).use { outcome ->
@@ -98,212 +87,159 @@ pipeline.evaluate(facts).use { outcome ->
     val security: SecurityContext = checkNotNull(outcome.security).securityContext
     val mayCancel = AuthorizationChecker(pipeline).check(security, "order:cancel", "order/42")
     handle(security, mayCancel)
-} // the request has ended: a check of `security` is now false (PIP-26)
+} // the request has ended: further checks of `security` return false
 ```
 
-Closing the `Outcome` ends the request (`PIP-26`): every later check of its context is `false`, as after a web
-adapter's response. Close it when the response is complete. For a response that outlives the handler (a streamed
-body, a WebSocket session after its handshake), close it from the response's completion callback, not when the
-handler returns, or the request ends while the stream is still being written and the checks it makes are `false`:
+Closing `Outcome` ends the request: every subsequent check against its `SecurityContext` returns `false`, matching web
+adapter behavior. For responses that outlive the handler (streams, WebSocket sessions), close `Outcome` in the
+connection/stream completion callback rather than on handler return:
 
 ```kotlin
 val outcome = pipeline.evaluate(facts)
 connection.onClose { outcome.close() } // completion, failure and cancellation alike
 ```
 
-Closing a refused `Outcome` does nothing, and closing twice is harmless. A transport that never closes it leaves the
-request in progress for as long as its context is held. CoSec's web adapters end the requests they bind themselves: an
-application that uses them never closes anything.
-
-The context is for that request only, like the one a web adapter binds. `Pipeline.evaluate`, `Outcome`, `HttpFacts`,
-`Headers`, `Cookies`, `ProblemEncoder` and `RequestSecurity` are stable; building the `Pipeline` without Spring is
-experimental ([Stability levels](#stability-levels)). Running the pipeline on such
-a port is how a service verifies a token it receives there, rather than calling `TokenVerifier` by hand, which skips
-the revocation check ([Verifying a token outside the pipeline](../integration/authentication.md#verifying-a-token-outside-the-pipeline)).
+Closing a refused `Outcome` or closing twice is a no-op; CoSec's web adapters close their own requests automatically.
+`Pipeline.evaluate`, `Outcome`, `HttpFacts`, `Headers`, `Cookies`, `ProblemEncoder` and `RequestSecurity` are stable;
+building a `Pipeline` without Spring is experimental ([Stability levels](#stability-levels)). Running the pipeline on
+a custom port is the right way to verify tokens there — calling `TokenVerifier` directly skips revocation checks
+([Verifying a token outside the pipeline](../integration/authentication.md#verifying-a-token-outside-the-pipeline)).
 
 ## Stability levels
 
-Every public declaration of a published module is in one of four levels. The markers are in `cosec-annotations`
-(`me.ahoo.cosec.annotations`):
+Every public declaration in a published module has one of four stability levels (`me.ahoo.cosec.annotations`):
 
-| Marker | What it promises | What you do |
+| Marker | Promise | Usage |
 |---|---|---|
-| none | Stable. From 8.0 GA on, removing or changing it is a breaking change, made only in a major release. | Use it. |
-| `@CoSecSpi` | An interface applications implement, not only call: the extension points above. Stable like the rest, and a member added in a minor release comes with a default body, so an implementation keeps compiling. | Implement it. |
-| `@ExperimentalCoSecApi` | Public, but it may change or go away in a minor release; the release notes say so. In 8.0: building a pipeline without Spring (`Pipeline.builder`, `PipelineBuilder` and its settings `PipelineSettings`, `SnapshotSettings` and `IdentityForwardingSettings`, `Pipeline.behindGateway` with `GatewayIdentitySettings`, and `awaitDocuments`); `SnapshotDocumentStore` ([Snapshot document stores](#snapshot-document-stores)); the kit's policy and pipeline tests (`PolicyTestKit` and its scenario format, `PipelineFixture`, `AttributeRequests`, `EngineOutcome`, `RequestFacts` and their exceptions); `cosec-control-sdk` (`ControlService`, `ControlClient`, `ControlCaller`, `ControlRefusedException` and its values) and `HttpControlService` (`cosec-control-http`); the evaluation trace (`me.ahoo.cosec.engine.trace`, `DecisionEvent.evaluationTrace`). | Opt in with `@OptIn(ExperimentalCoSecApi::class)`, or the compiler warns. |
-| `@InternalCoSecApi` | Public only so that CoSec's own modules can call each other. No promise: it may change in any release. Among them: the control plane's storage (`ControlStore` and its records, `control.change.*` but the values a `ChangeEvent` carries, `CoCacheControlStore`), the shadow window ports and values of `spi.shadow` with `CoCacheShadowReports`, and the social login's providers (`JustAuthProvider`). | Never use it. Opting in is required at error level, and only CoSec's own sources do. |
+| none | Stable. From 8.0 GA onward, breaking changes happen only in major releases. | Use directly. |
+| `@CoSecSpi` | Interface applications implement (the extension points above). Stable; new members in minor releases carry default implementations. | Implement it. |
+| `@ExperimentalCoSecApi` | Public, but may change or be removed in minor releases (documented in release notes). In 8.x: Spring-free pipeline building (`Pipeline.builder`, `PipelineBuilder`, `PipelineSettings`, `SnapshotSettings`, `IdentityForwardingSettings`, `Pipeline.behindGateway`, `GatewayIdentitySettings`, `awaitDocuments`); `SnapshotDocumentStore`; testkit policy/pipeline APIs (`PolicyTestKit`, `PipelineFixture`, `AttributeRequests`, `EngineOutcome`, `RequestFacts`); `cosec-control-sdk` (`ControlService`, `ControlClient`, `ControlCaller`, `ControlRefusedException`) and `HttpControlService`; evaluation trace (`me.ahoo.cosec.engine.trace`, `DecisionEvent.evaluationTrace`). | Opt in with `@OptIn(ExperimentalCoSecApi::class)`. |
+| `@InternalCoSecApi` | Public only for cross-module calls inside CoSec; no stability promise (for example, `ControlStore`, `control.change.*` except `ChangeEvent` values, `CoCacheControlStore`, `spi.shadow`, `CoCacheShadowReports`, `JustAuthProvider`). | Never use (error-level opt-in, restricted to CoSec sources). |
 
-Stable without a marker, among what an application uses most: the adapter contract (`RequestGate` to call, `HttpFacts`,
-`Headers`, `Cookies`, `Outcome`, `Problem`, `ProblemEncoder`, `ProblemRenderer`, `RequestSecurity`, `Pipeline.evaluate`);
-the kit's request contexts (`PermittedRequest`, the kit's `IdentityHeader`, and `CoSecTestBindings` for WebFlux and Web
-MVC), so a test of a handler that reads the caller needs no opt-in; `document.identity.IdentityHeader`, which writes the
-`CoSec-Identity` header a service or a service port reads; and change events (`ChangeListener`, `ChangeEvent` and the
-values it carries).
+Key stable APIs needing no opt-in: the adapter contract (`RequestGate` for callers, `HttpFacts`, `Headers`, `Cookies`,
+`Outcome`, `Problem`, `ProblemEncoder`, `ProblemRenderer`, `RequestSecurity`, `Pipeline.evaluate`); testkit request
+contexts (`PermittedRequest`, testkit `IdentityHeader`, `CoSecTestBindings`); `document.identity.IdentityHeader`; and
+change events (`ChangeListener`, `ChangeEvent` and its value types).
 
-The build keeps these promises. Every published library module stores its public ABI in a dump file,
-`api/<project>.api` in its directory (`core/spi/api/spi.api` for `cosec-spi`), and `check` runs the Kotlin Gradle
-plugin's `checkKotlinAbi`, which fails when the compiled module no longer matches its dump. `cosec-migrate` keeps no
-dump: it is a command-line tool, its contract is the command line, and its classes are not a library API. `@InternalCoSecApi` declarations are
-left out of the dumps; experimental ones are in them, so their changes show in review too. A dump lists signatures, not
-annotations, so which interfaces are SPIs is read from the sources, the API docs and this page, and `SpiMarkerTest`
-(`test/architecture`) fails when a public interface of `cosec-spi`, or a type the table above names, lacks
-`@CoSecSpi`.
-
-To change a public signature on purpose, regenerate the module's dump and commit it with the change:
+Every published library module except `cosec-migrate` stores its public ABI in `api/<project>.api` (`checkKotlinAbi`
+enforces it; `@InternalCoSecApi` is omitted, `@ExperimentalCoSecApi` is included for review visibility). Update an ABI
+dump intentionally with:
 
 ```bash
 ./gradlew :spi:updateKotlinAbi
 ```
 
-Review the dump's diff like code: an added line is a new API; a removed or changed line breaks the callers or the
-implementations of that declaration. From 8.0 GA on, a pull request that removes or changes a line of a dump is a
-breaking change and its title carries `!`
-([`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md#3-commits-and-pull-request-titles)).
-The one exception is a line of an `@ExperimentalCoSecApi` declaration: removing or changing it is not a breaking change
-and needs no `!`, and the pull request description says which experimental declarations it changes.
+Removing or changing a stable line requires `!` in the PR title
+([`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md#3-commits-and-pull-request-titles));
+changing `@ExperimentalCoSecApi` lines needs no `!` but must be called out in the PR description.
 
 ### Sets that grow
 
-Exhaustive matching over a closed set stops compiling when a minor release adds a member, and an already compiled
-binary throws `NoWhenBranchMatchedException` on the new value. So every extension treats these as open: a `when` over
-one has an `else`, and a listener or store never relies on the set being complete.
+Treat these types as open sets — always include an `else` branch in `when` expressions and accept unknown values in
+listeners, log readers and consumers:
 
-| Set | Grows by |
+| Set | May grow by |
 |---|---|
-| `AuthnResult.RejectReason` | a new reason, such as a new token check |
-| `ProblemType` | a new problem, such as `413` or `415` |
-| `Obligation` | a new kind of obligation |
-| `Cause` | a new reason a decision is Indeterminate, such as a new port that can fail; a `DecisionListener` reads it from a decision event |
-| `ChangeEvent.Kind` | a new kind of change event |
-| `OutcomeSummary.Reason` | a new reason an outcome was answered, such as the refusal of a new kind of obligation |
-| `DecisionEvent.Kind` | a new kind of request end, such as a new stage that can refuse before a decision |
-| `StatementRef`, `BindingRef` | a new kind of rule that decides, or a new way a policy comes to apply to a request |
-| `AuditDecision`, `AuditReasonCode`, `AuditEventKind`, `AuditVia` | with the sets they are written from: `AuditDecision` from `OutcomeSummary.Reason`, `AuditReasonCode` from it, `AuthnResult.RejectReason` and `Cause`, `AuditEventKind` from `DecisionEvent.Kind`, `AuditVia` from `BindingRef`. An `AuditEventSink`, a log reader or a Kafka consumer accepts a value it does not know |
-| `Escalation.Reason` | a new reason a change needs a second person; a reader of an older release reads one it does not know as `UNKNOWN` |
+| `AuthnResult.RejectReason` | new credential rejection reasons |
+| `ProblemType` | new problem types (for example, `413` or `415`) |
+| `Obligation` | new post-Permit obligation kinds |
+| `Cause` | new `Indeterminate` causes |
+| `ChangeEvent.Kind` | new control-plane lifecycle event kinds |
+| `OutcomeSummary.Reason` | new outcome reasons (such as new obligation refusals) |
+| `DecisionEvent.Kind` | new request-termination kinds |
+| `StatementRef`, `BindingRef` | new deciding rule or binding sources |
+| `AuditDecision`, `AuditReasonCode`, `AuditEventKind`, `AuditVia` | new values mirroring the sets above |
+| `Escalation.Reason` | new escalation reasons (older readers map unknown values to `UNKNOWN`) |
 
-A set not listed here does not gain a member after 8.0 GA. A public `data class` is only ever a value that cannot
-grow, a record with a fixed shape (`PublicApiStabilityTest` reads the reviewed list); a record that can grow is a plain
-class, so a new field is a new constructor. The decision values (`Decision`, `Cause`, `Obligation`, `ViewVersion`) are
-plain classes for that reason: no `copy`, no destructuring.
+Public `data class` types are restricted to fixed-shape values (`PublicApiStabilityTest.REVIEWED_VALUES`); extensible
+types (`Decision`, `Cause`, `Obligation`, `ViewVersion`, `ChangeEvent` values) are plain final classes so new fields
+are added via secondary constructors without breaking `copy` or destructuring.
 
 ## Rules every extension follows
 
-The pipeline calls every SPI on the request path, often on a Netty event loop. The login contracts run on your login
-endpoint, on the same threads. Every SPI here follows the same contract:
+Data-plane SPIs run on the request path (often on a Netty event loop); login contracts run on your login endpoints:
 
-- **Never block the calling thread.** The SPIs are `suspend` functions (the snapshot store returns
-  `CompletableFuture`s). A suspending client is fine. An implementation over a blocking client (JDBC, a blocking HTTP
-  client) moves the call to its own bounded executor with `runInterruptible(myDispatcher) { ... }`, sized for that
-  dependency: `Dispatchers.IO.limitedParallelism(n)` or an executor of your own, as `JustAuthProvider` does. A bare
-  `Dispatchers.IO` is shared with everything else in the process, and `RuntimeBoundaryTest` forbids it in `cosec-runtime`.
-- **Stop when cancelled.** Timeouts are cooperative: at an SPI's timeout, or at `cosec.pipeline.timeout`, the pipeline
-  cancels the call and waits for it to return before it answers `503`. `withContext(myDispatcher)` cannot stop a
-  blocking call, so a JDBC query that hangs for 30 seconds holds the request for 30 seconds, not for its 300 ms
-  timeout, and on WebMvc it holds a request thread too. `runInterruptible` interrupts the thread on cancellation;
-  give the client its own timeouts as well (a JDBC query timeout, an HTTP read timeout) for calls that ignore
-  interruption.
-- **Report failure by throwing.** Never answer "nothing" for a lookup that failed: an empty membership list, a missing
-  attribute or "not revoked" can each turn a deny into a permit. The pipeline turns a thrown exception or a timeout into
-  `Indeterminate`, which answers `503` unless a DENY matches.
-- **Answer ids that are text.** An id an SPI gives (a principal, a tenant, a credential id, a role, a space, a policy
-  id) must not hold an unpaired UTF-16 surrogate: a Redis key would hold `?` in its place and share another id's key
-  (`IDN-10`). `AuthenticatedPrincipal` and `ApiKey` refuse one when made, so an authenticator or an API key store
-  that gives one throws, and a `MembershipProvider` answer with one fails: each is a `503`. `Identifiers.isWellFormed`
-  (`cosec-model`) is the test; `Identifiers.printable` writes an id into an exception message or a log line without
-  letting it forge a line.
-- **Name someone.** A principal id is never blank, empty or white space only (`IDN-38`): `PrincipalId` refuses one
-  when made, so an authenticator that gives one throws, which the pipeline answers `503`, as above. Report a credential
-  that names no one as `Rejected` instead, so the client is told its credential is invalid. Ids are not trimmed:
-  `" alice "` is an id of its own.
-- **Do not catch cancellation.** A client that goes away cancels the request's coroutine. Rethrow
-  `CancellationException`, and do not use `runCatching` around a suspending call.
-- **Keep it cheap.** Each call has a timeout (see [Configuration](../operations/configuration.md)); the whole request
-  has `cosec.pipeline.timeout`. A local answer that does not suspend costs no thread switch and no timer.
+- **Never block the calling thread.** SPIs are `suspend` functions (`SnapshotDocumentStore` returns
+  `CompletableFuture`). Wrap blocking clients (JDBC, blocking HTTP) with `runInterruptible(myDispatcher) { ... }` on a
+  dedicated bounded dispatcher (`Dispatchers.IO.limitedParallelism(n)` or your own executor, as `JustAuthProvider`
+  does) — never bare `Dispatchers.IO`.
+- **Stop when cancelled.** Timeouts are cooperative: the pipeline cancels the coroutine and waits for it to return
+  before answering `503`. `withContext` cannot interrupt blocking I/O; use `runInterruptible` plus client-level query
+  and socket timeouts.
+- **Report failures by throwing.** Never return "empty" or "not revoked" on lookup failure — that can turn a Deny into
+  a Permit. Thrown exceptions and timeouts become `Indeterminate` (`503` unless a DENY matches).
+- **Return well-formed, non-blank ids.** No id (principal, tenant, credential, role, space, policy) may contain an
+  unpaired UTF-16 surrogate (which would collide as `?` in Redis keys), and principal ids must never be blank
+  (`AuthenticatedPrincipal`, `ApiKey` and `PrincipalId` reject invalid ids with exceptions → `503`). Return `Rejected`
+  when a credential names no principal. Ids are never trimmed (`" alice "` is distinct from `"alice"`). Use
+  `Identifiers.isWellFormed` and `Identifiers.printable` (`cosec-model`).
+- **Never swallow cancellation.** Always rethrow `CancellationException` and avoid `runCatching` around suspending
+  calls.
+- **Keep hot calls cheap.** Each call has a stage budget within `cosec.pipeline.timeout`; non-suspending local hits
+  incur no thread switch or timer.
 
 ## Authenticators
 
-`Authenticator` turns a request's credentials (`Credentials.token`, `Credentials.apiKey`) into an `AuthnResult`:
+`Authenticator` turns `Credentials` (`token`, `apiKey`) into an `AuthnResult`:
 
-| Result | When | What happens |
+| Result | When | Effect |
 |---|---|---|
-| `Authenticated(principal, method)` | The credential is valid. | The request is evaluated as that principal; `method`, an `Identity.Method` (`JWT`, `API_KEY` or a name of your own), goes to audit. |
-| `Anonymous` | No credential. | The request is evaluated as the anonymous principal. |
-| `Rejected(reason)` | The credential is invalid, expired or revoked. | The request is evaluated as anonymous; a deny answers `401` with that reason. |
-| `Unavailable(cause)` | A dependency failed. | `503`. A thrown exception is treated the same way. |
+| `Authenticated(principal, method)` | Valid credential. | Evaluated as `principal`; `method` (`Identity.Method`: `JWT`, `API_KEY` or custom) goes to audit. |
+| `Anonymous` | No credential. | Evaluated as anonymous. |
+| `Rejected(reason)` | Invalid, expired or revoked credential. | Evaluated as anonymous; Deny answers `401` with `reason`. |
+| `Unavailable(cause)` | Dependency failed. | `503` (same for thrown exceptions). |
 
-An `AuthenticatedPrincipal` names its id, tenant, app (the app its credential declares, [Apps](../integration/authentication.md#apps); left out, none), membership source (the token's claims, or the
-[membership provider](#memberships)), attributes and `credential`. Conditions read the attributes as
-`subject.attributes.<name>`. The principal keeps a read-only view of the map you hand over, with no copy, and every
-further check of the request decides on it: do not change the map afterwards, and put only immutable values in it
-(strings, booleans, numbers, and immutable lists and maps of them). `credential` (`Identity.Credential`: its method, its kind, the credential's id and
-its expiry, never its value) is what a gateway forwards with the identity: on a gateway, a principal without one is
-permitted but forwarded to no backend as authenticated, and one whose credential has no expiry fails the request with
-`500`.
+`AuthenticatedPrincipal` carries `id`, `tenant`, `app` ([Apps](../integration/authentication.md#apps), optional),
+membership source, `attributes` (`subject.attributes.<name>`) and `credential`. Do not mutate the attributes map after
+handing it over; store only immutable values (strings, booleans, numbers, immutable lists/maps). `credential`
+(`Identity.Credential`: `method`, `kind`, `id`, `expiresAt` — never the secret) is what gateways forward: without it, a
+permitted request is not forwarded as authenticated; without `expiresAt`, the gateway answers `500`.
 
-**Every credential declares whose it is** (`IDN-44`): `Identity.Credential.Kind.PERSON` or `WORKLOAD`, a required
-parameter with no default, so your authenticator chooses for each credential it makes. A workload's never approves a
-change, is never the control plane's trust root and has no break-glass; a person's may, as the policies grant. Declare
-a machine client's credential (client credentials, mTLS, a service account) a workload's, and a person's sign-in (SSO,
-SAML, LDAP) a person's. The method, `Identity.Method("ldap")` or any name, is a label for audit and decides nothing. A
-credential named `API_KEY` or `SERVICE` is a workload's by construction: declaring it a person's is refused
-(`IllegalArgumentException`). A principal with no credential is a workload.
+**Credential kind, workloads, approvals and break-glass:**
 
-Whether [break-glass](../guide/security-model.md#break-glass) bindings apply is decided by provenance and kind: only a
-token CoSec's own `JwtTokenVerifier` verified, and read as a person's (`cosec.kind`, `IDN-46`), gets them, through
-`TokenAuthenticator`. A principal your authenticator
-returns, with a credential of its own method (such as `Identity.Method("ldap")`) or none, never gets break-glass, and
-nor does a token a `TokenVerifier` of your own accepts, even through `TokenAuthenticator` (its credential is then named
-after the authenticator's `method`, `token` by default). The method `JWT` is reserved for CoSec's token, and break-glass
-for a person's: an `AuthenticatedPrincipal` you construct with it is refused (`IllegalArgumentException`, a `503`), so
-no authenticator can pass for CoSec's token by its name (`BRK-8`).
+- Every `Identity.Credential` requires `Kind.PERSON` or `Kind.WORKLOAD` (no default). `method` (such as
+  `Identity.Method("ldap")` or `Identity.Method("oauth-client")`) is an audit label only and never decides trust.
+- `WORKLOAD` credentials (including `API_KEY`, `SERVICE` — which reject `Kind.PERSON` with `IllegalArgumentException`
+  — and principals with no credential) can never approve changes, act as control-plane trust root, or use break-glass.
+  Mark machine clients (client credentials, mTLS, service accounts) as `Kind.WORKLOAD`, and never grant them
+  `cosec:approve` or `cosec:platform-admin`.
+- [Break-glass](../guide/security-model.md#break-glass) applies strictly to `Kind.PERSON` tokens verified by CoSec's
+  `JwtTokenVerifier` through `TokenAuthenticator`. `Identity.Method.JWT` is reserved: constructing an
+  `AuthenticatedPrincipal` with `JWT` throws `IllegalArgumentException` (`503`).
+- Control-plane approvals record `credential.id` (approvals without one do not count). Principals built by custom
+  authenticators lack `issuedAt`, so any `subjectRevokedBefore` invalidates their approvals.
 
-The control plane reads two more facts of the principal for approvals ([Testing policies](../policies/testing.md#approval)).
-`workload` (`IDN-34`, `IDN-44`): true when the principal's credential is not a person's (its kind is anything but
-`PERSON`), when it has no credential, and for an API key CoSec's API key authenticator proved; a workload never
-approves and is never the trust root. Its method decides nothing (above): a machine client your authenticator proves
-under a method of its own (`oauth-client`, say) is a workload once its credential says `Kind.WORKLOAD`, however it is
-named, and a person's sign-in is a person's under any name. An authenticator of workloads builds
-`Identity.Credential(Identity.Method("oauth-client"), Identity.Credential.Kind.WORKLOAD, id, expiresAt)` (or
-`Identity.Method.SERVICE`) in the principal it makes, and gives it neither `cosec:approve` nor `cosec:platform-admin`
-(DR1-C-3). The credential's id: an approval records
-it, and one without an id does not count. A principal you construct has no `issuedAt`, so any revocation of its
-tokens (`subjectRevokedBefore`) takes its approvals back.
+An authenticator receives the token (from `Authorization`, plus query/cookie when `cosec.pipeline.allow-query-token` or
+`allow-cookie-token` is enabled) and API key (`cosec.pipeline.api-key-header`).
 
-An authenticator sees only what the pipeline reads as credentials: the token (the `Authorization` header, else the query
-parameter when `cosec.pipeline.allow-query-token` is on, else the cookie when `cosec.pipeline.allow-cookie-token` is on)
-and the API key header
-(`cosec.pipeline.api-key-header`).
-
-The starter's default is a `CompositeAuthenticator`: a request with an API key is judged by the API key authenticator
-alone (when `cosec.api-key.enabled`), any other request by the JWT `TokenAuthenticator`. **Your `Authenticator` bean
-replaces all of it, and with it every `cosec.authentication.revocation.*` setting**: the starter hands those to the
-`TokenAuthenticator` it builds. A `TokenAuthenticator` you build states whether it accepts a token while its revocations
-cannot be read, `acceptUnavailableRevocations`, a required parameter with no default (`PIP-7`), and takes the
-constructor's skew of 5 seconds unless you pass the operator's. To accept another token format and keep the built-in
-ones, build them yourself, take each setting from where the starter does, and delegate:
+The starter wires `CompositeAuthenticator` (`ApiKeyAuthenticator` when `cosec.api-key.enabled` and an API key is
+present, else JWT `TokenAuthenticator`). **Declaring your own `Authenticator` bean replaces the entire composite and
+bypasses `cosec.authentication.revocation.*` wiring.** `TokenAuthenticator` requires `acceptUnavailableRevocations`
+explicitly (no default) and defaults skew to 5 s. To support an extra token format while preserving built-in JWT, API
+key and revocation settings, compose and delegate:
 
 ```kotlin
 @Bean
 fun cosecAuthenticator(
-    signing: JwtSigning,                       // the starter's key, from cosec.jwt
-    verifier: ObjectProvider<TokenVerifier>,   // your own verifier, if you registered one; the starter prefers it
-    tokenStore: TokenStore,                    // cosec-cocache's store: its `reader` is the starter's revocation reader
-    unchecked: UncheckedRevocations,           // the starter's counter of tokens accepted without a revocation check
-    keys: ApiKeyReader,                        // the Redis keys' reader; with the in-memory store, InMemoryApiKeyStore.reader
+    signing: JwtSigning,                       // starter's signing key from cosec.jwt
+    verifier: ObjectProvider<TokenVerifier>,   // custom TokenVerifier if registered
+    tokenStore: TokenStore,                    // cosec-cocache store whose `reader` checks revocations
+    unchecked: UncheckedRevocations,           // counter for tokens accepted while revocation store is down
+    keys: ApiKeyReader,                        // Redis reader, or InMemoryApiKeyStore.reader
     @Value("\${cosec.authentication.revocation.skew:5s}") skew: Duration,
     @Value("\${cosec.authentication.revocation.fail-closed:false}") failClosed: Boolean,
 ): Authenticator {
     val builtIn = CompositeAuthenticator(
         TokenAuthenticator(
             verifier.getIfAvailable { JwtTokenVerifier(signing, skew) },
-            (tokenStore as CoCacheTokenStore).reader,   // a RevocationReader bean of your own, if you have one
-            acceptUnavailableRevocations = !failClosed,  // required: true accepts a token while revocations cannot be read
+            (tokenStore as CoCacheTokenStore).reader,   // or your own RevocationReader bean
+            acceptUnavailableRevocations = !failClosed,  // required: honors operator fail-closed setting
             revocationSkew = skew,
             unchecked = unchecked,
         ),
         ApiKeyAuthenticator(keys),
     )
-    val sessions = SessionTokenAuthenticator() // your own Authenticator for "Session ..." tokens
+    val sessions = SessionTokenAuthenticator() // custom Authenticator for "Session ..." tokens
     return Authenticator { credentials ->
         if (credentials.token?.startsWith("Session ") == true) {
             sessions.authenticate(credentials)
@@ -314,64 +250,48 @@ fun cosecAuthenticator(
 }
 ```
 
-The recipe reads the operator's `cosec.authentication.revocation.fail-closed`, so the authenticator you build decides as
-the starter's would: a constant `true` would accept tokens during a revocation-store outage on a deployment whose
-operator chose to refuse them, and nothing would log it. Keep the three settings, or the revocation hardening is lost
-([the exception](../guide/security-model.md#the-two-documented-exceptions)).
+Keep all three revocation settings wired: hardcoding `acceptUnavailableRevocations = true` silently overrides an
+operator's `fail-closed: true` choice ([documented exceptions](../guide/security-model.md#the-two-documented-exceptions)).
 
-A `TokenVerifier` of your own returns a `VerifiedToken` (`me.ahoo.cosec.spi.token`), an immutable value built from the
-claims it verified: `id`, `principal`, `tenant`, `app` (the token's `aud`), `kind`, `roles`, `policies`, `attributes`, its
-times and membership marker. `kind` is required, with no default (`IDN-46`): whose the token is, as your verifier reads
-it from the token's claims, a client-credentials token a workload's, say. The credential `TokenAuthenticator` makes of
-it is of that kind, so a workload's token never approves a change and is never the trust root; where the token does not
-say, declare `WORKLOAD`, the kind that can do less. CoSec's own verifier reads `cosec.kind`: `person` is a person's,
-and a token without the claim or with any other value a workload's, never refused. Its constructor throws `TokenVerificationException` for claims that no token may carry (an id
-beginning with `(`, a blank subject, an empty tenant, an unpaired surrogate, an impossible app), so `verify` refuses them whichever
-verifier read them.
+**Custom `TokenVerifier` rules:**
 
-A token's JWS `crit` header lists the header parameters a reader must understand to read the token at all (RFC 7515
-§4.1.11, `IDN-47`). Your verifier refuses a token whose `crit` names anything it does not understand: once the
-signature is verified, it throws `TokenNotUnderstoodException`, which the pipeline answers `503` `unavailable` (no
-refusal of the token: the verifier is older than the issuer), and for a malformed `crit` it throws
-`TokenVerificationException`. A JWT library may not do this for you: `java-jwt` ignores `crit`. One that does refuses
-with its own error: catch it and throw `TokenNotUnderstoodException`, never `TokenVerificationException`, so the token is
-answered as unavailable (`503`) and a client keeps its session, not as invalid (`401`). An endpoint of yours that
-verifies a token itself (a refresh, a logout) answers `TokenNotUnderstoodException` with `503` alike. CoSec's own
-verifier understands no critical parameter in 8.0.
+- Pure computation only (no I/O or blocking). Revocation is never checked here — `TokenAuthenticator`,
+  `RefreshTokenAuthentication` and `TokenRevoker` check it via `TokenRevocation` and `RevocationReader`.
+- Return an immutable `VerifiedToken` (`me.ahoo.cosec.spi.token`) with required `kind` (default to `WORKLOAD` when the
+  token does not prove a person; CoSec's verifier reads `cosec.kind`, treating anything other than `person` as
+  `WORKLOAD`). Invalid claims (id starting with `(`, blank subject, empty tenant, unpaired surrogate, invalid app)
+  throw `TokenVerificationException`.
+- Reject tokens with an `act` delegation claim: throw `DelegationUnsupportedException` (or return
+  `AuthnResult.Rejected(DELEGATION_UNSUPPORTED)` from a custom `Authenticator`).
+- Enforce JWS `crit` (RFC 7515 §4.1.11) after verifying the signature: throw `TokenNotUnderstoodException` (`503`
+  `unavailable`, preserving the client's session) for unknown critical header parameters, and
+  `TokenVerificationException` (`401`) for malformed `crit`. Note that `java-jwt` ignores `crit`; wrap libraries that
+  reject `crit` with their own exception into `TokenNotUnderstoodException`, and map it to `503` on custom refresh or
+  logout endpoints too. CoSec's own verifier understands no critical parameters in 8.x.
 
-A `TokenVerifier` is pure computation by contract: no I/O and nothing that blocks, since the pipeline calls it on the
-request's thread. Whether a token was revoked is not its question: `TokenAuthenticator`, refresh
-(`RefreshTokenAuthentication`) and `TokenRevoker` read it through the suspending `RevocationReader`, all with one
-judgement, `TokenRevocation`. Only CoSec's own verifier's tokens may use break-glass. A token with an `act` claim must never become a principal
-(`IDN-4`): a `TokenVerifier` of your own throws `DelegationUnsupportedException` for it, which `TokenAuthenticator`
-turns into a `token-invalid` refusal, and an `Authenticator` of your own that reads tokens itself returns
-`AuthnResult.Rejected(DELEGATION_UNSUPPORTED)` instead of a principal for its `sub`. How tokens, claims and memberships work for
-users is in [Authentication](../integration/authentication.md).
+See [Authentication](../integration/authentication.md) for user-facing token and claim semantics.
 
 ## Credentials and revocation
 
 | Extension point | Contract |
 |---|---|
-| `TokenStore` | The write side of revocation, called by CoSec's own `TokenRevoker`, never by your code: `revoke(tokenId, ttl)` takes a token's `jti` (`VerifiedToken.id`), never the token, so `revoke(accessToken, ttl)` writes a key named after a live credential and revokes nothing. An application logs a user out, or revokes a principal, through `TokenRevoker` ([Logout and revocation](../integration/authentication.md#logout-and-revocation)). The store's methods are `revoke(tokenId, ttl)`, `revokeSubject(tenant, principal, issuedBefore, ttl)`, both suspending and non-blocking. An entry must outlive the refresh token it revokes. A store that cannot revoke every token of a principal throws from `revokeSubject`, so an emergency revocation never silently does nothing. |
-| `TokenFamilyStore` | The sessions of refresh tokens ([Sessions](../integration/authentication.md#sessions)): `create`, `read`, and `replace` a family only over the version read, atomically across instances. A failed read or an unconfirmed write throws. Read and written on login, refresh and logout only. A family's `expiresAt` is an upper bound: drop a record once it can no longer refresh, as CoSec's stores do after the refresh token validity. Keep `TokenFamilyStore.SESSIONS_PER_PRINCIPAL` sessions per principal and tenant, those that began last: `create` of one more deletes the earliest (`IDN-35`). Save every member of a family, `root` included: a switch reads it back and is refused without it (`IDN-36`). |
-| `RevocationReader` | The read side, called on every authenticated request: `isRevoked(tokenId)`, `subjectRevokedBefore(tenant, principal)`. Both suspend and must not block. Each must answer or fail within its own bound, throwing `RevocationUnavailableException` when the store cannot be read in time: CoSec gives your reader no budget but the authenticator's, and a read that never ends makes the request `503` at the authentication timeout (20 % of `cosec.pipeline.timeout`), whatever `cosec.authentication.revocation.fail-closed` says. CoSec's own reader bounds each read with the revocation read timeout (30 % of the authentication timeout). |
-| `ApiKeyReader` | `findByHash(hash): ApiKey?`, suspending. Return null for an unknown key; throw when the lookup fails (the request answers `503`). |
+| `TokenStore` | Write side of revocation, called by `TokenRevoker` (never directly by app code): `revoke(tokenId, ttl)` takes `jti` (`VerifiedToken.id`), never the raw token string, and `revokeSubject(tenant, principal, issuedBefore, ttl)` revokes all tokens issued before a timestamp. Both suspend and must not block. Entries must outlive the refresh token they revoke. Throw from `revokeSubject` if subject-wide revocation is unsupported. |
+| `TokenFamilyStore` | Refresh-token sessions ([Sessions](../integration/authentication.md#sessions)): `create`, `read`, and compare-and-swap `replace` (atomic across instances). Used only on login, refresh and logout; throw on read failure or unconfirmed write. `expiresAt` is an upper bound (entries may expire once refresh validity lapses). Keep the most recent `TokenFamilyStore.SESSIONS_PER_PRINCIPAL` (64) sessions per `(tenant, principal)` by evicting the earliest on `create`. Always persist `root` so switched sessions remain tied to their login session. |
+| `RevocationReader` | Read side called on every authenticated request: suspending `isRevoked(tokenId)` and `subjectRevokedBefore(tenant, principal)`. Bound each read yourself and throw `RevocationUnavailableException` on timeout/unavailability — CoSec applies only the authentication timeout (20 % of `cosec.pipeline.timeout`), which always returns `503` regardless of `fail-closed`. CoSec's own reader budgets 30 % of the authentication timeout per read. |
+| `ApiKeyReader` | Suspending `findByHash(hash): ApiKey?`. Return `null` for unknown keys; throw on lookup failure (`503`). |
 
-With `cosec-cocache`, the starter wires `CoCacheTokenStore` and its reader. Without it, JWT fails startup unless you
-register a `TokenStore` and a `RevocationReader` (or set `cosec.jwt.enabled=false`). Registering
-`RevocationReader.NONE` is an explicit choice to revoke nothing.
+With `cosec-cocache`, the starter wires `CoCacheTokenStore` and its reader. Without it, JWT requires custom
+`TokenStore` and `RevocationReader` beans (or `cosec.jwt.enabled=false`). Registering `RevocationReader.NONE`
+explicitly disables revocation checks.
 
-A `RevocationReader` reports what it knows: when its store cannot be read, it throws `RevocationUnavailableException`,
-never "not revoked". What that means is the caller's: `TokenAuthenticator`, verifying a request's token, lets the token
-through, one of the two documented exceptions to failing closed; refresh, which issues a token, fails (`IDN-14`). Anything
-else a `RevocationReader` throws answers `503`. The exceptions are listed in the
-[security model](../guide/security-model.md).
+`RevocationReader` throws `RevocationUnavailableException` (never "not revoked") when its store is unreachable; callers
+decide how to handle it (`TokenAuthenticator` allows request verification unless `fail-closed: true`; refresh fails;
+any other exception answers `503`; [Security model](../guide/security-model.md#the-two-documented-exceptions)).
 
 ## Memberships
 
-A token carries a principal's roles and attached policies as claims, or, when they change often or do not fit, the
-provider marker instead. An API key never carries them (RFC 0009 §4). For those principals the pipeline asks the
-`MembershipProvider`:
+Tokens carry roles and attached policies as claims, or carry a provider marker when they change often or exceed token
+size; API keys always use `MembershipProvider`:
 
 ```kotlin
 fun interface MembershipProvider {
@@ -379,42 +299,34 @@ fun interface MembershipProvider {
 }
 ```
 
-- Answer `MembershipAnswer.Known(Memberships(Memberships.Source.PROVIDER, roles, attachments))`: roles by space
-  (`SpaceId.DEFAULT` for the default space) and attached policy ids, in order. Any other source is rejected.
-- Answer `MembershipAnswer.Unknown` for a principal you do not know, and memberships with `active = false` for one that
-  is deactivated: the credential is then refused (`token-invalid`), as if its authenticator had rejected it (`IDN-3`).
-  Do not answer empty memberships for an unknown principal: that is a known principal with no roles, and its API keys
-  would keep working. A sealed answer, so that a provider has to say which it means.
-- Throw when the lookup fails. A failure, a timeout (the membership timeout, 10 % of `cosec.pipeline.timeout`) or a missing provider
-  makes the request `503`, never "unknown" and never "no roles": no roles would also mean that no DENY bound to a role
-  applies.
-- An API key's cap (`MembershipSource.Provider.cap`) is applied by the pipeline's `MembershipResolver`, after your
-  answer: answer the principal's memberships, never a key's.
+- Return `MembershipAnswer.Known(Memberships(Memberships.Source.PROVIDER, roles, attachments))` with roles keyed by
+  space (`SpaceId.DEFAULT` for default space) and attachments in order.
+- Return `MembershipAnswer.Unknown` for unknown principals, and `active = false` for deactivated ones (both reject the
+  credential as `token-invalid`). Never return empty memberships for an unknown principal — that would keep its API
+  keys valid.
+- Throw on lookup failure. Failure, timeout (10 % of `cosec.pipeline.timeout`) or a missing provider answers `503`,
+  never "no roles" (which would skip role-bound DENYs).
+- Return the principal's full memberships; `MembershipResolver` applies any API key role cap afterwards.
 
-`InMemoryMembershipProvider` (`cosec-spi`) is for tests; it answers `Unknown` for a principal it was not given.
-`CoCacheMembershipProvider` (`cosec-cocache`) keeps what your `MembershipLoader` answers in each instance's memory,
-never in Redis, so each instance asks your loader for the principals it serves (`MEM-5`); `MembershipLoader.load` follows the same contract, `Unknown` is not cached, and a load that takes longer
-than its fill timeout (in the starter the membership timeout, 10 % of `cosec.pipeline.timeout`) fails, so that the next request
-retries. Call its `invalidate`
-when a principal's memberships change. The starter registers `CoCacheMembershipProvider` when you declare a
-`MembershipLoader` bean and no `MembershipProvider`; otherwise declare the one you want as a bean. With API keys on,
-one is required (`IDN-6`).
+`InMemoryMembershipProvider` (`cosec-spi`) is for tests. `CoCacheMembershipProvider` (`cosec-cocache`) caches
+`MembershipLoader` results strictly in each instance's memory (never Redis), does not cache `Unknown`, fails loads
+exceeding the membership timeout (10 % of `cosec.pipeline.timeout`), and exposes `invalidate`. Declare either a
+`MembershipProvider` or a `MembershipLoader` bean (required when API keys are enabled).
 
 ## External attributes
 
-Conditions read the request, the principal and the scope directly. Anything else (a department from a directory, a risk
-score, the client's region) comes from an `AttributeProvider`:
+Conditions read request, principal and scope attributes directly; everything else comes from `AttributeProvider` beans:
 
 ```kotlin
 @Component
 class DirectoryAttributeProvider(private val directory: DirectoryClient) : AttributeProvider {
     override val attributes = listOf(AttributeDeclaration("ext.directory.department", AttributeType.STRING))
 
-    override val timeout: Duration = Duration.ofMillis(200) // java.time; null uses the attribute timeout (6 % of cosec.pipeline.timeout)
+    override val timeout: Duration = Duration.ofMillis(200) // java.time; null uses 6 % of cosec.pipeline.timeout
 
     override suspend fun fetch(request: AttributeRequest, names: Set<String>): Map<String, Any> {
         if (!request.subject.authenticated) {
-            return emptyMap() // absent: a comparison with it is false
+            return emptyMap() // absent: comparisons evaluate to false
         }
         val department = directory.departmentOf(request.tenant.value, request.subject.id) // suspends, throws on failure
         return if (department == null) emptyMap() else mapOf("ext.directory.department" to department)
@@ -426,38 +338,33 @@ class DirectoryAttributeProvider(private val directory: DirectoryClient) : Attri
 { "eq": ["ext.directory.department", "finance"] }
 ```
 
-- **Declare every attribute** as `ext.<provider>.<name>` with its type: `STRING`, `BOOL`, `STRING_SET` or `IP`. Each
-  path is declared once across all providers. The declarations form the attribute catalog that documents compile
-  against: a policy that reads an `ext.` path nobody declares does not compile. A platform document may also declare
-  the catalog, so the control plane and every instance agree.
-- **Register the same providers on every host.** The control plane checks a change against the platform's
-  declarations and its own host's providers, and every instance compiles against its own. A provider missing on one
-  instance makes a change it reads fail there: the instance reports `CANDIDATE_ERROR` and blocks the shadow window
-  ([Deploying the gateway server](../operations/deployment.md#before-the-first-request)).
-- **Values.** Return values by path, of the declared type: a `String`, a `Boolean`, a `Set<String>`, or for `IP` an
-  `IpAddress` (`cosec-model`; `IpAddress.parse` reads one from text). A path left out is *absent*. A value of the wrong
-  type, a thrown exception or a timeout makes the attributes asked for *unavailable*, and each statement that reads them follows
-  its `onMissing` setting ([Policy language](../policies/language.md)).
-- **Stages.** A stage-B attribute (the default) is fetched only when the engine's plan says this request could read it,
-  after the scope is resolved. A stage-A attribute is fetched on every request, before the scope, together with the
-  memberships. Use stage A only for attributes that decide what is loaded, as the blacklist does. An
-  `AuthorizationChecker` check asks for what its own action and resource can read, in both stages: a stage-A provider
-  is asked again then, still without the scope.
-- **What a provider sees.** `AttributeRequest` holds the tenant, the subject, the resolved scope (null in stage A), the action,
-  the resource, the client address, the request id and the device id, never another attribute's value.
+- **Declarations:** declare every `ext.<provider>.<name>` path once across all providers with type `STRING`, `BOOL`,
+  `STRING_SET` or `IP`. Policies referencing undeclared paths fail compilation. Platform documents may also declare
+  the catalog.
+- **Consistency across hosts:** register identical providers on the control-plane host and every data-plane instance;
+  a missing provider on any instance causes `CANDIDATE_ERROR` and blocks shadow windows
+  ([Deployment](../operations/deployment.md#before-the-first-request)).
+- **Return values:** return `String`, `Boolean`, `Set<String>` or `IpAddress` (`cosec-model`, `IpAddress.parse`).
+  Omitted keys are *absent*; wrong types, thrown exceptions or timeouts make requested paths *unavailable*, handled per
+  statement `onMissing` ([Policy language](../policies/language.md)).
+- **Stages:** stage-B attributes (default) are fetched only when `Engine.plan` says candidate rules may read them,
+  after scope resolution. Stage-A attributes run on every request alongside memberships before scope resolution (use
+  only for gating what is loaded, like the blacklist). `AuthorizationChecker` fetches planned attributes from both
+  stages (stage-A still runs without scope).
+- **Inputs:** `AttributeRequest` carries tenant, subject, scope (`null` in stage A), action, resource, client IP,
+  request id and device id — never other attributes.
 
-**Testing a provider.** `AttributeRequests` (`cosec-testkit`, `@ExperimentalCoSecApi`) builds the request a provider
-is asked with. Only the pipeline constructs a resolved scope, so the kit resolves it with the pipeline's own resolver,
-from the principal's roles, the space the request selects and the host's app:
+**Testing a provider.** Use `AttributeRequests` (`cosec-testkit`, `@ExperimentalCoSecApi`) so scopes are built through
+the pipeline's own `ScopeResolver` (`AttributeRequests.beforeScope` for stage A; invalid scopes throw):
 
 ```kotlin
-@OptIn(ExperimentalCoSecApi::class) // AttributeRequests is experimental, like the rest of the kit but its request contexts
+@OptIn(ExperimentalCoSecApi::class)
 class DirectoryAttributeProviderTest {
     private val provider = DirectoryAttributeProvider(FakeDirectory(mapOf("acme/alice" to "finance")))
     private val alice = PipelineFixture.Principal("alice", tenant = "acme", roles = setOf("reader"))
 
     @Test
-    // <Unit>: JUnit skips, without a word, a test method that returns a value
+    // <Unit>: JUnit silently skips test methods that return a value
     fun `reads the department of the principal`() = runBlocking<Unit> {
         val request = AttributeRequests.of(Action("order", "read"), Resource("order", "7", emptyMap()), alice)
         val values = provider.fetch(request, setOf("ext.directory.department"))
@@ -466,32 +373,25 @@ class DirectoryAttributeProviderTest {
 }
 ```
 
-`AttributeRequests.beforeScope` is the request of stage A, without a scope. A scope the pipeline would reject (a space
-the principal has no role in, another app than the host's) throws: no stage-B provider is ever asked with one.
-
-**The blacklist** is a stage-A provider: `BlacklistAttributeProvider(source)` declares `ext.blacklist.principal`,
-`ext.blacklist.ip` and `ext.blacklist.device`, and a request one of them blocks meets the built-in DENY
-`cosec:blacklist`. Implement `BlacklistSource.contains(kind, value)` over your store (principals are
-`<tenant>:<principal id>`; an address is asked for in its canonical form, `2001:db8::1` for any spelling of it and
-`192.0.2.1` for `::ffff:192.0.2.1`, so keep blocked addresses in that form), or use `InMemoryBlacklistSource`, which
-keeps them so, and declare the source as a bean: the starter wraps it in
-a `BlacklistAttributeProvider`. Without one, startup logs
-`No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).` at `INFO`. A source that
-fails never means "not blocked": the request is `503` unless a DENY matches.
+**Blacklist:** `BlacklistAttributeProvider(source)` is a stage-A provider declaring `ext.blacklist.principal`,
+`ext.blacklist.ip` and `ext.blacklist.device` for the built-in `cosec:blacklist` DENY. Declare a `BlacklistSource` bean
+(principals arrive as `<tenant>:<principal id>`, IPs in canonical form such as `2001:db8::1` or `192.0.2.1` for
+`::ffff:192.0.2.1`; `InMemoryBlacklistSource` is built in) and the starter wraps it automatically. Without one, startup
+logs `No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).` at `INFO`. Source
+failures answer `503` unless a DENY matches.
 
 With `cosec-ip2region`, the starter registers `Ip2RegionAttributeProvider` (`ext.ip2region.country`, `.province`,
 `.city`, `.isp`).
 
 ## Decision listeners
 
-A `DecisionListener` observes every `DecisionEvent`: the outcome and status, the decision and the statement and binding
-that decided it, the document revisions, the subject, scope, action and resource, the status (never the value) of each
-external attribute, and the trace. It cannot change the decision.
+A `DecisionListener` observes every `DecisionEvent` (outcome, status, deciding statement/binding, document revisions,
+subject, scope, action, resource, attribute statuses — never values — and optional trace) without altering decisions:
 
 ```kotlin
 @Component
 class BreakGlassAlerts(private val pager: PagerClient) : DecisionListener {
-    override val name = "break-glass-alerts" // unique among the listeners
+    override val name = "break-glass-alerts" // unique across listeners
 
     override suspend fun onDecision(event: DecisionEvent) {
         if (event.breakGlass) {
@@ -501,28 +401,24 @@ class BreakGlassAlerts(private val pager: PagerClient) : DecisionListener {
 }
 ```
 
-| `delivery` | Delivered | A failure |
+| `delivery` | Execution | On failure |
 |---|---|---|
-| `BEST_EFFORT` (default) | Queued without suspending into the listener's own bounded queue, handled off the request path. A full queue drops the event. | Logged and counted; the response is unchanged. |
-| `REQUIRED` | Before the response, together with the other REQUIRED listeners, within 20 % of `cosec.pipeline.timeout`. | Turns a permit into `503`; any other outcome keeps its status. |
+| `BEST_EFFORT` (default) | Enqueued non-blockingly into a bounded queue off the request path (drops when full). | Logged and metered; response unchanged. |
+| `REQUIRED` | Awaited before returning the response, within 20 % of `cosec.pipeline.timeout`. | Turns Permit into `503`; other outcomes unchanged. |
 
-- A permit through a break-glass binding needs at least one REQUIRED listener, or it is a `503`.
-- A REQUIRED listener should be idempotent by `event.id`: a write that timed out may still have succeeded.
-- Every `DecisionListener` bean is registered, in `@Order` order, and so is every `AuditEventSink` bean that is not
-  also a listener, as a `BEST_EFFORT` listener named after the bean. The starter adds the audit log
-  (`LoggingAuditListener`, unless `cosec.audit.enabled=false`), and, with their features, `MetricsListener`,
-  `TracingListener`, `KafkaAuditListener` and the shadow listener. Events, metrics and spans are described in
-  [Observability](../operations/observability.md).
-- `event.evaluationTrace` holds the engine's trace at `cosec.pipeline.trace-level`; it is null at `off`, the default.
-- On shutdown, queued events are still delivered for up to a sixth of `spring.lifecycle.timeout-per-shutdown-phase`.
-- **Testing a listener**: `PipelineFixture` (`cosec-testkit`) takes `listeners` and delivers them the events the
-  pipeline makes, so a test reads real events, never hand-built ones: a REQUIRED listener has the event before
-  `evaluate` returns, a BEST_EFFORT one once the fixture is closed
-  ([Testing your code against a real pipeline](../policies/testing.md#testing-your-code-against-a-real-pipeline)).
+- Break-glass permits require at least one `REQUIRED` listener (otherwise `503`). Make `REQUIRED` listeners idempotent
+  by `event.id` because timed-out writes may still complete.
+- All `DecisionListener` beans (in `@Order`) and standalone `AuditEventSink` beans (wrapped as `BEST_EFFORT`) are
+  registered alongside `LoggingAuditListener` (unless `cosec.audit.enabled=false`), `MetricsListener`,
+  `TracingListener`, `KafkaAuditListener` and the shadow listener ([Observability](../operations/observability.md)).
+- `event.evaluationTrace` is populated according to `cosec.pipeline.trace-level` (`null` at default `off`).
+- On shutdown, queued events drain for up to one-sixth of `spring.lifecycle.timeout-per-shutdown-phase`.
+- Test listeners via `PipelineFixture(listeners = …)` (`cosec-testkit`), which delivers real events (`REQUIRED` before
+  `evaluate` returns, `BEST_EFFORT` on close; [Testing policies](../policies/testing.md#testing-your-code-against-a-real-pipeline)).
 
 ## Rate limiters
 
-`RateLimiter` counts the permits of a permit's rate limit obligations:
+`RateLimiter` executes a Permit's rate-limit obligations:
 
 ```kotlin
 fun interface RateLimiter {
@@ -530,90 +426,69 @@ fun interface RateLimiter {
 }
 ```
 
-Spend one permit of `limit` from `bucket` of rule `ruleId` and report what is left; `limit.limitPerWindow` and
-`limit.windowMillis` give the sliding window both built-in limiters use, and `limit.resultOf(...)` (`me.ahoo.cosec.spi.ratelimit.resultOf`)
-builds the result. Throw when the backend
-fails: the rule's `strictFailure` then decides between `503` and skipping the rule. With `cosec-cocache` and a
-`ReactiveStringRedisTemplate`, the starter registers `ReactiveRedisRateLimiter`, which counts across instances; otherwise
-the per-instance `LocalRateLimiter`. Your bean replaces both. A pipeline built with `Pipeline.builder` counts in a
-`LocalRateLimiter` of its own unless given one with `rateLimiter(...)`. Rules, buckets and headers are in
-[Rate limiting](../policies/rate-limiting.md).
+Consume one permit from `bucket` for `ruleId` using `limit.limitPerWindow` and `limit.windowMillis`, returning
+`limit.resultOf(...)` (`me.ahoo.cosec.spi.ratelimit.resultOf`). Throw on backend failure so `strictFailure` decides
+between `503` and skipping the rule. The starter wires `ReactiveRedisRateLimiter` (with `cosec-cocache` and
+`ReactiveStringRedisTemplate`) or `LocalRateLimiter`; your bean replaces both. `Pipeline.builder` defaults to
+`LocalRateLimiter`. See [Rate limiting](../policies/rate-limiting.md).
 
 ## Snapshot document stores
 
-`SnapshotDocumentStore` (`@ExperimentalCoSecApi` in 8.0: its shape follows its one backend, and a batched or store-wide
-conditional read is planned) is where `SnapshotSource` reads the platform, app and tenant documents:
+`SnapshotDocumentStore` (`@ExperimentalCoSecApi`) backs `SnapshotSource`:
 
-- `read(key)` may answer from a local copy (report its maximum age as `localCopyMaxAge`); `readIfChanged(key, known)`
-  must read the store of record and answer `Unchanged` when the digest matches; `subscribe(listener)` reports changes
-  after they are readable.
-- Every method returns without blocking and never throws: a failure completes the future exceptionally. A stored value
-  that cannot be decoded carries a `SnapshotFormatException` in its cause chain.
-- Never delete a document. A key that once had a document and then reads as absent fails closed.
-- A document is its bytes: the whole JSON document, header included. Return the `SnapshotDocument`
-  `SnapshotDocuments.read(bytes)` (`cosec-document`) makes of them, which reads the header from the bytes; nothing else
-  makes one, so a store cannot report a revision its bytes contradict (`SNP-12`). A store that keeps the bytes:
+- `read(key)` may serve a local copy (report its bound via `localCopyMaxAge`); `readIfChanged(key, known)` must read
+  the store of record and return `Unchanged` when the digest matches; `subscribe(listener)` notifies after changes are
+  readable.
+- All methods return `CompletableFuture` without blocking and never throw synchronously (complete exceptionally on
+  error; include `SnapshotFormatException` in the cause chain for undecodable values).
+- Never delete documents: a previously present key returning `Absent` fails closed.
+- Construct `SnapshotDocument` strictly via `SnapshotDocuments.read(bytes)` (`cosec-document`) so revision headers
+  cannot contradict stored bytes, and use 32-byte SHA-256 `SnapshotDigest` (`SHA-256:<64 hex>`):
 
   ```kotlin
   override fun read(key: SnapshotKey): CompletableFuture<SnapshotRead> = fetch(key).thenApply { bytes ->
       bytes?.let { SnapshotRead.Present(SnapshotDocuments.read(it), SnapshotDigest(sha256(it))) } ?: SnapshotRead.Absent
   }
   ```
-- A digest is a `SnapshotDigest`: 32 bytes of SHA-256, named by its algorithm, and nothing else (a SHA-1, a version
-  number or an ETag is refused when made, so every read fails closed). Hash the stored bytes, or whatever changes when
-  the document does; only your store interprets it. Its text form, in the control API and in events, is
-  `SHA-256:<64 hex>`.
 
-With `cosec-cocache`, the starter uses `RedisSnapshotDocumentStore`, and the control plane writes through the same Redis.
-Without it, the starter registers an `InMemorySnapshotDocumentStore`; put documents into it with
-`put(key, SnapshotDocuments.read(bytes))`, or
-declare your own `SnapshotDocumentStore` bean instead. Requests fail closed until a platform document is there.
+With `cosec-cocache`, the starter uses `RedisSnapshotDocumentStore`; without it, `InMemorySnapshotDocumentStore`
+(`put(key, SnapshotDocuments.read(bytes))`) unless you provide your own bean. Requests fail closed until a platform
+document is installed.
 
 ## Ids
 
-`IdGenerator` (`generate(): String`) makes the ids of what CoSec creates: request ids (`CoSec-Request-Id`, and the
-`rid` a gateway forwards in `CoSec-Identity`), decision event ids, token ids (`jti`) and control-plane change ids.
-Without one of yours, CoSec uses `RandomIdGenerator`: random version 4 UUIDs drawn from `ThreadLocalRandom`, which
-never blocks, rather than from `SecureRandom`, which can.
+`IdGenerator` (`generate(): String`) produces request ids (`CoSec-Request-Id` / forwarded `rid`), decision event ids,
+token ids (`jti`) and change ids. The default `RandomIdGenerator` generates UUIDv4 strings via non-blocking
+`ThreadLocalRandom`.
 
-- An id is unique across every instance that shares the stores, and is 1 to 64 characters of `A-Z a-z 0-9 . _ -`: it
-  goes into response headers, URLs and Redis keys.
-- `generate` runs on every request, on the request's thread, an event loop included: it never blocks, and should not
-  throw. One that throws costs only its id (`PIP-23`): a random id names the request or event, the answer is the one
-  CoSec would have given, and the failure is logged at most every ten seconds.
-- An id is not a secret and need not be unpredictable: a token is signed, and a request id only correlates logs and
-  audit events. The OAuth `state` of social login and the secret of an API key, which must be unpredictable, never
-  come from it: CoSec draws both from `SecureRandom` itself.
+- Ids must be unique across instances sharing stores and 1–64 characters from `A-Z a-z 0-9 . _ -`.
+- `generate` runs on the request thread (including event loops) and must not block. If it throws, CoSec falls back to a
+  random id without changing the decision, logging at most once every 10 seconds.
+- Security-sensitive secrets (OAuth `state`, API key secrets) never use `IdGenerator` — CoSec generates them directly
+  from `SecureRandom`.
 
-CoSec's core depends on no id library. For CosId 5, add `cosec-cosid`. When the application has CosId's
-`CosIdRuntime` and no `IdGenerator` of its own, the starter gives CoSec the ids of the generator
-`cosec.cosid.generator` names, CosId's `default` unless set, as that generator's codec writes them
-(`CosIdIdGenerator`). A generator whose ids break the first rule above fails startup. Pick a time-based generator
-(Snowflake, CosId80) whose clock regression policy fails rather than waits (a wait of zero, CosId's
-`ClockRegressionPolicy.FAIL`): CosId's default waits up to a second on the event loop when the clock goes back, and a
-segment generator waits for its store when its range runs out. CosId does not expose a generator's policy, so CoSec
-cannot check it; a CosId failure is answered with a random id, logged at most every ten seconds.
+For CosId 5, add `cosec-cosid` and `me.ahoo.cosid:cosid-spring-boot-starter` 5.x; the starter wires `CosIdIdGenerator`
+from `cosec.cosid.generator` (`default` if unset) and validates id format at startup. Use a time-based generator
+(Snowflake, CosId80) configured with `ClockRegressionPolicy.FAIL` so clock regression never blocks the event loop (avoid
+segment generators that wait on storage).
 
 ```kotlin
 implementation("me.ahoo.cosec:cosec-cosid")
-implementation("me.ahoo.cosid:cosid-spring-boot-starter") // 5.x, with the cosid.* configuration of your generators
+implementation("me.ahoo.cosid:cosid-spring-boot-starter") // 5.x, with your cosid.* generator configuration
 ```
 
-Any other source of ids is one bean:
+Or provide any custom non-blocking bean:
 
 ```kotlin
 @Bean
 fun cosecIdGenerator(ids: MyIds): IdGenerator = IdGenerator { ids.next() }
 ```
 
-Pick a generator that never waits for its store, such as a Snowflake one, since `generate` runs on the event loop.
-Without Spring, pass it to `Pipeline.builder(…).ids(…)` and `Pipeline.behindGateway { ids = … }` (both experimental),
-and as the first argument of `JwtTokenConverter`.
+Without Spring, pass it to `Pipeline.builder(…).ids(…)`, `Pipeline.behindGateway { ids = … }`, and `JwtTokenConverter`.
 
 ## Bridge context
 
-The adapters start each request's coroutine with a context captured on the thread that received it. A
-`BridgeContextContributor` adds to that context, so a thread-local your code relies on is restored whenever the pipeline
+`BridgeContextContributor` captures thread-local state on the receiving thread so it is restored whenever the pipeline
 resumes on another thread:
 
 ```kotlin
@@ -622,14 +497,13 @@ fun interface BridgeContextContributor {
 }
 ```
 
-The starter registers `MdcContextContributor` (the SLF4J MDC) and, with `cosec-opentelemetry`, the OpenTelemetry
-context. Every `BridgeContextContributor` bean is used, in `@Order` order. `capture` runs once per request: keep it cheap.
+The starter registers `MdcContextContributor` (SLF4J MDC) and, with `cosec-opentelemetry`, OpenTelemetry context. All
+beans run in `@Order` once per request — keep `capture` cheap.
 
 ## Problem renderer
 
-A host framework that answers its own errors as RFC 9457 problems can answer CoSec's refusals in the same catalog, so its
-clients meet one (`PIP-34`). A `ProblemRenderer` bean renders the **body** of every refusal: the three adapters' and the
-served login routes', alike.
+A host framework using its own RFC 9457 catalog can declare one `ProblemRenderer` bean to format every refusal body
+(all three web adapters and served login routes):
 
 ```kotlin
 fun interface ProblemRenderer {
@@ -637,26 +511,22 @@ fun interface ProblemRenderer {
 }
 ```
 
-- **What it is given:** the `Problem` only: its `type` (a `ProblemType`, with `status`, `slug`, `code`, `uri` and
-  `title`), the `requestId` the `CoSec-Request-Id` header carries, and the `traceId`. Never the decision, the policy
-  that decided, the principal or the request: what a client may learn of a refusal is what CoSec's own body says.
-- **What stays CoSec's:** the status and every header: `Content-Type: application/problem+json`, `CoSec-Request-Id`,
-  `Retry-After` and `RateLimit-*`. The adapter writes them, then the bytes `render` returns, as they are; a renderer
-  cannot set a status or add a header (`WWW-Authenticate` included, which CoSec does not set). Write an
-  `application/problem+json` document whose `status` is `problem.status`.
-- **When it runs:** on a refusal only, on the thread that writes the response, an event loop on WebFlux and the
-  gateway. Do not block, and escape every value: `requestId` may come from the client.
-- **When it fails:** a renderer that throws or answers no bytes is replaced by CoSec's own body for that response. The
-  request stays refused, with CoSec's status. Each failure counts in `cosec.problem.render.failed` and is logged at
-  `WARN` at most once a minute ([Troubleshooting](../operations/troubleshooting.md#a-refusal-is-answered-with-cosecs-body-though-a-renderer-is-declared)).
-- **Without one:** the body is CoSec's own, `ProblemEncoder`'s bytes (`ProblemRenderer.DEFAULT`). The control API's
-  problems are another catalog and are not rendered by it.
+- **Input:** `Problem` only (`type` with `status`, `slug`, `code`, `uri`, `title`; `requestId`; `traceId`) — never the
+  decision, policy, principal or request.
+- **CoSec owns status and headers:** `Content-Type: application/problem+json`, `CoSec-Request-Id`, `Retry-After` and
+  `RateLimit-*` are written by the adapter; the renderer only supplies the JSON body (with `status` matching
+  `problem.status`) and cannot alter status or headers.
+- **Hot & safe:** runs on the response thread (event loop on WebFlux/Gateway) — never block, and properly escape values
+  (`requestId` may originate from the client).
+- **Fallback:** exceptions or empty byte arrays fall back to `ProblemEncoder` (`ProblemRenderer.DEFAULT`), increment
+  `cosec.problem.render.failed`, and log at `WARN` at most once per minute
+  ([Troubleshooting](../operations/troubleshooting.md#a-refusal-is-answered-with-cosecs-body-though-a-renderer-is-declared)).
+  Control-API problems use a separate catalog and bypass `ProblemRenderer`.
 
-**Keep CoSec's `type` and `code`.** CoSec's TypeScript client recognizes a refusal by its `type` alone
-(`https://cosec.ahoo.me/problems/<slug>`) and acts on the slug: it refreshes an expired token, ends the session for a
-revoked or invalid one, and hands the problem to your callbacks. A renderer that replaces `type` makes the client blind
-to those refusals on that host ([Clients](../integration/clients.md#a-host-that-renders-its-own-problems)). Put your
-catalog's identifiers in extension members beside CoSec's:
+**Preserve CoSec's `type` and `code`.** CoSec's TypeScript clients dispatch on `type`
+(`https://cosec.ahoo.me/problems/<slug>`) to refresh expired tokens and clear revoked sessions; replacing `type` breaks
+client handling ([Clients](../integration/clients.md#a-host-that-renders-its-own-problems)). Add your catalog fields as
+extension members instead:
 
 ```kotlin
 @Bean
@@ -671,12 +541,12 @@ fun problemRenderer(): ProblemRenderer {
         }
         json.writeValueAsBytes(
             linkedMapOf(
-                "type" to problem.type.uri,          // CoSec's: its clients act on it
+                "type" to problem.type.uri,          // CoSec's: clients act on it
                 "title" to problem.type.title,
                 "status" to problem.status,
                 "code" to problem.type.code,         // CoSec's
                 "requestId" to problem.requestId,
-                "appCode" to code,                   // your catalog's, as an extension member
+                "appCode" to code,                   // your catalog's extension member
             ),
         )
     }
@@ -685,39 +555,31 @@ fun problemRenderer(): ProblemRenderer {
 
 ## Change listeners
 
-With `cosec-control`, a `ChangeListener` receives a `ChangeEvent` for every step of a change: proposed, checked,
-shadowed, approved, publishing, published, break-glass requested or approved, and so on. An event never carries document
-content.
+With `cosec-control`, `ChangeListener` receives a `ChangeEvent` (never document contents) for every control-plane
+lifecycle step (propose, check, shadow, approve, publish, break-glass):
 
-- A `REQUIRED` listener gates publishing and every step of creating break-glass: the step happens only after every
-  REQUIRED listener recorded it within `cosec.pipeline.timeout` (5 s at the default), otherwise it fails with `503` and
-  writes nothing. Creating break-glass needs at least one REQUIRED listener.
-- Other events, and every event to a `BEST_EFFORT` listener, are delivered off the caller; a failure is logged.
-- Listeners add up: every `ChangeListener` bean is registered next to the starter's `LoggingChangeListener`, which
-  backs off only for a `LoggingChangeListener` bean of yours.
+- `REQUIRED` listeners gate publishing and every break-glass step within `cosec.pipeline.timeout` (default 5 s); any
+  failure or timeout aborts the write with `503`. Break-glass requires at least one `REQUIRED` listener.
+- All other events and `BEST_EFFORT` listeners run asynchronously and log failures.
+- Every `ChangeListener` bean registers alongside `LoggingChangeListener` (which backs off only for your own
+  `LoggingChangeListener`). With `cosec-kafka` and `KafkaOperations`, the starter adds `KafkaChangeListener`
+  (`cosec.control.audit.kafka.*`, [Observability](../operations/observability.md#control-plane-change-log)).
 
-With `cosec-kafka` and a `KafkaOperations` bean, the starter registers `KafkaChangeListener` under
-`cosec.control.audit.kafka.*` ([Observability](../operations/observability.md#control-plane-change-log)).
-
-`ChangeListener`, `ChangeEvent` and the values it carries (`MovedHead`, `RevisionRef`, `Escalation`, `ChangeOrigin`)
-are stable: plain classes, so a field added later is a new constructor, never a broken `copy` or destructuring.
-`ChangeEvent.change` is the change's id as the control API answers it (`GET /changes/{id}`, the SDK's `Change.id`).
-`ChangeEvent.Kind` and `Escalation.Reason` grow ([Sets that grow](#sets-that-grow)).
+`ChangeListener`, `ChangeEvent` and its value types (`MovedHead`, `RevisionRef`, `Escalation`, `ChangeOrigin`) are
+stable plain classes; `ChangeEvent.change` matches the control API's `Change.id`; `ChangeEvent.Kind` and
+`Escalation.Reason` are open sets ([Sets that grow](#sets-that-grow)).
 
 ## Control store
 
-With `cosec-control`, the control plane keeps revisions, change requests, staging slots, candidates, leases and the
-shadow window's reports in Redis (`CoCacheControlStore`, `CoCacheShadowReports`, which the starter wires). That storage
-is CoSec's own in 8.0, not an extension point: `ControlStore`, its records and the shadow window ports of `spi.shadow`
-are `@InternalCoSecApi`. Applications read the control plane through its HTTP API, `cosec-control-sdk` and change
-events ([Change listeners](#change-listeners)). What a store must guarantee is in the KDoc of `ControlStore`
-(`core/control/src/main/kotlin/me/ahoo/cosec/control/store/ControlStore.kt`) and in the `CTL` rules that guard it.
+Control-plane storage (`CoCacheControlStore`, `CoCacheShadowReports` on Redis) is `@InternalCoSecApi`, not an extension
+point in 8.x. Integrate with the control plane through its HTTP API, `cosec-control-sdk` and
+[Change listeners](#change-listeners). Storage invariants are documented in `ControlStore` KDoc
+(`core/control/src/main/kotlin/me/ahoo/cosec/control/store/ControlStore.kt`).
 
 ## Route maps
 
-By default a request's action is `http:<METHOD>` and its resource `http:path:<path>`. A route map gives a service's
-routes their own actions and typed resources (`order:read` on `order/{orderId}`), so policies are written in the
-service's terms. Mapped requests get the route's action; every other request keeps the `http` namespace.
+Route maps turn HTTP routes into domain `service:verb` actions and typed resources (`order:read` on `order/{orderId}`);
+unmapped requests stay in the `http` namespace:
 
 ```json
 {
@@ -729,22 +591,17 @@ service's terms. Mapped requests get the route's action; every other request kee
 }
 ```
 
-- The starter loads the route maps listed in `cosec.authorization.routes.location` (comma-separated) at startup. A
-  missing or invalid map, a map with no routes, or two routes one request could match, fails startup. Unset, the
-  service loads none, unless `classpath:cosec-routes.json` exists: startup then fails until the property names it or is
-  set empty. A gateway host loads none.
-- With `cosec-openapi`, springdoc and Spring Boot Actuator, the `cosecServiceGenerator` endpoint generates both
-  documents from the OpenAPI document springdoc scans: `routes` is the route map to ship as `cosec-routes.json`, `app` is the app document
-  (catalog and permission policies) to publish through the control plane.
+- The starter loads comma-separated locations from `cosec.authorization.routes.location` at startup. Missing, empty,
+  invalid or overlapping route maps fail startup. If unset while `classpath:cosec-routes.json` exists, startup fails
+  until the property explicitly names it or is set empty. Gateway hosts load no route maps.
+- With `cosec-openapi`, springdoc and Actuator, the `cosecServiceGenerator` endpoint generates both `routes`
+  (`cosec-routes.json`) and `app` (catalog and permission policies) from OpenAPI metadata.
+- Parsing is strict ([`RouteMapCodec.kt`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/route/RouteMapCodec.kt)):
+  unknown or missing fields fail decoding.
 
-The file is read strictly: an unknown or missing field fails it
-([`RouteMapCodec.kt`](https://github.com/Ahoo-Wang/CoSec/blob/main/core/document/src/main/kotlin/me/ahoo/cosec/document/route/RouteMapCodec.kt)).
-
-In code, `RouteMapCodec` (`me.ahoo.cosec.document.route`) reads them: `load(listOf(location to bytes))` gives the
-`RouteMap` the pipeline uses, with the same checks as startup, and `decode(bytes, location)` one `RouteMapDocument`.
-`RouteMap.of(routes)` builds one from `RouteMap.Located` routes, and `resolve(method, path)` answers what the pipeline
-would give a request: `Mapped` (the route, its action and resource), `Unmapped`, or `Invalid` (a `400`). A test of
-your own route maps loads them so, or through `PipelineFixture(routes = …)`.
-App documents and catalogs are in [Role permissions](../policies/role-permissions.md).
+In code, `RouteMapCodec` (`me.ahoo.cosec.document.route`) offers `load(listOf(location to bytes))` and
+`decode(bytes, location)`, while `RouteMap.of(routes)` and `resolve(method, path)` return `Mapped`, `Unmapped` or
+`Invalid` (`400`) — useful in tests alongside `PipelineFixture(routes = …)`. See
+[Role permissions](../policies/role-permissions.md) for app documents and catalogs.
 
 **Next:** how to propose and land a change, in [`CONTRIBUTING.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/CONTRIBUTING.md), and the build rules and invariants for changing CoSec, in [`AGENTS.md`](https://github.com/Ahoo-Wang/CoSec/blob/main/AGENTS.md).

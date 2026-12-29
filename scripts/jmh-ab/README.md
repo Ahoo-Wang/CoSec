@@ -12,13 +12,13 @@ noise from neighbours. The hard performance gate at switch S1 (RFC 0008 §3.8/§
 The workflow only appears once it is on the default branch.
 
 ```bash
-gh workflow run jmh-ab.yml -f base=main -f head=<branch-or-sha> -f module=cosec-engine -f include=HttpPathPatternBenchmark
+gh workflow run jmh-ab.yml -f base=main -f head=<branch-or-sha> -f module=engine -f include=HttpPathPatternBenchmark
 ```
 
 | Input | Default | Meaning |
 |---|---|---|
 | `base`, `head` | `main`, required | refs to compare |
-| `module` | required | Gradle project, such as `cosec-engine`, `cosec-core`, `e2e` |
+| `module` | required | Gradle project, such as `engine`, `runtime`, `jwt`, `e2e` |
 | `include` | required | JMH include regex |
 | `params` | empty | space-separated JMH params, such as `"size=10,100 kind=a"` (each becomes `-p`) |
 | `rounds` | `3` | alternating rounds; each runs base, then head |

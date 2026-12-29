@@ -5,21 +5,21 @@ description: "Describe an app's permissions in its app document and grant them t
 
 # Role Permissions
 
-For product teams and administrators who manage access through roles rather than per-user policies. This page shows
-how an app describes its permissions once, how they are granted to roles, and how a grant is limited to an app and a
-space. Every field is defined in the [policy language](./language.md).
+For product teams and administrators managing access through roles rather than per-principal policies. This guide shows
+how an app describes its permissions once, how they are granted to roles, and how grants are scoped to an app and a
+space. Field syntax is defined in the [policy language](./language.md).
 
-An app publishes one **app document**: a catalog of what can be done in it, its permissions, and the roles and role
-bindings that grant them. An entry of the catalog can define its permission itself ([short-form permissions](#short-form-permissions)),
-and a [role](#roles) is written once with the permissions it holds. A principal's token (or `MembershipProvider`) says which roles it holds
-in which space; a request is granted what the role bindings give the roles it holds in the request's space. Tenants
-can add grants of their own in their tenant documents.
+An app publishes one **app document**: a catalog of permissions, permission policies, and the roles and bindings that
+grant them. Catalog entries can define simple permissions inline ([short-form permissions](#short-form-permissions)),
+and [roles](#roles) group permissions under one id. A principal's token (or `MembershipProvider`) declares which roles
+it holds in which spaces; a request receives what role bindings grant to the roles it holds in the request's space.
+Tenants can add their own roles and bindings in their tenant documents.
 
 ## App documents
 
-The app document of app `order` has the key `app:order`. It holds a [catalog](#permission-catalogs),
-[permission policies](#permission-policies) and [role bindings](#granting-permissions-to-roles), and may hold
-[rate limit rules](./rate-limiting.md); it defines no other policies and binds nothing but roles.
+The app document for app `order` has the key `app:order`. It holds a [catalog](#permission-catalogs),
+[permission policies](#permission-policies), [roles](#roles), and [role bindings](#granting-permissions-to-roles), and
+may hold [rate limit rules](./rate-limiting.md); it defines no other policies and binds nothing except roles.
 
 ```json
 {
@@ -67,50 +67,50 @@ The app document of app `order` has the key `app:order`. It holds a [catalog](#p
 }
 ```
 
-A request reads the app document of its app when the principal holds at least one role in the request's space, or
-when its tenant's document binds one of the app's permission policies to `Anyone` or to a principal
-([Tenant role bindings](#tenant-role-bindings)). The app is the credential's, which must be the host's when it has one: on a gateway, the route's metadata
-`cosec-app-id`, else `cosec.authorization.scope.app-id` ([Apps](../integration/authentication.md#apps)). Who controls these inputs is in the
-[security model](../guide/security-model.md#trust-boundaries). A request without an app reads no app document, so no
-app role binding applies to it.
+A request reads its app document when the principal holds at least one role in the request's space, or when the tenant's
+document binds one of the app's permission policies to `Anyone` or a principal
+([Tenant role bindings](#tenant-role-bindings)). The app comes from the credential and must match the host's when the
+host declares one (gateway route metadata `cosec-app-id`, else `cosec.authorization.scope.app-id`; see
+[Apps](../integration/authentication.md#apps) and [Trust boundaries](../guide/security-model.md#trust-boundaries)). A
+request without an app reads no app document, so no app role binding applies.
 
 ## Permission catalogs
 
-The `catalog` lists the app's permissions in named groups, for consoles that let administrators pick what to grant
-([fields](./language.md#catalogs)). An entry with `action` also defines its permission: see [short-form
-permissions](#short-form-permissions). Any other entry takes no part in evaluation, as nothing grants through it, and
-nothing checks that it has a policy. `spaced` says where a short-form permission applies.
+`catalog` organizes an app's permissions into named groups for admin consoles ([fields](./language.md#catalogs)). An
+entry with `action` defines its permission inline ([short-form permissions](#short-form-permissions)). Entries without
+`action` are metadata only: they do not participate in evaluation, and CoSec does not require a matching policy.
+`spaced` on a group controls where its short-form permissions apply.
 
 ## Permission policies
 
-Each permission is a policy named `perm:<appId>/<permission>`, such as `perm:order/read`. Its statements say what the
-permission allows, like any other policy.
+Each permission is a policy named `perm:<appId>/<permission>` (for example `perm:order/read`). Its statements work like
+any other policy, with three constraints:
 
-- Only the app's own document defines its permission policies, and every policy of an app document is one.
-- A permission policy cannot be attachable: it is reached only through role bindings.
-- The platform and tenant documents define none.
+- Only the app's own document defines its permission policies, and every policy in an app document must be one.
+- A permission policy cannot be attachable; it is reached only through bindings.
+- Platform and tenant documents define no permission policies.
 
 ## Granting permissions to roles
 
-A role binding in the app document grants a policy to a role:
+A role binding in an app document grants a policy to a role:
 
 | Field | In an app document |
 |---|---|
 | `subject` | `{"role": "<roleId>"}` for that role in any tenant, or `{"role": "<roleId>", "tenant": "<tenantId>"}` for one tenant. |
-| `app` | The app's own id, or `*`. A binding scoped to another app does not compile. |
+| `app` | The app's own id, or `*`. Scoping to another app does not compile. |
 | `space` | A space id, `""` for the default space, or `*` for any space. |
 | `policy` | One of the app's permission policies, or a platform policy. Another app's permission policy does not compile. |
 
-A role id is compared exactly, case included, with the roles the principal holds.
+Role ids are matched exactly, including case.
 
 ## Role grant scope
 
-A role binding applies to a request when all of these hold:
+A role binding applies to a request when all five conditions hold:
 
 1. The principal holds the role in the request's space ([Spaces](#spaces)).
-2. The binding's `app` is `*` or the request's app.
-3. The binding's `space` is `*` or the request's space (`""` is the default space).
-4. The binding names no `tenant`, or the principal's tenant.
+2. The binding's `app` is `*` or equals the request's app.
+3. The binding's `space` is `*` or equals the request's space (`""` is the default space).
+4. The binding names no `tenant`, or equals the principal's tenant.
 5. It has not expired (`expiresAt`).
 
 | Binding `space` | Applies in |
@@ -120,29 +120,28 @@ A role binding applies to a request when all of these hold:
 | `"*"` | every space in which the principal holds the role |
 
 `*` widens only where a binding applies, never which roles count: a role held in the default space does not apply in
-space `team-a`, even through a `space: "*"` binding. An app document is read only for its own app, so in it `app: "*"`
-and the app's own id mean the same.
+`team-a`, even through a `space: "*"` binding. Because an app document is read only for its own app, `app: "*"` and the
+app's own id behave identically inside it.
 
 ## Spaces
 
-A request's space is the `CoSec-Space-Id` parameter; without one, the default space `""`. The principal's roles come
-from its token's `roles` claim (or its `MembershipProvider`): `viewer` is a role in the default space, `clerk@team-a`
-a role in space `team-a` ([Authentication](../integration/authentication.md)).
+A request's space comes from `CoSec-Space-Id`; when absent, it is the default space `""`. A principal's roles come from
+the token's `roles` claim (or `MembershipProvider`): `viewer` is held in the default space, `clerk@team-a` in space
+`team-a` ([Authentication](../integration/authentication.md)).
 
 | Token `roles` | Request space | Roles that count |
 |---|---|---|
 | `["viewer", "clerk@team-a"]` | default | `viewer` |
 | `["viewer", "clerk@team-a"]` | `team-a` | `clerk` |
-| `["viewer", "clerk@team-a"]` | `team-b` | none: the request is refused |
+| `["viewer", "clerk@team-a"]` | `team-b` | none: request is refused |
 
-A request that declares a space in which the principal holds no role is refused with `403` (`scope-rejected`), never
-evaluated in the default space; an anonymous request that declares a space is answered `401`. `*` is never a space
-id. Why the space is safe to take from the client is in the
-[security model](../guide/security-model.md#trust-boundaries).
+A request declaring a space where the principal holds no role is refused with `403` (`scope-rejected`), never evaluated
+in the default space; an anonymous request declaring a space gets `401`. `*` is never a space id. See
+[Trust boundaries](../guide/security-model.md#trust-boundaries) for why client-supplied spaces are safe.
 
 ## Tenant role bindings
 
-A tenant grants roles in its own tenant document, without touching the app document:
+A tenant grants roles in its own tenant document without touching the app document:
 
 ```json
 {
@@ -161,36 +160,34 @@ A tenant grants roles in its own tenant document, without touching the app docum
 }
 ```
 
-- A role subject without `tenant` is a role of this tenant; naming another tenant does not compile.
-- The policy can be one of the tenant's own policies, a platform policy, or an app's permission policy. An app's
-  permission policy needs `app` set to exactly that app: it is then taken from that app's document, read in the same
-  request. Any other binding of a permission policy does not compile.
-- A tenant document may bind an app's permission policy to `Anyone` or to one of its principals too, scoped to that
-  app the same way. A request in that app then reads the app's document whatever the principal's roles, so the
-  binding resolves and its DENY or ALLOW applies; it also brings in the app document's
-  [rate limit rules](./rate-limiting.md).
+- A role subject without `tenant` means that role in this tenant; naming another tenant does not compile.
+- `policy` may name one of the tenant's own policies, a platform policy, or an app's permission policy. Binding an app's
+  permission policy requires `app` to equal that exact app (otherwise compilation fails); the policy is then resolved
+  from that app document during evaluation.
+- A tenant document may also bind an app's permission policy to `Anyone` or a tenant principal, scoped to that exact
+  app. Any request in that app then reads the app document regardless of the principal's roles, so the binding's DENY
+  or ALLOW and the app document's [rate limit rules](./rate-limiting.md) apply.
 - Tenant role bindings follow the same [scope rules](#role-grant-scope).
 
 ## Choosing a form {#choosing-a-form}
 
-The document format has two forms for a permission and two for a role, and the same document may mix them. Prefer the
-first of each pair, and write the second only for what the first cannot say.
+Permissions and roles each have a compact form and an explicit form, and one document may mix both. Prefer the compact
+form unless you need features only the explicit form supports:
 
-| You want | Write | Use the other form when |
+| Goal | Prefer | Use explicit form when |
 |---|---|---|
-| A permission that is one ALLOW of an action, on a resource | A [short-form catalog entry](#short-form-permissions) (`action`, optionally `resource`) | It needs a condition, a DENY or several statements: write a [permission policy](#permission-policies) and bind it to roles. An entry cannot have both |
-| A named set of permissions | A [role](#roles) (`roles`), in the app document for an app's own roles and in a tenant document for a tenant's | You need `Anyone`, a principal, `expiresAt`, break-glass or a binding of one policy to several roles: write a [binding](#granting-permissions-to-roles) |
-| A permission that applies in every space | `"spaced": true` on its catalog group (short form); hand-written, a policy with no space condition and a binding with `"space": "*"` | |
-| A permission that applies in the default space only | A group that is not `spaced` (short form); hand-written, a binding with `"space": ""` | |
+| Permission allowing one action on a resource | [Short-form catalog entry](#short-form-permissions) (`action`, optional `resource`) | You need a condition, DENY, or multiple statements: write a [permission policy](#permission-policies). An entry cannot have both. |
+| Named set of permissions for a role | [`roles`](#roles) entry (system roles in app document; custom roles in tenant document) | You need `Anyone`, a principal subject, `expiresAt`, break-glass, or one policy bound to multiple roles: write [bindings](#granting-permissions-to-roles). |
+| Permission active in every space | `"spaced": true` on the catalog group (short form); hand-written policy + `"space": "*"` binding | |
+| Permission active in the default space only | Non-`spaced` group (short form); hand-written `"space": ""` binding | |
 
-The example above is the hand-written form: its policies have no space condition and its bindings say `"space": "*"`.
-A short-form permission in a group that is not `spaced` gets the condition `{ "eq": ["scope.space", ""] }` instead. A
-role entry derives its bindings in the role's own `space` when it has one (tenant documents), else `"*"`.
+A short-form permission in a non-`spaced` group automatically adds `{ "eq": ["scope.space", ""] }`. A `roles` entry
+derives bindings scoped to the role's `space` (in tenant documents) or `"*"` when omitted.
 
 ## Short-form permissions
 
-A catalog entry that writes `action` defines its permission in one line. It is the policy `perm:<appId>/<id>`: one
-ALLOW statement of that action and `resource`, not attachable.
+A catalog entry with `action` defines `perm:<appId>/<id>` inline: one ALLOW statement for that `action` and optional
+`resource`, not attachable.
 
 ```json
 {
@@ -212,25 +209,23 @@ ALLOW statement of that action and `resource`, not attachable.
 }
 ```
 
-A permission in a group that is not `spaced` applies only in the default space: its policy carries
-`{ "eq": ["scope.space", ""] }`. A permission in a `spaced` group applies in any space a role holding it applies in,
-the default space included.
+A permission in a non-`spaced` group applies only in the default space (via `{ "eq": ["scope.space", ""] }`); one in a
+`spaced` group applies in any space where a holding role applies, including the default space.
 
-- A permission has one definition: an entry with `action` and a policy of its id do not compile. Write a policy when a
-  permission needs a condition, a DENY or several statements; `spaced` does not apply to it, so its author writes the
-  restriction.
-- The action must be one a request resolves to: a [route map](./language.md#route-maps), a generated OpenAPI map, or a
-  check in code. A service without route maps can write HTTP directly: `"action": "http:GET"`,
-  `"resource": "http:path:/orders/**"`.
-- An entry with neither an `action` nor a policy stays for display only, as before; no role can list it.
+- **One definition per permission**: combining an `action` catalog entry with a hand-written policy of the same id fails
+  compilation. `spaced` does not affect hand-written policies; write space restrictions directly in the policy or
+  binding.
+- **Resolvable actions**: use an action produced by a [route map](./language.md#route-maps), OpenAPI generator, or
+  programmatic check (or direct HTTP such as `"action": "http:GET"`, `"resource": "http:path:/orders/**"`).
+- **Display-only entries**: an entry with neither `action` nor a matching policy is metadata only and cannot be listed
+  in a role.
 
 ## Roles
 
-A role has a place in a document: an id, a name, a description, and the permissions it holds. It can have no
-permissions yet. A member holds a role by its id, in a space, through its token's `roles` claim or its
-`MembershipProvider`, as with any other role.
+A role entry carries an `id`, optional display metadata, and the permissions it holds (possibly empty). Principals hold
+it through their token's `roles` claim or `MembershipProvider` just like any other role.
 
-The app document holds the app's **system roles**:
+App documents define **system roles**:
 
 ```json
 {
@@ -242,7 +237,7 @@ The app document holds the app's **system roles**:
 }
 ```
 
-A tenant document holds that tenant's **custom roles**, each of one app:
+Tenant documents define **custom roles**, each scoped to one app:
 
 ```json
 {
@@ -255,131 +250,133 @@ A tenant document holds that tenant's **custom roles**, each of one app:
 
 | Field | Documents | Meaning |
 |---|---|---|
-| `id` | both, required | Unique in the document. Not `*`, without `@`, which separates a membership's role and space. Prefer opaque ids. |
-| `app` | tenant, required | The app the role belongs to. A role grants only in its own app. |
-| `space` | tenant, optional | Absent: any space a member holds the role in. Otherwise only that space; `""` is the default space. Not a reserved id. |
-| `name`, `description` | both, optional | For display. |
-| `permissions` | both, required | Catalog ids, possibly none. `"*"`, every permission the catalog defines, only in an app document. |
+| `id` | both, required | Unique in the document. Cannot be `*` or contain `@` (which separates role and space in memberships). Prefer opaque ids. |
+| `app` | tenant, required | App the role belongs to; the role grants only in that app. |
+| `space` | tenant, optional | Absent: any space where a member holds the role. Present: only that space (`""` is the default space); cannot be a reserved id. |
+| `name`, `description` | both, optional | Display metadata. |
+| `permissions` | both, required | Array of catalog permission ids (may be empty). `"*"` (every permission defined in the catalog) is allowed only in app documents. |
 
-- A system role applies to every tenant, in any space a member holds it. It names no space: spaces belong to tenants.
-- `"*"` follows the catalog: permissions added later reach the role, which the change's diff and approval show as new
-  bindings. A tenant's role cannot write it, or an app's publish would widen every tenant's role unseen.
-- Listing a permission that is not defined does not compile in an app document. A tenant document compiles without the
-  app's, so there the control plane reports it (`REFERENCES`); on the data plane a role whose permission has gone is
-  indeterminate, so its requests fail closed.
-- A role with a space that lists a permission of a group that is not `spaced` gets a warning: it never applies there.
-  So does a tenant's role with the id of one of its app's system roles: a member holding it gets both.
-- A role id is not qualified by its app in a membership: a member's roles are `role@space`, with no app in them. Where
-  the roles come from a `MembershipProvider` (asked for a tenant and a principal only) or from a token bound to no app,
-  a role held once applies in every app whose document defines that id: `admin` defined by a dozen apps is held in all
-  of them. A token bound to one app is held to that app's document. A change to an app document that defines a system
-  role another app already defines gets a warning naming the role and the other apps (`ROL-12`); it is not refused, as
-  a role across apps may be meant. When it is not, prefix role ids with the app (`wms.clerk`).
-- A role has no `expiresAt`, is not break-glass, and cannot bind a principal or `Anyone`: write [bindings](#granting-permissions-to-roles)
-  for those. Both forms may grant the same role; the result is the union.
+Key rules and warnings:
 
-A role is not stored as bindings. Everything that reads what a document grants expands it first: one binding per
-permission, `role:<roleId>@<app>:<permission>`, after the hand-written ones. Compilation, the grant analysis, the
-reference index, the diff, `simulate`, `explain` and `analyze` all read that expansion. The bindings a document's roles
-derive count against its [`maxRoleBindings`](./language.md#entry-budgets) budget (20,000 by default) with the ones it
-writes, and the policies its catalog's short forms derive against `maxPolicies` and `maxStatements`: a change that would
-raise a count over its budget stays a draft (`CTL-40`). Past the budgets, which the control plane holds, roles may
-derive at most **50,000** bindings per document; more does not compile, at `$.roles`.
+- **System roles** apply to every tenant in any space where a member holds them (spaces belong to tenants, so system
+  roles declare no `space`).
+- **`"*"` tracks the catalog**: permissions added later flow to the role automatically and appear as new bindings in the
+  change diff and approval. Tenant roles cannot use `"*"`, so an app publish never widens tenant roles unseen.
+- **Missing permissions**: referencing an undefined permission fails compilation in an app document. Because tenant
+  documents compile independently, the control plane reports it as a `REFERENCES` finding; on the data plane, a missing
+  permission makes evaluation Indeterminate (fail closed).
+- **Space & id warnings**: a tenant role with a non-empty `space` that lists a short-form permission from a
+  non-`spaced` group triggers a warning (it can never match there). A tenant role reusing an app system role id triggers
+  a warning too (a member holding it receives the union of both).
+- **Cross-app system role ids**: memberships carry `role@space` without an app. With a `MembershipProvider` or an
+  unbound token, holding a role applies in every app that defines that id (a token bound to one app applies only there).
+  Defining a system role id already used by another app emits a warning naming the other apps; prefix role ids with the
+  app (such as `wms.clerk`) unless cross-app sharing is intentional.
+- **No `expiresAt`, break-glass, principal, or `Anyone`**: use [bindings](#granting-permissions-to-roles) for those.
+  Roles and explicit bindings for the same role id combine as a union.
+
+Roles are stored in compact form, but every reader expands them first into derived bindings
+(`role:<roleId>@<app>:<permission>`) after hand-written bindings: compilation, grant analysis, reference index, diff,
+`simulate`, `explain`, and `analyze` all inspect the expanded form. Derived bindings count toward
+[`maxRoleBindings`](./language.md#entry-budgets) (20,000 default), and short-form catalog permissions count toward
+`maxPolicies` and `maxStatements`; exceeding a control-plane budget keeps a change in draft. Beyond budgets, roles may
+derive at most **50,000** bindings per document (more fails compilation at `$.roles`).
 
 ### What a grantor needs
 
-A `putRole` needs `cosec:write` on the role (`doc/tenant/<t>/role/<id>`). When it adds a binding it did not derive, it
-also needs `cosec:grant` on its one scope; `removeRole` and a `putRole` that only removes permissions need only
-`cosec:write`. A `putCatalog` or `putPolicy` that makes a `"*"` role derive a binding it did not needs the same
-`cosec:grant`: what a role derives is what counts, not which operation made it so. So an administrator can be narrower than `cosec:tenant-admin`:
+`putRole` requires `cosec:write` on `doc/tenant/<t>/role/<id>`. If it adds derived bindings, it also requires
+`cosec:grant` on that scope; `removeRole` and permission-shrinking `putRole` need only `cosec:write`. Likewise, a
+`putCatalog` or `putPolicy` that causes a `"*"` role to derive a new binding requires `cosec:grant` for what the role
+now derives. Administrators can therefore be scoped narrower than `cosec:tenant-admin`:
 
 | Administrator | `cosec:write` | `cosec:grant` |
 |---|---|---|
 | Permission editor | `doc/tenant/<t>/role/*` | `scope/<t>/*/*` |
 | Space administrator | `doc/tenant/<t>/role/*` | `scope/<t>/wms/wh-01` |
 
-The [grant analysis](./testing.md) splits a role by permission, and `NOT_COVERED` names the one it could not prove:
+[Grant analysis](./testing.md#approval) evaluates a role per permission, and `NOT_COVERED` names the unproven one:
 
-| What the role grants | Scope | The grantor needs |
+| What the role grants | Effective scope | Grantor must hold the permission |
 |---|---|---|
-| A permission that is not `spaced` | The default space (its condition narrows it) | To hold that permission in the default space |
-| Any permission of a role with space `S` | `S` | To hold it in `S` |
-| A `spaced` permission of a role without a space | Every space | To hold it in every space: through an attachment or a `space: "*"` principal binding |
+| Non-`spaced` permission | Default space | In the default space |
+| Any permission on a role with `space: S` | `S` | In `S` |
+| `spaced` permission on a role without `space` | Every space | In every space (via an attachment or `space: "*"` principal binding) |
 
-A permission held through a role counts only in the spaces the role is held in, so it never covers "every space":
-the third row is `UNKNOWN`, and goes to approval.
+A permission held via a role counts only in the spaces where the role is held, so it never covers "every space": the
+third row reports `UNKNOWN` and routes to approval.
 
-A tenant's owner is best expressed as an attachment: the token's `policies` claim names an attachable policy, which the
-analysis counts for every app and every space. Who becomes the owner is the identity system's to decide, and needs no
-document change.
+Model a tenant owner as an attachment: the token's `policies` claim names an attachable policy, which grant analysis
+counts across every app and space. Who holds ownership stays in the identity system and needs no document changes.
 
 ## Syncing roles from an external source
 
-Roles and permissions may be owned elsewhere, such as in an event-sourced identity system. CoSec's documents are then a
-projection, and they are still written **only through the control plane**: writing the cache directly would skip
-validation, compilation and audit.
+When an external system (such as an event-sourced identity service) owns roles and permissions, treat CoSec documents as
+a downstream projection and still write **only through the control plane** (writing Redis directly skips validation,
+compilation, and audit).
 
-| The source changes | Control-plane call |
+| Source event | Control-plane operation |
 |---|---|
-| A role's permissions | `putRole`, without `ifMatch` |
-| A role is deleted | `removeRole` |
-| An app's permissions | `putCatalog` |
-| Periodic reconciliation | `apply` with `REPLACE` when the source is the only writer; `MERGE` adds and changes but never removes: an entry the source deleted stays, and the change names it in a `WARNING` |
+| Role permissions updated | `putRole` without `ifMatch` |
+| Role deleted | `removeRole` |
+| App permissions updated | `putCatalog` |
+| Periodic reconciliation | `apply` with `REPLACE` when the source is the sole writer (`MERGE` adds/updates without deleting; omitted entries remain and trigger a `WARNING`) |
 
-- Each change goes `propose`, `skip-shadow`, `publish` (`ControlClient.proposeAndPublishWithoutShadow`). For a tenant's
-  roles, the caller is a service principal holding the [role class](./testing.md#the-role-class): `cosec:manage-roles`,
-  `cosec:write` and `cosec:skip-shadow` on tenants' documents, and `cosec:grant` on their scopes. Its roles-only
-  changes need no person, and each records the class it was granted by. A role of the control plane's own app
-  (`cosec.control.app-id`) is outside the class: its members govern their tenant's document, which is for a person to
-  appoint, so putting or removing one waits. Any other change, an app's catalog for one,
-  is analyzed, and its grants wait for a person: through `ControlService` or the service port no one is the trust root,
-  whoever the caller states (`CTL-81`, [Testing policies](./testing.md)).
-- `putRole` replaces a role whole, so replaying one is idempotent. A conflict (`409`) is the projection's to retry.
-- `skip-shadow` takes the document's staging slot, and a change someone else is shadowing holds it: do not have people
-  and a sync change the same document.
+- Run each change through `propose`, `skip-shadow`, `publish` (`ControlClient.proposeAndPublishWithoutShadow`). For
+  tenant roles, authenticate as a service principal holding the [role class](./testing.md#the-role-class)
+  (`cosec:manage-roles`, `cosec:write`, and `cosec:skip-shadow` on tenant documents, plus `cosec:grant` on their
+  scopes). Its roles-only changes need no human approver and record the class in the change history. Roles belonging to
+  the control plane's own app (`cosec.control.app-id`) are excluded from the class (adding or removing them always waits
+  for a person), and any other change (such as an app catalog) goes through normal grant analysis and human approval:
+  neither `ControlService` nor the service port grants trust-root status regardless of the declared caller
+  ([Testing policies](./testing.md#approval)).
+- `putRole` replaces the role whole, so replaying it is idempotent; retry on `409` conflict.
+- `skip-shadow` claims the document's staging slot, which conflicts with an active shadow window: avoid concurrent human
+  edits and automated sync on the same document.
 
 ## Storing catalogs and grants
 
-App documents belong to the platform: only principals of the `(platform)` tenant may change them, while a tenant's
-principals change only their own tenant document. Publish a document through the control plane, either whole
-(`POST /documents/app:order:apply`) or as entry operations (`putCatalog`, `putPolicy`, `putBinding`, `putRole`), or with
-`cosec-migrate publish` for a first revision. Changes are checked, compiled and can be shadowed before they publish:
-see [Testing policies](./testing.md) and [Storage](../operations/storage.md).
+App documents belong to the platform: only `(platform)` principals may modify them, while tenant principals modify only
+their own tenant document. Publish through the control plane either whole (`POST /documents/app:order:apply`) or per
+entry (`putCatalog`, `putPolicy`, `putBinding`, `putRole`), or seed a first revision with `cosec-migrate publish`. See
+[Testing policies](./testing.md) and [Storage](../operations/storage.md).
 
 ## Generating a catalog from OpenAPI
 
-With `cosec-openapi` and springdoc, the `cosecServiceGenerator` actuator endpoint generates both halves of a service's
-setup from the OpenAPI document springdoc scans:
+With `cosec-openapi` and springdoc, the `cosecServiceGenerator` actuator endpoint generates both artifacts from
+springdoc's scanned OpenAPI document:
 
-- `cosecServiceGenerator/routes`: the [route map](./language.md#route-maps).
-- `cosecServiceGenerator/app`: the app document.
+- `cosecServiceGenerator/routes` — the [route map](./language.md#route-maps).
+- `cosecServiceGenerator/app` — the app document.
 
-The service is `info.x-cosec-service`, or else `info.title`. Each operation's action is `<service>:<operationId>`, or
-its `x-cosec-action`. Its resource is `<service>/{<variable>}/...`, every variable of its path in order
-(`/users/{id}/avatar/{size}` is `user/{id}/{size}`; `<service>` without a variable), or its `x-cosec-resource`. Its path
-is the document's `servers` path followed by the operation's, without the context path (`server.servlet.context-path`,
-`spring.webflux.base-path`), as CoSec decides requests: a server `https://api.example.com/api/v1` and a path
-`/orders/{id}` are the route `/api/v1/orders/{id}`. Servers with different paths, or a server path holding a server
-variable, fail generation: which one the host serves cannot be told. Only servers you wrote count (an `OpenAPI` bean's,
-`@OpenAPIDefinition`'s or a customizer's): where none is written, springdoc puts a server of its own, `Generated server
-url`, into the document it caches, taken from the last request for the API docs (its URL, query string included), so
-generation leaves it out and the routes sit at the root of the application, whoever fetched the docs last. The app document is a catalog with one group per operation's first tag (`default` without one),
-and one [short-form permission](#short-form-permissions) per action, `<verb>`, allowing that action on any resource
-(the policy `perm:<service>/<verb>`); no policy is written by hand. It has no roles and no bindings: add them, review
-the document, and publish it as above. The groups are not `spaced`, so a permission applies in the default space only:
-set `"spaced": true` on the groups of an app that uses spaces
-([Apps with spaces](../scenarios/spaces.md)). Generation fails on an operation without an action, an `operationId`
-used twice, or two operations one request could match.
+Mapping rules:
 
-A path whose Path Item is a `$ref` (OpenAPI 3.1) generates what the item it names generates: a reference to
-`#/components/pathItems/<name>` is followed, through further references. Generation fails, naming the path and the
-reference, when the target does not exist, the references loop, the reference points anywhere else (another file, a URL,
-another part of the document), or the path also has operations beside the `$ref`: the OpenAPI specification leaves such a
-combination undefined, and a route map that dropped or guessed an operation would grant less or more than the API
-describes.
+- **Service name**: `info.x-cosec-service`, else `info.title`.
+- **Action**: `x-cosec-action`, else `<service>:<operationId>`. (For `app`, every action's service prefix must match
+  `<service>`.)
+- **Resource**: `x-cosec-resource`, else `<service>/{<var>}/...` with every path variable in order (for example
+  `/users/{id}/avatar/{size}` becomes `user/{id}/{size}`; `<service>` when there are no variables).
+- **Route path**: the operation's `servers` path (falling back to the Path Item's, then the document's) prepended to the
+  operation's path, with the Spring context path (`server.servlet.context-path`, `spring.webflux.base-path`) stripped so
+  routes match what CoSec authorizes (for example server `https://api.example.com/api/v1` + `/orders/{id}` yields
+  `/api/v1/orders/{id}`). Springdoc's synthetic `Generated server url` (cached from the last API-docs request) is
+  ignored, so without explicit servers routes sit at the application root.
+- **Catalog**: one group per operation's first tag (`default` if untagged), with one
+  [short-form permission](#short-form-permissions) `<verb>` per action allowing it on any resource (policy
+  `perm:<service>/<verb>`). Groups default to non-`spaced` (default space only); add `"spaced": true` for apps that use
+  spaces ([Apps with spaces](../scenarios/spaces.md)). No roles or bindings are generated — add them, review, and
+  publish.
 
-Worked examples of everything on this page, with documents that run: [System and custom roles](../scenarios/roles.md),
-[Apps with spaces](../scenarios/spaces.md), [A tenant owner](../scenarios/tenant-owner.md) and
+Generation fails rather than guessing when:
+
+- springdoc serves no single OpenAPI document or scanned zero operations;
+- an operation lacks both `operationId` and `x-cosec-action`, repeats an `operationId`, or collides with another
+  operation on the same request;
+- multiple servers have different paths, or a server path contains a server variable, relative path, or dot segment;
+- an OpenAPI 3.1 Path Item `$ref` does not target `#/components/pathItems/<name>` in the same document, points to a
+  missing target, loops, or has sibling operations alongside `$ref`.
+
+Worked examples with runnable documents: [System and custom roles](../scenarios/roles.md),
+[Apps with spaces](../scenarios/spaces.md), [A tenant owner](../scenarios/tenant-owner.md), and
 [Roles from an external source](../scenarios/external-source.md).
 
 **Next:** limit how often allowed requests may run, in [Rate limiting](./rate-limiting.md).
