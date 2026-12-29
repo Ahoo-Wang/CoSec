@@ -15,7 +15,7 @@ import { DefaultTheme } from 'vitepress'
 
 export const REPO_URL = 'https://github.com/Ahoo-Wang/CoSec'
 
-// One sidebar for the whole site: with 28 pages, seeing every area at once beats per-section sidebars.
+// One sidebar for the whole site: with 34 pages, seeing every area at once beats per-section sidebars.
 const sidebar: DefaultTheme.SidebarItem[] = [
   {
     text: 'Guide',
@@ -87,7 +87,7 @@ export const en: DefaultTheme.Config & { label: string, lang: string, title: str
   label: 'English',
   lang: 'en',
   title: 'CoSec',
-  description: 'Multi-tenant reactive security for Spring: IAM-style policies and role-based permissions, evaluated deny-first.',
+  description: 'Multi-tenant, non-blocking authorization for Spring: IAM-style policy documents and role-based permissions, evaluated deny-first.',
   themeConfig: {
     outline: [2, 3],
     nav: [
