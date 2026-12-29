@@ -58,12 +58,22 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "Keep pnpm pinned to the same version across typescript/, wiki/ and GitHub Actions (TypeScriptWorkspaceTest)",
+      "matchPackageNames": [
+        "pnpm"
+      ],
+      "groupName": "pnpm"
+    },
+    {
       "description": "The TypeScript workspace's tooling (eslint, typescript, prettier, vite, vitest and the like): minor and patch updates in one PR",
       "matchManagers": [
         "npm"
       ],
       "matchFileNames": [
         "typescript/**"
+      ],
+      "excludePackageNames": [
+        "pnpm"
       ],
       "matchUpdateTypes": [
         "minor",
