@@ -7,9 +7,9 @@ description: "The ways to run CoSec: one service that enforces, a gateway with s
 
 For an operator or an architect deciding which processes run CoSec and what each one needs. Every topology below is a
 set of Spring Boot applications on one Redis; they differ in who decides, who verifies tokens and who holds which
-secret. Read the [hardening checklist](../guide/security-model.md#hardening-checklist) with it: this page says what each
-topology rests on, the checklist what to set before it carries traffic. The settings are in
-[Configuration](./configuration.md), the gateway image in [Deployment](./deployment.md).
+secret. Read the [hardening checklist](../guide/security-model.md#hardening-checklist) alongside it: this page says what
+each topology rests on, and the checklist says what to verify before carrying traffic. Settings live in
+[Configuration](./configuration.md), and container manifests in [Deployment](./deployment.md).
 
 | Topology | Processes | Who decides | Who verifies tokens | Rests on |
 |---|---|---|---|---|
@@ -23,21 +23,17 @@ topology rests on, the checklist what to set before it carries traffic. The sett
 
 ## What every topology shares
 
-- **Redis is the store of record** for the documents, revocations and sessions, with `maxmemory-policy noeviction`,
-  persistence, a replica and a backup ([Redis requirements](./storage.md#redis-requirements)). Everything that reads or
-  writes CoSec's keys uses one `cosec.key-prefix` per environment.
-- **`cosec.jwt.secret` signs and verifies.** HMAC is symmetric: **every process that holds the secret can issue a token
-  for any tenant, principal and role**, the `(platform)` administrator of the control plane included. A service that
-  "only verifies" is an issuer to anyone who takes its configuration. Give the secret only to processes you would trust
-  to issue, keep it in a secret store, and treat a leak as a leak of every account. Rotating it invalidates every token
-  signed with the old one: at the moment instances switch, each request is `401` `token-invalid` on an instance that
-  has the other secret, and every session has to log in again. There is one secret per deployment and no key id, so a
-  rolling restart is a mixed fleet for its duration; plan a rotation in a quiet window, and expect to log everyone out.
-- **The starter checks modules at startup** and fails naming the artifact that is missing
-  ([Modules](../guide/introduction.md#modules), STA-1). It also refuses a `cosec.*` switch written with a value it cannot
-  read (`true` or `false`; `enforce` or `gateway` for `cosec.pipeline.mode`; `memory` or `redis` for the API key store)
-  rather than reading it as "off" ([Feature switches](./configuration.md#feature-switches)), and logs one `INFO` line of
-  what CoSec is configured as, or one `WARN` when `cosec.enabled=false`
+- **Redis is the store of record** for documents, revocations and sessions, running `maxmemory-policy noeviction` with
+  persistence, a replica and backups ([Redis requirements](./storage.md#redis-requirements)). Every process in one
+  environment shares one `cosec.key-prefix`.
+- **`cosec.jwt.secret` both signs and verifies.** HMAC is symmetric: **every process holding the secret can issue a
+  token for any tenant, principal and role**, including the `(platform)` control-plane administrator. Treat a verifier
+  as an issuer, store the secret in a secret store, and treat any leak as a compromise of every account. Because there
+  is one secret per deployment and no key id, rotating it produces `401` `token-invalid` across mixed instances during a
+  rolling restart and logs every session out; plan rotations in a quiet window.
+- **Startup checks guard wiring.** The starter verifies required modules ([Modules](../guide/introduction.md#modules)),
+  rejects unknown `cosec.*` keys and unreadable feature switches ([Feature switches](./configuration.md#feature-switches)),
+  and logs one `INFO` startup summary—or one `WARN` when `cosec.enabled=false`
   ([Startup summary](./observability.md#startup-summary)).
 
 ## One service that enforces
@@ -46,57 +42,55 @@ What the Quick Start builds: one Spring Boot application with the default `cosec
 
 | | |
 |---|---|
-| Runs | the application, with `cosec-spring-boot`, its web adapter (`cosec-webflux` or `cosec-webmvc`) and `cosec-cocache` with Spring's Redis starter and CoCache's; optionally `cosec-control`, `cosec-kafka`, `cosec-micrometer` |
-| Sets | `cosec.jwt.secret`, `spring.data.redis.*`, and, for what it serves, `cosec.authorization.scope.app-id` and `cosec.authorization.remote-ip.max-trusted-index` |
-| Reaches | Redis (the primary), and Kafka when audit goes there |
-| Rests on | the signing secret; the client address, which depends on the proxies in front of it |
-| CoSec checks | the modules a feature needs; the three token stores; that Redis cannot evict; the client-address setting; readiness on the platform document |
-| CoSec does not check | that Redis persists or has a replica; that two environments use two prefixes; that the secret is the same across processes |
+| Runs | the application with `cosec-spring-boot`, a web adapter (`cosec-webflux` or `cosec-webmvc`), `cosec-cocache` (plus Spring's Redis and CoCache's starters); optionally `cosec-control`, `cosec-kafka`, `cosec-micrometer` |
+| Sets | `cosec.jwt.secret`, `spring.data.redis.*`, and as needed `cosec.authorization.scope.app-id` and `cosec.authorization.remote-ip.max-trusted-index` |
+| Reaches | Redis (primary), and Kafka when audit goes there |
+| Rests on | the signing secret; the client address derived from proxies in front of it |
+| CoSec checks | required modules; the three token stores; Redis `noeviction`; client-address settings; readiness on the platform document |
+| CoSec does not check | Redis persistence or replication; distinct key prefixes across environments; secret parity across processes |
 
 See [Quick start](../guide/quick-start.md), [Web integration](../integration/web.md) and [Storage](./storage.md).
 
 ## A gateway with services behind it
 
-A Spring Cloud Gateway decides with the documents; each service sets `cosec.pipeline.mode=gateway` and reads the caller
-from the `CoSec-Identity` header the gateway forwards.
+Spring Cloud Gateway decides with policies; each downstream service sets `cosec.pipeline.mode=gateway` and reads the
+caller from the `CoSec-Identity` header the gateway forwards.
 
 | | |
 |---|---|
 | Runs | the gateway (the [image](./deployment.md), or `cosec-gateway` with `cosec-cocache`), and each service with `cosec-webflux` or `cosec-webmvc` |
-| Sets | gateway: `cosec.jwt.secret`, Redis, the routes; service: `cosec.pipeline.mode=gateway` and `cosec.pipeline.identity.only-gateway-can-reach=true` (no Redis, no secret) |
+| Sets | gateway: `cosec.jwt.secret`, Redis, routes; service: `cosec.pipeline.mode=gateway` and `cosec.pipeline.identity.only-gateway-can-reach=true` (no Redis, no secret) |
 | Reaches | gateway: Redis and the services; service: nothing of CoSec's |
 | Rests on | **the network, alone** |
-| CoSec checks | a `WARN` at the service's start; startup fails when a gateway host sets `gateway` mode; per request, a header that is unreadable, from an unknown format version, too old or too large is refused |
-| CoSec does not check | who can reach the service |
+| CoSec checks | refuses startup without the reachability statement, with a hidden-method filter, or with `gateway` mode on a Spring Cloud Gateway host; logs one `INFO` line confirming the boundary statement; per request, rejects unreadable, unknown-version, expired or oversize headers |
+| CoSec does not check | who can actually reach the service |
 
-The header is unsigned base64url JSON, with no key and no signature. **A service in `gateway` mode believes any
-`CoSec-Identity` it receives**: anyone who can send it a request can be the platform administrator. What holds the
-boundary is the network: a Kubernetes `NetworkPolicy` that admits only the gateway's pods, a private network, or mutual
-TLS. A namespace with no policy, which is the Kubernetes default, lets any pod in the cluster send the header.
+`CoSec-Identity` is unsigned base64url JSON. **A service in `gateway` mode trusts any `CoSec-Identity` it receives**:
+anyone who can reach it can impersonate any principal, including the platform administrator. Enforce network isolation
+before exposing the service—a Kubernetes `NetworkPolicy` admitting only the gateway's pods, a private network, or mutual
+TLS. A default Kubernetes namespace has no policy and allows any pod in the cluster to send the header. Copy
 [`k8s/examples/gateway-mode-service-networkpolicy.yaml`](https://github.com/Ahoo-Wang/CoSec/blob/main/k8s/examples/gateway-mode-service-networkpolicy.yaml)
-is a `NetworkPolicy` to copy for the service: it admits the service's port from the pods labeled
-`app.kubernetes.io/name: cosec-gateway` in the gateway's namespace and from nothing else. It needs a network plugin that
-enforces `NetworkPolicy`; without one it does nothing, so test that a pod of another label cannot connect.
-`cosec.pipeline.identity.max-age` bounds only how old a captured header may be, and a forger sets it to now. Build
-the boundary before the service is reachable at all ([Services behind the gateway](./deployment.md#services-behind-the-gateway),
-[Trust boundaries](../guide/security-model.md#trust-boundaries)).
+to admit only pods labeled `app.kubernetes.io/name: cosec-gateway` in the gateway's namespace, and verify your CNI
+plugin enforces it by testing from an unlabeled pod. `cosec.pipeline.identity.max-age` only limits replay of a captured
+header; a forger sets `iat` to now. See [Services behind the gateway](./deployment.md#services-behind-the-gateway) and
+[Trust boundaries](../guide/security-model.md#trust-boundaries).
 
 ## A gateway and services that decide again
 
 The gateway authenticates and decides, forwards the credential (`cosec.gateway.identity.forward-authorization: true`,
-only to `lb://` routes and routes marked `cosec-identity: true`), and each service runs the full pipeline.
+only to `lb://` routes and routes marked `cosec-identity: true`), and each downstream service runs the full pipeline.
 
 | | |
 |---|---|
 | Runs | the gateway as above, and services in `enforce` mode |
 | Sets | on each service: the gateway's `cosec.jwt.secret`, Redis, the same `cosec.key-prefix`, and its own `cosec.authorization.scope.app-id` |
 | Reaches | gateway and services: Redis |
-| Rests on | the secret shared by every process (see above), and the prefix agreeing |
+| Rests on | the shared signing secret (see above), and matching key prefixes |
 | CoSec checks | nothing across processes |
-| CoSec does not check | that the gateway and a service hold the same secret or prefix |
+| CoSec does not check | whether the gateway and services share the same secret or key prefix |
 
-A different secret shows as `401` `token-invalid` at the service; a different prefix as `503`, because the service
-reads no platform document. Documents, action names and the two decisions are in
+A mismatched secret returns `401` `token-invalid` at the service; a mismatched prefix returns `503` because no platform
+document is found. Documents, action names and double-enforcement flow are worked through in
 [Gateway topologies](../scenarios/gateway.md).
 
 ## A service that verifies tokens another service issues
@@ -106,90 +100,87 @@ A resource server beside an issuer: it verifies the issuer's tokens and decides 
 | | |
 |---|---|
 | Runs | one application in `enforce` mode, with `cosec-cocache`, and no login |
-| Sets | the issuer's `cosec.jwt.secret` and `cosec.jwt.algorithm`; `spring.data.redis.*` of **the issuer's Redis** and the issuer's `cosec.key-prefix`; a platform document of its own, in memory |
+| Sets | the issuer's `cosec.jwt.secret` and `cosec.jwt.algorithm`; **the issuer's Redis** (`spring.data.redis.*`) and `cosec.key-prefix`; its own in-memory platform document |
 | Reaches | the issuer's Redis |
 | Rests on | the issuer's secret, and reading the issuer's revocations |
-| CoSec checks | the three token stores at startup; a `WARN` when the reader is `RevocationReader.NONE` |
-| CoSec does not check | that the prefix is the issuer's: a different one reads an empty table, and revoked tokens are accepted without a message |
+| CoSec checks | the three token stores at startup; logs a `WARN` when using `RevocationReader.NONE` |
+| CoSec does not check | that the prefix matches the issuer's: a different prefix reads an empty revocation table and accepts revoked tokens silently |
 
-[A service that verifies tokens another service issues](../scenarios/resource-server.md) has the document and the
-sample.
+See [A service that verifies tokens another service issues](../scenarios/resource-server.md) for the document and sample.
 
 ## A login service
 
-The application that signs tokens (`cosec-login` and `cosec-jwt` come with the starter).
+The application that issues tokens (`cosec-login` and `cosec-jwt` come with the starter).
 
 | | |
 |---|---|
-| Runs | one application with `cosec.authentication.login.*`, which can serve the refresh and logout routes |
-| Sets | `cosec.jwt.*`, `cosec-cocache` for the stores; behind a gateway, `cosec.jwt.enabled=true` |
-| Reaches | Redis (it writes revocations and sessions) |
-| Rests on | **the signing secret, which is the root of trust of every account** |
-| CoSec checks | the secret's presence, the token stores, and the refresh and logout routes at startup |
-| CoSec does not check | that the gateway and the verifiers hold the same secret |
+| Runs | one application with `cosec.authentication.login.*`, optionally serving refresh and logout routes |
+| Sets | `cosec.jwt.*` and `cosec-cocache` for token stores; behind a gateway, `cosec.jwt.enabled=true` |
+| Reaches | Redis (writes revocations and sessions) |
+| Rests on | **the signing secret, the root of trust of every account** |
+| CoSec checks | secret presence and length, token stores, and refresh/logout route configuration at startup |
+| CoSec does not check | whether the gateway and verifiers hold the same secret |
 
-See [Authentication](../integration/authentication.md) and [What your application serves](../integration/clients.md#what-your-application-serves).
+See [Authentication](../integration/authentication.md) and
+[What your application serves](../integration/clients.md#what-your-application-serves).
 
 ## The control plane {#the-control-plane}
 
-The only writer of documents: changes are validated, shadowed and approved before they publish. It runs in one of two
-deployments, and in these two only. Both run the same code; they differ in where the control plane lives and in who
-calls it.
+The sole writer of policy documents: changes are validated, shadowed and approved before publishing. It runs in exactly
+two deployments using the same code, differing in where it lives and who calls it.
 
 ### Gateway, control-plane host and IAM {#control-plane-host}
 
-The control plane is a process of its own, the `cosec-control` image, behind the gateway. The IAM service is a caller of
-it, like any other service you admit.
+The control plane runs as its own process—the `cosec-control` image—behind the gateway. The IAM service calls its
+service port like any other admitted service.
 
 | | |
 |---|---|
-| Runs | the gateway as above; the [`cosec-control` image](./deployment.md#the-control-plane-host); and your IAM service, which issues tokens and, for what it changes itself, calls the host's service port |
-| Sets | on the host: `cosec.pipeline.identity.only-trusted-callers-can-reach=true` (the image does not start without it), the Redis account that writes the documents, and a policy per port of the network that admits only its callers; on the gateway: the route `/cosec/control/**` to the host, with `cosec-app-id: cosec-control`; the first administrator with `cosec-migrate bootstrap` |
-| Reaches | Redis (writes), and Kafka when the change log goes there; the IAM service reaches the host's service port |
-| Rests on | **the network that admits the gateway and the services you name**, and write access to Redis. The host holds no signing secret: it verifies no token |
-| CoSec checks | that the statement is written; that it names the right one (the gateway's alone fails beside a service port); that the image has no credential verification, login or API keys on; each control action, decided by the policies for the principal the caller states |
-| CoSec does not check | that the statement is true; that a service admitted to the service port states only the principal it acts as |
+| Runs | the gateway as above; the [`cosec-control` image](./deployment.md#the-control-plane-host); and your IAM service, which issues tokens and calls the host's service port for programmatic changes |
+| Sets | host: `cosec.pipeline.identity.only-trusted-callers-can-reach=true` (required to start), a Redis account with write access, and a per-port network policy admitting only its callers; gateway: route `/cosec/control/**` to the host with `cosec-app-id: cosec-control`; first administrator via `cosec-migrate bootstrap` |
+| Reaches | Redis (writes), Kafka when audit goes there; IAM reaches the host's service port |
+| Rests on | **the network admitting the gateway and named services**, and write access to Redis. The host holds no signing secret and verifies no tokens |
+| CoSec checks | reachability statement is set and matches the ports (`only-gateway-can-reach` alone fails with a service port); credential verification, login and API keys stay off on the image; each control action is authorized by policies for the stated principal |
+| CoSec does not check | whether the network statement holds, or whether an admitted service claims only the principal it acts for |
 
-The first platform document still comes from `cosec-migrate publish`; until it is installed the host is not ready.
-The operators' calls arrive through the gateway, which verified their token and forwards the identity. A service calls
-the service port through `HttpControlService` (`cosec-control-http`, `cosec.control.service-url`), which writes the
-`CoSec-Identity` header for each call ([Changing policies from your code](../integration/checks.md#changing-policies-from-your-code)).
+Install the first platform document with `cosec-migrate publish`; until then the host is not ready. Operator calls arrive
+through the gateway, which verifies their token and forwards `CoSec-Identity`. Services call the service port through
+`HttpControlService` (`cosec-control-http`, `cosec.control.service-url`), which writes `CoSec-Identity` per call
+([Changing policies from your code](../integration/checks.md#changing-policies-from-your-code)).
 
 ### Gateway and an IAM that embeds the control plane {#control-plane-embedded}
 
-The control plane is a library of the IAM service, which is an application of your own behind the gateway. There is no
-control-plane host.
+The control plane runs as a library inside your IAM application behind the gateway, with no separate control-plane host.
 
 | | |
 |---|---|
-| Runs | the gateway as above; one IAM application with `cosec-control` and `cosec-cocache`, in `enforce` with `cosec.pipeline.caller=forwarded-identity`, which calls the control plane from its own code through [`ControlService`](../integration/checks.md#changing-policies-from-your-code) |
-| Sets | `cosec.pipeline.identity.only-gateway-can-reach=true`; the Redis account that writes the documents; for operators, the gateway route `/cosec/control/**` to the IAM service, with `cosec-app-id: cosec-control`; `cosec.control.http.enabled=false` when nobody calls the control API over HTTP and the code reaches it in process only |
-| Reaches | Redis (writes), and Kafka when the change log goes there |
-| Rests on | **the gateway as the only way in**, the IAM service's own code, and write access to Redis: code in that process holds the store's write account, and what it states as the acting principal is believed |
-| CoSec checks | the statement, and a hidden-method filter; each control action, decided by the policies for the principal the call states, and recorded as that principal's step, with `via.method: in-process` for a call from code |
-| CoSec does not check | that the statement is true; the IAM service's own routes: on a host that takes its caller from the identity the web adapter does not decide a request, so they are authorized at the gateway or not at all |
+| Runs | the gateway as above; one IAM application with `cosec-control` and `cosec-cocache` in `enforce` mode with `cosec.pipeline.caller=forwarded-identity`, calling [`ControlService`](../integration/checks.md#changing-policies-from-your-code) in process |
+| Sets | `cosec.pipeline.identity.only-gateway-can-reach=true`; a Redis account with write access; for operators, gateway route `/cosec/control/**` to the IAM service with `cosec-app-id: cosec-control`; set `cosec.control.http.enabled=false` when accessed in process only |
+| Reaches | Redis (writes), and Kafka when audit goes there |
+| Rests on | **the gateway as the sole entry point**, the IAM service's own code, and write access to Redis: in-process code holds the write account and its asserted acting principal is believed |
+| CoSec checks | reachability statement and absence of a hidden-method filter; each control action is authorized for the stated principal and recorded with `via.method: in-process` for code calls |
+| CoSec does not check | whether the network statement holds; the IAM service's own routes (with `forwarded-identity`, the web adapter does not authorize requests, so those routes must be authorized at the gateway) |
 
-A change that needs a second person's approval stops at `AWAITING_APPROVAL` whoever proposed it: a person approves it
-on the operators' routes, through the gateway. Every instance of the IAM service runs the control plane's maintenance
-passes (reclaiming revisions, closing shadow windows, reconciling the app and staged lists), kept apart by their leases as
-a control host's are: any number of instances may, and one does each at a time.
+Changes requiring a second approval stop at `AWAITING_APPROVAL` regardless of proposer and are approved by a person on
+the operators' routes through the gateway. Every IAM instance runs control-plane maintenance passes (revision
+reclamation, shadow-window closing, app and staged list reconciliation), coordinated by leases so multiple replicas are
+safe and only one runs each pass at a time.
 
 ### What the control plane trusts, and what it does not {#what-the-control-plane-trusts}
 
-Both deployments believe the `CoSec-Identity` header they receive, and the header carries no signature (`STA-9`). So
-whoever can reach the host, or the IAM service, is whoever they claim to be, a platform administrator included, and can
-publish any policy of any tenant. The control plane still decides and records every call: each is decided by the
-policies for the principal it states, and each step records that the identity was asserted, with the credential's method
-and id, the request's id and the address of the connection it arrived on
-([Control-plane change log](./observability.md#control-plane-change-log)). It is not a defence against a
-compromised workload that can reach it, which can also approve its own changes. **The network is the boundary.** That is
-why the host does not start until the operator states what can reach it, and why a compromise of the gateway, or of any
-service admitted to the service port, is a compromise of the control plane. Signing the header is planned for 8.1.
+Both deployments trust the unsigned `CoSec-Identity` header they receive. Anyone who can reach the host or the IAM
+service can claim any principal—platform administrator included—and publish any policy for any tenant. The control plane
+still authorizes every call against the policies for the claimed principal and records the asserted identity, credential
+method and id, request id and peer connection address
+([Control-plane change log](./observability.md#control-plane-change-log)). That does not stop a compromised workload
+with network access from also approving its own changes. **The network is the boundary:** the host refuses to start
+without an explicit reachability statement, and compromising the gateway or any service admitted to the service port
+compromises the control plane.
 
-In both, a change to the platform document, the platform tenant's or the control app's that would keep its publisher out of
-the control plane is a `422` unless the publish says `"lockout": true` (check `V4`). A lock-out that was acknowledged, or
-one the check cannot see, is undone with `cosec-migrate restore`, run by whoever holds
-the store's credentials ([Recovering from a lock-out](./storage.md#recovering-from-a-lock-out)).
+In both deployments, a change to the platform document, the `(platform)` tenant document or the control app document
+that would lock its publisher out of the control plane fails with `422` unless published with `"lockout": true`. An
+acknowledged lock-out, or one the check cannot detect, is reversed with `cosec-migrate restore` by someone holding the
+store's credentials ([Recovering from a lock-out](./storage.md#recovering-from-a-lock-out)).
 
 See [The control plane](../policies/testing.md#the-control-plane), [Storage](./storage.md#publishing-documents) and
 [Change a document later](../guide/quick-start.md#change-a-document-later).

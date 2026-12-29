@@ -23,18 +23,18 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 - 两个版本都拒绝的请求，混合运行时不会被放行；
 - 支持回滚一个次版本，例外见[不支持的情形](#what-is-not-supported)。
 
-相隔更远的两个版本（8.n 与 8.n+2）不在承诺之内：一次升级完成之后再开始下一次。8.0 的预发布版本（8.0.0 的 alpha、beta 和候选发布版）彼此之间、对 8.0.0 都不作任何承诺。8.0.0-beta.9 之前的预发布版本对它不认识的每个身份成员都答 `400` `invalid-request`，所以这样的预发布版本上的服务放在较新的网关之后，会拒绝该网关新增的内容。
+相隔更远的两个版本（8.n 与 8.n+2）不在承诺之内：一次升级完成之后再开始下一次。
 
 ### 怎样守住这个承诺 {#how-the-promise-is-kept}
 
 | 跨越边界的内容 | 谁写，谁读 | 实例怎样读较新实例写下的内容 |
 |---|---|---|
-| `CoSec-Identity` 头，格式 `v: 1` | 网关（以及 `HttpControlService` 的转写）写，每个 `gateway` 模式的服务读 | 忽略任何层级上它不认识的成员，除非头的 `crit` 列出了它。`crit` 列出、而它不认识的成员使请求被拒绝，答 `503` `unavailable`，绝不缺了它照读（`IDN-41`）：服务升级之后，同样的请求就会通过。畸形的 `crit` 是 `400` `invalid-request`；`v: 1` 以外的格式版本是 `401` `token-invalid`。每个 8.x 服务都读不超过 8 KB 的头，没有 8.x 版本会调低它；CoSec 的写方最多写 6 KB，所以以后的版本新增的内容放得下（`IDN-43`，[网关后面的服务](../integration/web.md#services-behind-the-gateway)） |
-| Redis 中带 `format` 的记录（会话，控制面与影子窗口的记录） | 写入它的实例，以及读取它的每个实例 | 忽略它不认识的成员，除非记录的 `crit` 列出了它。`crit` 列出、而它不认识的成员，或更晚的格式，使这一条记录被拒绝，既不读也不改写：读它的调用答 `503`，其他每条记录照常读取（`SNP-27`）。格式号只随大版本改变（`SNP-29`）（[读取方不认识记录的格式时](./storage.md#record-formats)） |
-| 策略文档，`schema: 2` | 控制面和 `cosec-migrate` 写，每个实例读 | 始终严格读取：它不安装无法编译的文档（不认识的成员、重复的键、类型错误、模式中的保留字符），需要它的请求失败即拒绝：`503`，决策事件里是 `DocumentInvalid`，除非有 DENY 先命中。每个实例报告它读得懂的文档格式级别（`formatLevel`，8.0 为 1，[存储的读方](../policies/testing.md#instances)） |
-| API key 记录，`format: 3` | `RedisApiKeyStore` 写，每个认证 API key 的实例读 | 与文档一样，作为认证的输入严格读取：缺失的角色上限绝不能读作“没有上限”。格式不同或带有它不认识的成员的 key 绝不缺了它照读：出示它的请求失败即拒绝，答 `503`。以后的 8.x 版本只在用到新成员的 key 上写新成员，所以没有用到新内容的 key 在两个版本里是同一条记录 |
-| 令牌 | 签发方签名，每个校验方读取 | 读取它认识的声明（[客户端可以读取的声明](../integration/clients.md#the-claims-a-client-may-read)），忽略其余。它读取 JWS `crit` 头：`crit` 列出它不理解的头参数的令牌以 `503` `unavailable` 拒绝，绝不在不理解的情况下读取，校验方升级后即可通过；8.0 不理解任何关键头参数，格式不对的 `crit` 答 `401` `token-invalid`（`IDN-47`）。它拒绝带 `act` 声明的令牌、本该是访问令牌的位置上的刷新令牌，以及会话声明不完整的令牌 |
-| 两个版本在同一个 Redis 上共用的东西：每个 key 怎样派生，限流、会话索引与社交登录计数三个脚本存什么，失效通道 | 每个实例 | 在 8.x 内冻结（[Redis 的 key](./storage.md#redis-keys)，`SNP-26`）：两个版本的实例对同一个客户端只计一次数，看得见彼此写下的吊销，读同样的文档。以后的 8.x 版本若换一种计数或派生方式，会用新的键空间 |
+| `CoSec-Identity` 头，格式 `v: 1` | 网关（以及 `HttpControlService` 的转写）写，每个 `gateway` 模式的服务读 | 忽略任何层级上不认识的成员，除非 `crit` 列出了它。`crit` 列出而不认识的成员失败即拒绝，返回 `503` `unavailable`，服务升级后即通过。畸形 `crit` 返回 `400` `invalid-request`；`v: 1` 以外的格式版本返回 `401` `token-invalid`。每个 8.x 服务最多读取 8 KB，CoSec 写方最多写 6 KB（[网关后面的服务](../integration/web.md#services-behind-the-gateway)） |
+| Redis 中带 `format` 的记录（会话、控制面与影子窗口记录） | 写入它的实例，以及读取它的每个实例 | 忽略不认识的成员，除非 `crit` 列出了它。不认识的 `crit` 成员或更晚的格式仅拒绝这一条记录（`503`），既不读也不改写，其余记录照常读取。格式号只随大版本改变（[读取方不认识记录的格式时](./storage.md#record-formats)） |
+| 策略文档，`schema: 2` | 控制面和 `cosec-migrate` 写，每个实例读 | 始终严格读取：不安装无法编译的文档（不认识的成员、重复的键、类型错误、模式中的保留字符），需要它的请求失败即拒绝（`503`，`DocumentInvalid`），除非有 DENY 先命中。每个实例报告支持的 `formatLevel`（8.x 为 `1`，[存储的读方](../policies/testing.md#instances)） |
+| API key 记录，`format: 3` | `RedisApiKeyStore` 写，每个认证 API key 的实例读 | 与文档一样作为认证输入严格读取：缺失角色上限绝不能读作没有上限。不同格式或不认识的成员失败即拒绝，返回 `503`。后续 8.x 版本仅在用到新成员的 key 上写入新成员 |
+| 令牌 | 签发方签名，每个校验方读取 | 读取认识的声明（[客户端可以读取的声明](../integration/clients.md#the-claims-a-client-may-read)），忽略其余。读取 JWS `crit` 头：不理解的 `crit` 头参数失败即拒绝，返回 `503` `unavailable`，校验方升级后通过（8.x 不理解任何关键头参数；畸形 `crit` 返回 `401` `token-invalid`）。拒绝带 `act` 声明的令牌、出现在访问令牌位置的刷新令牌，以及会话声明不完整的令牌 |
+| 共用 Redis 布局：键派生、限流/会话/社交登录脚本、失效通道 | 每个实例 | 在 8.x 内冻结（[Redis 的 key](./storage.md#redis-keys)）：两个版本的实例共用计数、吊销与文档。后续 8.x 版本若采用不兼容的新方式，会使用新的键空间 |
 
 前两行背后的规则：较旧的读方可以忽略、或在改写记录时丢掉的成员，是它的缺失从不放宽判定或所存内容的成员。缺失会放宽某样东西的成员，即一条新的限制，会列在 `crit` 里，于是较旧的读方选择拒绝而不是放行。CoSec 8.0 的写方都不写 `crit`。以后的 8.x 版本不会写作为新限制的头成员或记录成员，直到每个读这个存储的实例都运行读得懂它的版本，依据是各实例报告的发布版本（见下文）；在那之前，它只写每个读方都读得懂的内容，不会有请求因此被拒绝。文档由人来写，不由 CoSec 写：以后的版本的控制面不会发布需要某个级别、而读这个存储的某个实例没有报告这个级别的文档。
 
@@ -51,7 +51,7 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 
 ### 从 8.0.0、8.0.1 或 8.1.0 升级之后 {#after-an-upgrade-from-8-1-0}
 
-面向运行控制面的部署。8.0.0、8.0.1 和 8.1.0 的两项检查，能被不该通过的人通过：授出分析（`CTL-50`），被能写入并发布某个租户文档的人；控制请求到达的端口（`CTL-58`、`CTL-69`），被任何能访问“从 `CoSec-Identity` 取调用方”的宿主的服务端口或管理端口的人。之后的版本两者都会拒绝，但**已经借此发布的内容仍然有效**：变更在发布时分析，升级之后不会再分析一次。所以请以平台管理员的身份做一次以下检查：
+面向运行控制面的部署。8.0.0、8.0.1 和 8.1.0 的两项检查存在绕过风险：能够写入并发布租户文档的人员可能绕过授出分析；能够访问“从 `CoSec-Identity` 取调用方”宿主的服务端口或管理端口的调用方可能绕过控制请求端口检查。后续版本会拒绝两者，但**已经借此发布的内容仍然有效**：变更只在发布时分析，升级后不会重新分析。请以平台管理员身份执行一次以下检查：
 
 1. **升级每个控制面实例，并等最后一个旧实例停止后再开始检查**：在那之前，它仍按旧的检查发布。`GET /instances` 显示每个进程运行的版本（[存储的读方](../policies/testing.md#instances)）。不能马上升级时，给控制面设 `server.request.header.forwarded.strategy=none` 可以堵住第二项；收回租户管理员对租户文档的 `cosec:write` 可以堵住第一项。
 2. **尽早做，并保存查到的内容。** 默认情况下，一份文档保留最近的 50 个修订，更早的保留 7 天。发布得比这更频繁的文档，什么都没查到不说明任何问题：请读它现在的策略允许了什么。
@@ -59,8 +59,8 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 4. **控制面曾在 Web 服务器处理转发头的情况下运行的**，要看什么能到达控制面、从哪里来。这包括 Kubernetes 和 Spring Boot 能识别的其他每个云平台，以及设过 `server.request.header.forwarded.strategy=web-server`（旧写法是 `server.forward-headers-strategy=native`）的部署。
    - 平台文档和 `tenant:(platform)` 里的每个绑定，`cosec-migrate bootstrap` 把管理员放在后者：`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:root`，以及你自己的、允许 `cosec:*` 或 `*` 的策略。每个名字都应当是你认识的。
    - 平台、应用和租户文档的每个修订。**它们记录的作者和审批在这里说明不了什么**：两者都由调用方自己声明。`origin.peer` 是请求来自的地址，任何头都改变不了它：在 `GET /changes/<id>` 里（id 是修订的 `provenance.change`），也在[变更日志](./observability.md#control-plane-change-log)的每一步里。它应当是你的网关的地址；在服务端口上，则是你放行的某个服务的地址。
-5. **用普通的变更移除不该存在的内容：先移除放入它的人的权限，再移除放入的内容。** 整份文档回滚会连别人之后发布的内容一起撤销。然后放弃这些人未结束的变更；第 4 步适用时，也放弃升级之前就已批准的变更：变更按它的作者在发布那一刻持有的权限分析，而已经给出的审批仍然算数。
-6. **看这些权限被用来做过什么**：移除授出不会撤销已经做的事。读一遍持有者批准过的变更，以及你自己的服务允许它创建的东西，例如 API key、用户和角色分配。
+5. **用普通变更移除不该存在的内容：先移除放入者的权限，再移除放入的内容。** 整份文档回滚会连别人之后发布的内容一并回滚。然后放弃这些人未结束的变更；第 4 步适用时，也放弃升级之前就已批准的变更：变更按作者在发布那一刻持有的权限分析，而已经给出的审批仍然算数。
+6. **排查这些权限被用来做过什么**：移除授权不会撤回已经执行的操作。检查持有者批准过的变更，以及你自己的服务允许它创建的资源，例如 API key、用户和角色分配。
 
 ### 升级到 8.1.2 {#an-upgrade-to-8-1-2}
 
@@ -84,7 +84,7 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 
 ### 看见混合版本的部署 {#seeing-a-mixed-deployment}
 
-每个带 `cosec-cocache` 的 CoSec 进程都写一个带有它所运行的 CoSec 发布版本的状态：启动时写一次，之后每 10 秒写一次，开着影子时每个影子报告间隔写一次（`SNP-25`）；它的启动摘要写着 `status=<instance> (release <v>)`。状态在最后一次写入一小时后过期；对影子窗口和 `propagation` 而言，实例只在拥有最近一分钟内的状态时才算存活。
+每个带 `cosec-cocache` 的 CoSec 进程都写入带有当前 CoSec 发布版本的状态：启动时写一次，之后每 10 秒写一次（开启影子窗口时按影子报告间隔写入）；其启动摘要显示 `status=<instance> (release <v>)`。状态在最后一次写入一小时后过期；对影子窗口和 `propagation` 而言，实例只在拥有最近一分钟内的状态时才算存活。
 
 - 控制 API 上的 `GET /instances` 列出最近一小时内报告过的每个进程及其发布版本，并按发布版本计数（[存储的读方](../policies/testing.md#instances)）。
 - 每个控制面主机上的仪表 `cosec.control.instances.releases` 是该主机上次读取这些读方时它们运行的发布版本个数。每个控制面主机在它的每次影子巡检时读取它们（启动日志行里的影子巡检间隔，至多一分钟；至多每 5 秒读一次），不论哪个副本持有这次巡检的租约，所以这个仪表不需要调用 `GET /instances`。在主机的第一次巡检之前（启动后至多一个间隔）它读作 `0`；读方无法读取时，它保留上一次的值（失败会写进日志）。在超过一次滚动升级所需的时间后仍大于 1，说明还有旧版本的实例在读这个存储（[可观测性](./observability.md#metrics)）。版本多于一个时，每当它们变化，控制面主机也记录一次日志。
@@ -137,24 +137,26 @@ description: "两个 8.x 版本混合运行时承诺什么、按什么顺序升�
 `cosec-migrate` 是 `migration/migrate/` 模块中的一次性命令行工具。没有应用依赖它，starter 也从不依赖它。它的契约是命令行：它的类不是库 API，任何版本都可能改变。使用你要部署的版本的工具：每个 [GitHub release](https://github.com/Ahoo-Wang/CoSec/releases) 都带有 `cosec-migrate-<version>.zip`，旁边是 `cosec-migrate-<version>.zip.sha256`。它不在 Maven Central。需要 Java 21 或更高版本：
 
 ```bash
-sha256sum -c cosec-migrate-8.0.0.zip.sha256   # macOS：shasum -a 256 -c
-unzip cosec-migrate-8.0.0.zip
-cosec-migrate-8.0.0/bin/cosec-migrate convert ...
+sha256sum -c cosec-migrate-8.1.2.zip.sha256   # macOS：shasum -a 256 -c
+unzip cosec-migrate-8.1.2.zip
+cosec-migrate-8.1.2/bin/cosec-migrate convert ...
 ```
 
 要从 CoSec 源码构建，运行 `./gradlew :migrate:installDist`；工具在 `migration/migrate/build/install/cosec-migrate/bin/cosec-migrate`。
 
-它的命令如下。退出码：`0` 完成，`1` 数据被拒绝、写入失败、`verify-chain` 发现断链或 `check-patterns` 发现需要改写的模式，`2` 用法错误。`publish`、`bootstrap`、`repair-references`、`verify-chain` 与 `check-patterns` 接受 `--cluster`，用于 Redis Cluster：这时 `--to-redis` 写种子节点，以逗号分隔（`redis://node-1:6379,redis://node-2:6379`）。其他命令读 Redis 的客户端不支持 Cluster：`convert`、`partition plan` 和 `api-keys` 先询问节点是否属于 Redis Cluster，是的话在读取任何东西之前就停止，因为扫描一个节点只能看到一个分片的 key（R2C-30）。每个命令只接受为它列出的选项：别的选项，例如 `publish --dry-run`，在读写任何东西之前就是用法错误，绝不会被忽略。
+它的命令如下。退出码：`0` 完成，`1` 数据被拒绝、写入失败、`verify-chain` 发现断链或 `check-patterns` 发现需要改写的模式，`2` 用法错误。`publish`、`bootstrap`、`repair-references`、`verify-chain`、`check-patterns` 和 `restore` 支持 `--cluster`，用于 Redis Cluster：此时 `--to-redis` 填写以逗号分隔的种子节点（`redis://node-1:6379,redis://node-2:6379`）。`convert`、`partition plan` 和 `api-keys` 使用普通 Redis 客户端，在读取任何数据前若检测到目标节点属于 Redis Cluster 会立即停止（扫描单节点只能看到一个分片）。每个命令只接受其列出的选项，传入其他选项（例如 `publish --dry-run`）会在读写前直接报用法错误（退出码 `2`）。
 
 | 命令 | 作用 |
 |---|---|
 | `convert` | 读取 7.x 数据（Redis 或导出的文件），翻译后把 8.0 文档和一份报告写入一个新目录。不向 Redis 写任何东西。 |
-| `publish` | 把一次已接受的转换中的文档作为它们的第一个修订写入 Redis，经过控制面的存储。从不触碰 7.x 的 key。 |
+| `publish` | 将已接受转换的文档（或通过 `--file` / `--document` 指定的单个手写文档）作为修订 1 经控制面存储写入 Redis。从不触碰 7.x 的 key。 |
 | `bootstrap` | 把平台租户的一个主体绑定到 `cosec:platform-admin`，让控制面有人可以写入。 |
 | `partition plan` | 分别用 `--partition platform` 和 `by-owner` 转换两次，为每个租户写出一份计划，由控制面提交。不向 Redis 写任何东西。 |
-| `repair-references` | 把每份文档的头所引用、而反向引用索引缺少的条目补进索引，删除没有任何头引用的条目，并补全 app 列表。 |
-| `verify-chain` | 沿每份文档的修订链检查，指出记录缺失的修订，即 Redis 故障切换丢失写入留下的痕迹，以及不跟随头的链的修订索引。不写入任何东西。 |
-| `check-patterns` | 在 8.0.0-beta.8 或更早的预发布版本写入的存储中，指出各文档头里本版本无法编译、或会读出另一种含义的每个模式（`DOC-15`），给出位置和写法。不写入任何东西。 |
+| `repair-references` | 按每份文档的头对账反向引用索引、清理失效引用、按需转换旧列表/索引条目，并补全应用列表。 |
+| `verify-chain` | 沿每份文档的修订链检查，报告缺失记录（如 Redis 故障切换丢失写入）或未跟随头链的修订索引。不写入任何东西。 |
+| `check-patterns` | 扫描已存储文档的头和未完成变更，找出无法编译或在反斜杠转义规则下含义发生变化的模式，给出位置与改写建议。不写入任何东西。 |
+| `restore` | 从保留的 `--revision <n>` 或 `--file <document.json>` 恢复单份文档（先预览再加 `--confirm <head revision>`），用于锁死恢复（[从锁死中恢复](./storage.md#recovering-from-a-lock-out)）。 |
+| `api-keys` | 将 `<prefix>:api-key` 下存储的 7.x API key 转换为 8.x 格式，并写出 `api-keys-report.json`（[API key 只收窄，成员关系决定](#api-keys-narrow-and-memberships-decide)）。 |
 
 #### 转换 {#convert}
 
@@ -198,14 +200,14 @@ cosec-migrate convert --from-files ./export --out ./converted
 | `UNDEFINED_PERMISSION` | 角色授权引用了所属应用没有定义的权限（规则 C6）。 | 定义这个权限，或从授权中删除它。 |
 | `UNDECODABLE` | 不是合法的 7.x JSON、7.x 自己的模型无法解码，或需要类路径上缺少的类（`ognl` 条件、自定义匹配器）。 | 修正存储的 JSON。自定义匹配器没有 8.0 形式，见 `CUSTOM_ACTION` 和 `CUSTOM_CONDITION`。 |
 | `RESERVED_POLICY_ID` | 策略 id 以 `perm:`、`g:`、`r:` 或 `cosec:` 开头，这些前缀留给生成的 id。 | 重命名这条策略，以及引用它的每个附加策略。 |
-| `INVALID_ID` | 8.0 无法容纳的 id：应用或空间 id 为 `*` 或空、应用 id 含 `:`、角色 id 含 `@`，或者转换出的文档中任何 id 含落单的 UTF-16 代理项（如 JSON 转义 `"\uD800"`，`IDN-10`），位置为文档及其 JSON 路径。 | 重命名。8.0 中 `*` 表示任意应用或空间。 |
+| `INVALID_ID` | 8.0 无法容纳的 id：应用或空间 id 为 `*` 或空、应用 id 含 `:`、角色 id 含 `@`，或者转换出的文档中任何 id 含落单的 UTF-16 代理项（如 `"\uD800"`），位置为文档及其 JSON 路径。 | 重命名。8.0 中 `*` 表示任意应用或空间。 |
 | `SLASH_IN_ID` | 含 `/` 的租户 id（`--partition by-owner` 时策略的 `tenantId`）或应用 id，任何 8.0 租户或应用 id 都不能含 `/`（[见下文](#tenant-and-app-ids-hold-no-slash)）。 | 在源系统中给该租户或应用改名，使其 id 不含 `/`，然后重新转换。 |
 | `DUPLICATE_ID` | 导出中同一条策略出现两次，导出中同一个应用出现两次（一项会替换另一项，它的授权就丢了），同一个应用中同一个权限出现两次，或两个应用 id 或租户 id 转换后的文件名只有大小写之差（`Order` 与 `order`：在 macOS 和 Windows 上是同一个文件）。文件名不同的 id，例如 `strasse` 与 `straße`，不算冲突。 | 只保留一个，或改名。 |
 | `OWNER_TENANT` | 使用 `--partition by-owner`，而策略的 `tenantId` 不指向任何租户。 | 设置它的 `tenantId`，或改用 `--partition platform` 转换。 |
 | `CONDITION_NOT_TRANSLATED` | 没有精确翻译的 7.x 内置条件，例如不是字面量、字面量前缀或字面量选择的 `regular`，或者动作不是 `all` 的语句中的 `path` 条件。还包括只有 7.x 填写的部件（除网关的 `cosec.audit.routeId` 之外的 `request.attributes.*`，由 `RequestAttributesAppender` 设置；以及 `resource.*`），它们在 8.0 中总是缺失，所以其上的条件在 8.0 中是常量：在缺失值上成立的条件，无论在 DENY 还是 ALLOW 中（它会对每个请求成立，而 7.x 只在该部件为空时成立）；以及在缺失值上不成立的条件，在 DENY 中或在 DENY 中被取反（这条 DENY 永不成立，或对每个请求成立）。只有不再可能成立的 ALLOW 会被翻译，并记录为 `NOT-IN-8.0`；与模板的比较（`eq resource.owner #{principal.id}`）就是一例，因为缺失值不等于任何值。7.x ip2region 的 `ipRegion`（`country|region|province|city|isp`）只有一种形状能翻译：国家前缀（`startsWith "中国|"`，或表达它的 `regular`），翻译为 `ext.ip2region.country`；其上的其他条件按只有 7.x 填写的部件处理。以及在 DENY 需要时区分方法 HEAD 与 GET 的条件，因为 8.0 把 HEAD 请求按 GET 判定（包括 DENY 中的 `not eq GET`）。 | 按消息给出的条件（`eq`、`in`、`startsWith` ……）重写；appender 设置的值改为 `AttributeProvider` 的 `ext.*` 属性（`ipRegion`：`ext.ip2region.*`）。 |
 | `EXPRESSION_CONDITION` | `spel` 或 `ognl` 条件。 | 用[策略语言](../policies/language.md)的条件重写。 |
 | `CUSTOM_CONDITION` | 自定义 `ConditionMatcherFactory` 的条件。 | 把它读取的值移进一个 `AttributeProvider`，并在这个属性上写条件（[扩展](../architecture/extending.md)）。 |
-| `ACTION_NOT_TRANSLATED` | `#{...}` 路径模板、不是 `/` 的路径 `separator`、成员方法不同的动作数组、不是 HTTP token 的方法，或者含 HEAD 而不含 GET 的 DENY：8.0 把 HEAD 请求按 GET 判定（`PIP-18`），无法脱离 GET 单独拒绝 HEAD。 | 见[动作中的路径模板](#path-templates-in-actions)；按方法拆分语句；删除任何请求都不可能有的方法；同时拒绝 GET，或删除 HEAD。 |
+| `ACTION_NOT_TRANSLATED` | `#{...}` 路径模板、不是 `/` 的路径 `separator`、成员方法不同的动作数组、不是 HTTP token 的方法，或者含 HEAD 而不含 GET 的 DENY：8.0 把 HEAD 请求按 GET 判定，无法脱离 GET 单独拒绝 HEAD。 | 见[动作中的路径模板](#path-templates-in-actions)；按方法拆分语句；删除任何请求都不可能有的方法；同时拒绝 GET，或删除 HEAD。 |
 | `CUSTOM_ACTION` | 自定义 `ActionMatcherFactory` 的动作。 | 改写为 HTTP 路径和方法，或路由映射出的动作。 |
 | `DOES_NOT_COMPILE` | 翻译后的语句无法编译，例如超出 8.0 接受范围的路径模式；或文档整体无法编译，例如每条策略都在路径模式的预算之内，合在一起却超出。拒绝项指出能追溯到的策略，否则指出文档。 | 见消息和[策略语言](../policies/language.md)。 |
 
@@ -214,14 +216,14 @@ cosec-migrate convert --from-files ./export --out ./converted
 
 #### 租户和应用 id 不含斜杠 {#tenant-and-app-ids-hold-no-slash}
 
-8.0 把租户 id 和应用 id 都当作一个路径段（`SCP-13`），所以两者都不能含 `/`；7.x 接受过这样的 id。控制面在 `doc/tenant/<tenantId>/…`
+8.0 把租户 id 和应用 id 都当作一个路径段，所以两者都不能含 `/`；7.x 接受过这样的 id。控制面在 `doc/tenant/<tenantId>/…`
 这样的资源上授权，`acme/west` 在那里会读作租户 `acme` 再接一段路径。升级前，请在拥有该 id 的系统里（往令牌写 `tenantId` 的签发方、应用的注册处）
 给这样的租户或应用改名：
 
 - **查找方法：**在数据副本上运行 `cosec-migrate convert`：它对每个这样的 id 给出 `SLASH_IN_ID` 拒绝项，位置在应用
   （`app-role-permissions.json[<i>]`），或在 `--partition by-owner` 时在 `tenantId` 含 `/` 的策略上。只出现在令牌里的租户不在 7.x 数据中：
   请在签发方的租户里搜索 `/`。
-- **`partition plan`** 以同样方式拒绝这样的租户，什么也不写；**`api-keys`** 拒绝这类租户的密钥。
+- **`partition plan`** 以同样方式拒绝这样的租户，什么也不写；**`api-keys`** 拒绝这类租户的 API key。
 - **令牌**的 `tenantId` 或 `aud` 含 `/` 时，每个适配器都回答 `401 token-invalid`，所以租户改名后，这样的主体需要重新登录。
   在网关之后，这类租户的转发身份是 `400 invalid-request`。
 
@@ -236,7 +238,7 @@ cosec-migrate convert --from-files ./export --out ./converted
   这个条件改为被拒绝。
 - `RATE-LIMIT`：一条 7.x 限流规则，翻译成了平台文档的限流规则（[限流规则变为义务](#rate-limit-rules-become-obligations)）。
 - `PIP-18`：每次转换记一次：HEAD 请求按 GET 判定，所以凡是允许或拒绝 GET 的地方也同样允许或拒绝它。语句上也会记录：从 ALLOW 中去掉的方法 HEAD（与 GET 并列时它没有更多含义，去掉时不记录），或者被去掉的只针对 HEAD 的 ALLOW，这使它变窄。
-- `IP2REGION`：语句上，`ipRegion` 的国家前缀按 `ext.ip2region.country` 读取；每次转换记一次：平台文档声明了这个属性，所以执行这些语句的每个宿主都需要 `cosec-ip2region`（没有它，该属性取不到，这样的 DENY 是 Indeterminate，`503`），且已加载的库都不覆盖的地址同样取不到（`ATR-9`）。
+- `IP2REGION`：语句上，`ipRegion` 的国家前缀按 `ext.ip2region.country` 读取；每次转换记一次：平台文档声明了这个属性，所以执行这些语句的每个宿主都需要 `cosec-ip2region`（没有它，该属性取不到，这样的 DENY 是 Indeterminate，`503`），且已加载的库都不覆盖的地址同样取不到。
 - `NOT-IN-8.0`：读取 8.0 从不设置的部件（appender 设置的请求属性、`resource.*`）、或含 HEAD 而不含 GET 的方法的 ALLOW 条件：这条 ALLOW 匹配的请求更少。DENY 条件中同样的情形会被拒绝。
 
 逐条阅读。报告中的条目都不要求修改数据，但每一条都可能改变某个响应。
@@ -290,22 +292,20 @@ cosec-migrate partition plan (--from-redis redis://localhost:6379 [--key-prefix 
 cosec-migrate repair-references --to-redis redis://localhost:6379 [--cluster] [--key-prefix cosec]
 ```
 
-控制面维护一个"哪些文档引用了哪条策略"的索引，使平台变更不能删除文档仍在使用的策略，也不能新增与租户文档所用 id 相同的策略（[存储](./storage.md#redis-keys)）。对 8.0.0-beta.5 之前写入的存储，它先在两次运行共用的租约之下把这个索引转换为集合：头触及的每个旧格式值都变成集合，集合从不被替换；旧的文档列表（`<s>:control:list:documents`）被复制进 `<s>:control:documents:all`，在没有任何失败时最后删除。它输出转换了多少，以及 `The store is in the format of 8.0.0-beta.5.`（`MIG-4`）。同一次运行中，它把旧的未完成变更列表（`<s>:control:list:open-changes`）中仍未完成的每个变更加入未完成变更集合，只有在每个变更都读取成功之后，才把集合标记为 kept 并删除旧列表（`CTL-54`）；它输出登记了多少，以及每个记录无法读取的 id，只要还剩一个就失败。先停掉所有更早版本的控制面：它们写的是旧格式。
+控制面维护“哪些文档引用了哪条策略”的反向引用索引，使平台变更不能删除文档仍在使用的策略，也不能新增与租户文档所用 id 相同的策略（[存储](./storage.md#redis-keys)）。若存储中仍存在旧格式列表或非集合条目（`<s>:control:list:documents`、`<s>:control:list:open-changes` 或旧格式反向引用值），`repair-references` 会在共享租约下将它们转换为集合，并在全部成功后删除旧列表键（请先停止旧版本控制面实例，防止其继续写入旧格式）。
 
-它读每份文档的头和它自己的修订索引，从不为找一个成员而读整个反向引用集合（R2C-8）：索引已经记录了其引用的文档只花这两次读取，没有记录的文档（转换来的文档就是如此）把它的每个引用各添加一次。它每 1,000 份文档输出一行进度，失败一出现就输出。一次一条命令，每条都是到 Redis 的一次往返；在内存中测得（`SaasScaleMeasurement`），每个租户有 20 条绑定到同一应用权限的角色绑定和一条绑定到平台策略：
+它只读每份文档的头和修订索引，不扫描整个反向引用集合：索引中已记录引用的文档仅消耗这两次读取，尚无记录的文档（如刚转换的文档）会把每条引用各写入一次。每处理 1,000 份文档输出一行进度，遇到失败立即打印。在内存中测得（`SaasScaleMeasurement`，每个租户含 20 条应用权限角色绑定与 1 条平台策略绑定）：
 
-| 租户 | 转换后的第一次运行 | 什么也不改的第二次运行 | 转换本身 |
+| 租户数 | 转换后首次运行 | 无变更二次运行 | 旧格式转换（如存在） |
 |---|---|---|---|
-| 10,000 | 约 260,000 条命令（210,000 次成员写入、20,000 次读头、30,000 次读写索引）：约 80 MB | 约 31,000 条命令（20,000 次读头、10,000 次读索引、1,201 次读集合）：约 70 MB | 21 个旧值各读一次、作为集合各写一次（约 7 MB），每个租户的头再读一次 |
-| 50,000 | 约 130 万条命令：约 390 MB | 约 151,000 条命令：约 350 MB | 同样的 21 个值（约 35 MB），每个租户的头再读一次 |
+| 10,000 | 约 260,000 条命令（约 80 MB） | 约 31,000 条命令（约 70 MB） | 21 个旧值读写为集合（约 7 MB），另每个租户多读一次头 |
+| 50,000 | 约 130 万条命令（约 390 MB） | 约 151,000 条命令（约 350 MB） | 同样 21 个旧值（约 35 MB），另每个租户多读一次头 |
 
-往返 1 ms 时，50,000 个租户的第一次运行约需 22 分钟，第二次约 3 分钟；往返 0.2 ms 时为其五分之一。运行持有租约 `repair-references`，每 1,000 份文档续约一次，在最后一次续约后保持 10 分钟。第二次运行发现租约被占用时，说明由谁占用、从何时开始，并以 `1` 退出；中途死掉的运行最多留下它 10 分钟：届时再运行，或者在确认没有运行仍然活着之后删除 key `<key-prefix>:control:lease:repair-references`。
+在 1 ms 往返延迟下，50,000 个租户首次运行约 22 分钟、二次运行约 3 分钟（0.2 ms 时约为五分之一）。运行期间持有租约 `repair-references`，每 1,000 份文档续约一次，有效期为最后续约后 10 分钟。若已有运行持有租约，二次运行会打印持有者并以 `1` 退出；异常中断遗留的租约最多 10 分钟后过期（确认无运行存活后也可删除 `<key-prefix>:control:lease:repair-references`）。
 
-`repair-references` 读取存储列出的每份文档的头，补上它自己的记录缺少的条目，并输出访问了多少文档、补了多少条引用。然后它删除没有任何头引用的条目（这些条目是未能写入头的发布登记的）并输出数量：留着的话，会永远拦住对那条策略的删除。只有文档的头不低于登记该条目的修订时才删除，所以仍在进行的发布的条目会保留，失败的发布留下的条目要等该文档发布到更高修订之后才能删除。因此它可以在控制面运行时执行，再运行一次也不会改变任何东西。头读不到的文档输出为 `FAILED <doc>: <原因>`，其余文档照常访问，命令以 `1` 退出。
+`repair-references` 遍历所有已列出的文档头，补齐缺失的反向引用，并清理已无任何文档头引用的失效条目（仅在文档头不低于登记修订时清理，不会影响正在进行的发布）。可在控制面在线时运行，重复执行不会产生副作用。任一文档头读取失败会输出 `FAILED <doc>: <原因>` 并以 `1` 退出，同时继续处理其余文档。
 
-在写这个 Redis 的每个控制面实例和每个 `cosec-migrate` 二进制都运行这个版本之后再运行它，不要在滚动升级期间运行；降级之后要再运行一次。只要还有旧版本实例在运行，它就按旧的分析自行判断：它检查的变更不受 RC1-4 的保护，它发布的 app 文档也不会被列入。每个新实例在启动时对账一次，之后每次回收任务再对账：完整的列表缺了某份有头的 app 文档时，列表被标回不完整（[存储](./storage.md#publishing-through-the-control-plane)），新实例于是让覆盖所有 app 的授出退回审批。升级完成之后运行的那次 `repair-references`，才结束这个窗口。
-
-然后它把文档中的每份 app 文档列入 app 列表，并把列表标记为完整，输出 `The app list is complete: <n> app(s).`；在此之前，授出分析把覆盖所有 app 的每个授出都当作未知。如果列表在它执行期间一直在变，它输出 `FAILED the app list could not be completed` 并以 `1` 退出：再运行一次即可。它补全的列表只和 `<s>:control:documents:all` 一样可靠：只要那个列表没有丢失，它就列着控制面或 `cosec-migrate` 发布过的每一份文档；以其他方式写进 Redis 的文档两个列表里都没有。
+待写入该 Redis 的全部控制面实例与 `cosec-migrate` 均升级到新版本后再运行一次（不要在滚动升级中途运行），降级后也需再运行一次。随后它会补全应用列表并标记为完整（输出 `The app list is complete: <n> app(s).`）；在标记完整之前，授出分析会将跨应用授出视为未知并要求审批（[存储](./storage.md#publishing-through-the-control-plane)）。若执行期间列表并发变动，会输出 `FAILED the app list could not be completed` 并以 `1` 退出，重试即可。
 
 #### 检查修订链 {#verify-the-revision-chains}
 
@@ -318,7 +318,7 @@ cosec-migrate verify-chain --to-redis redis://localhost:6379 [--cluster] [--key-
 
 - `ok <doc>: intact down to revision <n>`；没有头的文档输出 `ok <doc>: no head`；
 - `BROKEN <doc>: no record holds revision <n> (<digest>): ...`：链需要的某个修订的记录不存在，或者存的是另一个修订；
-- `INDEX <doc>: the revision index does not follow the head's chain: ...`：这份文档的修订索引落后于头的幅度超过一次正在进行的发布，或在另一条分支上（故障切换或部分恢复所致，`CTL-35`）：它的最后一项不是头，或某一项指向的父修订不是它下面那一项。**这是一个发现，会使本次运行失败。**没有任何东西丢失：下一次读取这份文档的历史时，会从头的记录重建索引；`verify-chain` 自己不修复；
+- `INDEX <doc>: the revision index does not follow the head's chain: ...`：这份文档的修订索引落后于头的幅度超过一次正在进行的发布，或在另一条分支上（故障切换或部分恢复所致）：它的最后一项不是头，或某一项指向的父修订不是它下面那一项。**这是一个发现，会使本次运行失败。**没有任何东西丢失：下一次读取这份文档的历史时，会从头的记录重建索引；`verify-chain` 自己不修复；
 - `note <doc>: the revision index is one revision behind the head ...`：索引恰好止于头的父修订：一次正在完成的发布（头已写入，索引项尚未写入），或索引写入失败的发布。**不算失败**；下一次读取会补上这一项；
 - `note <doc>: <n> revision index entries predate the parent field ...`：旧版本写下的条目，在第一次读取重写它们之前无法检查。**不算失败**；
 - `FAILED <doc>: <原因>`：这份文档读不到；其余文档照常检查。
@@ -334,18 +334,13 @@ cosec-migrate check-patterns --to-redis redis://localhost:6379 [--cluster] [--ke
   [--document platform|app:<id>|tenant:<id>] [--prefix tenant:acme]
 ```
 
-只用于 8.0.0-beta.8 或更早的预发布版本写入的存储：把它迁到本版本之前，用本版本的 `cosec-migrate` 对你正在运行的版本的存储运行它。它读取存储列出的每份文档的头（或 `--document` 指名的那一份，或键以 `--prefix` 开头的那些），按那个版本存下的样子读（只查每份文档的当前修订：不读历史，回滚到较早的修订会把它重新发布，届时再编译），再读这份文档每个未完成变更的操作（它们也就是暂存中与影子中变更的候选），用新规则编译其中语句、限流规则和目录权限的每个动作与资源（[保留字符](../policies/language.md#reserved-characters)，`DOC-15`）。编译不过的模式是一条发现，含反斜杠的模式即使能编译也是一条：以前的预览版把反斜杠当字符读，这个版本把它读作转义，所以这样的模式升级后会不报错地意味着另一回事。它点名的未完成变更在升级后会失败或改变含义：发布或变基时退回 `DRAFT`，带一条点名该字符的 `COMPILE` 发现，它的影子窗口在第一个升级后的实例上以阻塞关闭。改写它，或者放弃它、等每个实例都升级后再重新提出。它输出如下，其中 `<doc>` 是文档，或其某个未完成变更 `<doc> change <id>`：
+只读检查：按当前模式编译器与反斜杠转义规则（[保留字符](../policies/language.md#reserved-characters)）校验已存储的文档头和未完成变更。它会检查每份已列出文档（或 `--document` / `--prefix` 指定的范围）中的语句、限流规则与目录权限，以及每个未完成变更的操作，报告无法编译或包含反斜杠的模式：
 
-- `ok <doc>`：这份文档的模式都能编译，且不含反斜杠；
-- `PATTERN <doc> <JSON 路径>: <原因>; write <模式>, in JSON "<模式>", once every instance runs this version; until then ...`：模式含保留字符或反斜杠；`<模式>` 是按以前的预览版读（保留字符与反斜杠都当文本）、再按新版本表达同一含义所需的写法。"until then" 之后的内容取决于这一条做什么：
-  - 含未转义保留字符的 DENY 或限流规则：升级过渡期内两个版本读法相同的过渡写法（路径模式里把字符写成 `?`，动作里含它的名字、类型化资源里含它的段写成 `*`），它匹配得更多；没有通配符能代替时（字符在类型化资源的类型里），保持这条 DENY 不变：升级后的实例让它所在的文档失败关闭（`503`），直到发布精确写法；
-  - 类型化资源或动作里含反斜杠的 DENY 或限流规则：保留存储的模式，并在同一条目里把精确写法加在旁边：每个版本都用两者之一匹配本意，另一个在这个版本上匹配得稍多一些，在 8.0.0-beta.8 上匹配不到任何本意的东西。它从不建议收窄或去掉 DENY；
-  - ALLOW 或目录权限：过渡期内收窄或去掉，因为通配符会授予更多；
-- `PATTERN <doc> <JSON 路径>: <原因>; no escape writes it: ...`：路径模式匹配不到任何请求路径（含 `;`、控制字符、点段、某段超过 256 个字符，或反斜杠后面跟其他字符），以前它也什么都拒绝不了，请按管道看到的样子写出路径；
-- `PATTERN <doc> <JSON 路径>: <原因>; it granted nothing on 8.0.0-beta.8 and grants that path on this version: remove it before the upgrade, ...`：路径里在保留字符或 `* ? { }` 之前含反斜杠的 ALLOW，以前什么也匹配不到，现在匹配被转义的字符；这样写的 DENY 则是 `keep it, or remove it`；
-- `FAILED <doc>: <原因>`：头或变更无法读取（无法列出未完成变更时为 `<doc> change *`）；其余照常检查。
+- `ok <doc>`：所有模式均可编译且不含反斜杠；
+- `PATTERN <doc> <JSON 路径>: <原因>; ...`：模式包含未转义的保留字符或反斜杠，同时输出需要发布的精确转义写法以及安全过渡建议（对 DENY 和限流规则使用更宽的通配符过渡或将精确写法并列添加，对受影响的 ALLOW 则收窄或移除；绝不收窄 DENY）；
+- `FAILED <doc>: <原因>`（无法列出未完成变更时为 `<doc> change *`）：读取失败，其余文档仍继续检查。
 
-最后输出 `Checked <n> document(s) and <c> open change(s): <p> pattern(s) to rewrite in <d> of them, <f> could not be read.`。有需要改写的模式或有读不到的文档时，它以 `1` 退出，部署脚本可以据此停下。然后经控制面：在你运行的版本上发布每条 DENY 的过渡写法，或在它旁边加上精确写法，并收窄或去掉每条受影响的 ALLOW；升级每个实例；只发布工具给出的写法。别的顺序都不行：在新版本上，未转义的保留字符会让整份文档失败；在旧版本上，转义写法读成反斜杠加那个字符：在路径里什么也匹配不到，在类型化资源或动作里匹配的是另一个 id 或动词。它只读，所以可以在控制面运行时运行。
+结束时输出 `Checked <n> document(s) and <c> open change(s): <p> pattern(s) to rewrite in <d> of them, <f> could not be read.`；只要存在需改写的模式或读取失败即以 `1` 退出。该命令只读，可在控制面在线时运行。
 
 #### 以 Kubernetes Job 运行 {#run-as-a-kubernetes-job}
 
@@ -379,7 +374,7 @@ spec:
           image: eclipse-temurin:21-jdk # 有 curl 和 jar；JRE 镜像没有 jar
           env:
             - name: VERSION
-              value: 8.0.0 # 你要部署的 CoSec 版本
+              value: "8.1.2" # 你要部署的 CoSec 版本
           volumeMounts:
             - name: tool
               mountPath: /tool
@@ -505,48 +500,43 @@ spec:
 
 | 规则 | 8.0 | 7.x | 受影响的 7.x 形态 |
 |---|---|---|---|
-| **C1a**（`ALG-4`） | 出错的 ALLOW 语句（或其策略条件）按未命中处理：其他 ALLOW 仍可放行，否则为默认拒绝（`401`/`403`）。 | `500`。 | 条件可能出错的 ALLOW（表达式、正则表达式、模板、自定义匹配器）。这是唯一可能放行 7.x 以 `500` 拒绝的请求的规则。 |
-| **C1b**（`ALG-1`） | 命中的 DENY 做出决策（`403`/`401`），无论别处有什么错误、缺失或不可用的数据。 | 按层顺序先发生的失败为 `500`。 | 每条 DENY 语句。 |
+| **C1a** | 出错的 ALLOW 语句（或其策略条件）按未命中处理：其他 ALLOW 仍可放行，否则为默认拒绝（`401`/`403`）。 | `500`。 | 条件可能出错的 ALLOW（表达式、正则表达式、模板、自定义匹配器）。这是唯一可能放行 7.x 以 `500` 拒绝的请求的规则。 |
+| **C1b** | 命中的 DENY 做出决策（`403`/`401`），无论别处有什么错误、缺失或不可用的数据。 | 按层顺序先发生的失败为 `500`。 | 每条 DENY 语句。 |
 | **C1c** | 策略条件在它的语句第一次被访问时求值；出错时，它的 DENY 语句算作出错，ALLOW 语句算作未命中。 | 每层先求值该层全部策略条件；出错时该层为 `500`。 | `all` 以外的策略级 `condition`。 |
-| **C1d**（`BLK-1`） | 被拉黑的主体和 break-glass 主体仍需要平台文档；平台文档不可用时请求为 `503`。 | 黑名单和 root 不读任何策略。 | root、黑名单。 |
-| **C2**（`BRK-1`） | 命中的 DENY 也拒绝 break-glass 主体。 | root 跳过所有策略。 | root，以及任何全局 DENY。 |
-| **C3**（`SCP-1`） | 声明的空间（非空的 `CoSec-Space-Id`）必须是主体在其中有角色的空间；否则请求以 `scope-rejected`（`403`）拒绝，匿名时为 `401`。不会退回默认空间。 | 按声明的空间求值：该空间的角色权限为空，策略照常生效。 | 默认空间以外的角色授权；发送空间的客户端。 |
-| **C4**（`SCP-2`） | 设置了 `cosec.authorization.scope.app-id` 时，声明其他应用的请求被拒绝（`scope-rejected`）；没有声明时使用宿主的应用。 | 声明的应用总是生效。 | 只服务一个应用的宿主。 |
-| **C5**（`BND-2`） | 主体只能附加自己租户文档或平台层中可附加的策略。 | 任何主体都能附加任何策略。 | 主体策略，仅在 `--partition by-owner` 时。默认分区保持 7.x 的行为。 |
+| **C1d** | 被拉黑的主体和 break-glass 主体仍需要平台文档；平台文档不可用时请求为 `503`。 | 黑名单和 root 不读任何策略。 | root、黑名单。 |
+| **C2** | 命中的 DENY 也拒绝 break-glass 主体。 | root 跳过所有策略。 | root，以及任何全局 DENY。 |
+| **C3** | 声明的空间（非空的 `CoSec-Space-Id`）必须是主体在其中有角色的空间；否则请求以 `scope-rejected`（`403`）拒绝，匿名时为 `401`。不会退回默认空间。 | 按声明的空间求值：该空间的角色权限为空，策略照常生效。 | 默认空间以外的角色授权；发送空间的客户端。 |
+| **C4** | 设置了 `cosec.authorization.scope.app-id` 时，声明其他应用的请求被拒绝（`scope-rejected`）；没有声明时使用宿主的应用。 | 声明的应用总是生效。 | 只服务一个应用的宿主。 |
+| **C5** | 主体只能附加自己租户文档或平台层中可附加的策略。 | 任何主体都能附加任何策略。 | 主体策略，仅在 `--partition by-owner` 时。默认分区保持 7.x 的行为。 |
 | **C6** | 引用了所属应用未定义权限的角色授权，被 `convert` 拒绝。 | 到达它的请求为 `500`。 | 带有过时权限 id 的授权。 |
-| **C7**（`MIG-2`） | 针对所有动作（`*`）的 DENY，对它匹配的请求，也拒绝代码中的检查和控制面的动作（`cosec:*`）。 | 只决策 HTTP 请求。 | 针对所有动作的 DENY 语句（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
-| **C8**（`MIG-2`） | 针对所有动作的 ALLOW 是 `http:*`，即所有 HTTP 请求，而[路由映射](../policies/language.md#route-maps)会把它映射的每条路由从中拿走：被映射的路由是它的业务动作，转换后的策略并不授予它。 | 该路由就是一个 HTTP 请求。 | 针对所有动作的 ALLOW 语句，报告在它们的动作处记录。加入路由映射后，请用各自的策略授予被映射的动作（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
-| **C9**（`MIG-5`） | 为没有被路由映射映射的请求写的 DENY 或限流规则，对之后被路由映射映射的路由不再生效：`http:` 动作或 `http:path:` 资源，或对 `resource.id`、`action.verb`、`resource.var.*`（7.x 的 `request.path`、`request.method`、`request.path.var.*`）的条件。被映射的路由是它的业务动作、作用在它自己的资源上，语句不匹配它，于是该路由不再被拒绝或限流。 | 该路由就是一个 HTTP 请求，语句匹配它。 | 具有这种形状的 DENY 语句和限流规则，报告在语句处记录。加入路由映射之前，把每一条改写成针对被映射动作的形式（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
+| **C7** | 针对所有动作（`*`）的 DENY，对它匹配的请求，也拒绝代码中的检查和控制面的动作（`cosec:*`）。 | 只决策 HTTP 请求。 | 针对所有动作的 DENY 语句（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
+| **C8** | 针对所有动作的 ALLOW 是 `http:*`，即所有 HTTP 请求，而[路由映射](../policies/language.md#route-maps)会把它映射的每条路由从中拿走：被映射的路由是它的业务动作，转换后的策略并不授予它。 | 该路由就是一个 HTTP 请求。 | 针对所有动作的 ALLOW 语句，报告在它们的动作处记录。加入路由映射后，请用各自的策略授予被映射的动作（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
+| **C9** | 为没有被路由映射映射的请求写的 DENY 或限流规则，对之后被路由映射映射的路由不再生效：`http:` 动作或 `http:path:` 资源，或对 `resource.id`、`action.verb`、`resource.var.*`（7.x 的 `request.path`、`request.method`、`request.path.var.*`）的条件。被映射的路由是它的业务动作、作用在它自己的资源上，语句不匹配它，于是该路由不再被拒绝或限流。 | 该路由就是一个 HTTP 请求，语句匹配它。 | 具有这种形状的 DENY 语句和限流规则，报告在语句处记录。加入路由映射之前，把每一条改写成针对被映射动作的形式（[所有动作即所有 HTTP 请求](#every-action-is-every-http-request)）。 |
 | **D1** | ALLOW 中的 `inRole: r` 只匹配在请求空间中生效的角色；ALLOW 中的 `inRole: r@s` 只在请求处于空间 `s` 时匹配；DENY 中的 `inRole: r` 匹配在任意空间持有的该角色。 | 按字面匹配角色，裸角色也匹配 `r@<请求的空间>`。 | `inRole` 条件。DENY 只会变宽，ALLOW 只会变窄。 |
-| **D2**（`CND-1`） | 不存在的属性不等于任何值，也不等于空串。 | 不存在的 part 读作 `""`。 | 与 `#{principal.id}`、`#{principal.attributes['k']}` 或 `#{tenant.tenantId}` 比较的 `eq`。ALLOW 中，不存在的 part 不再匹配空的属性（变窄）。DENY 中，`convert` 补上 7.x 的情形，保持 7.x 的读法。 |
+| **D2** | 不存在的属性不等于任何值，也不等于空串。 | 不存在的 part 读作 `""`。 | 与 `#{principal.id}`、`#{principal.attributes['k']}` 或 `#{tenant.tenantId}` 比较的 `eq`。ALLOW 中，不存在的 part 不再匹配空的属性（变窄）。DENY 中，`convert` 补上 7.x 的情形，保持 7.x 的读法。 |
 | **D3** | 没有正则表达式，所以也没有正则超时。 | `RegexTimeoutException` 按默认拒绝处理。 | `regular` 条件；只有字面量、字面量前缀和字面量选择的模式能翻译。 |
-| **D4**（`ALG-10`） | 有多个路径模式的语句，只要条件在任一匹配模式的变量下成立即命中。 | 只读第一个匹配模式的变量。 | 有多个模式、条件读取 `request.path.var.*` 的路径动作：DENY 现在拒绝任一模式会拒绝的请求，ALLOW 放行任一模式会放行的请求。 |
+| **D4** | 有多个路径模式的语句，只要条件在任一匹配模式的变量下成立即命中。 | 只读第一个匹配模式的变量。 | 有多个模式、条件读取 `request.path.var.*` 的路径动作：DENY 现在拒绝任一模式会拒绝的请求，ALLOW 放行任一模式会放行的请求。 |
 
 #### 声明空间的匿名请求返回 401 {#anonymous-requests-that-declare-a-space-are-401}
 
-规则 `SCP-3`：带非空 `CoSec-Space-Id` 请求头的匿名请求返回 `401` `unauthorized`，即使路径对所有人开放。匿名主体没有角色，
-所以不是任何空间的成员（C3）。令牌被拒绝的请求也是匿名请求，它得到带该令牌 problem 类型的 `401`。在公开端点上发送 `CoSec-Space-Id`
-的客户端必须停止在那里发送它。
+带非空 `CoSec-Space-Id` 请求头的匿名请求返回 `401` `unauthorized`，即使路径对所有人开放。匿名主体没有角色，所以不是任何空间的成员（C3）。令牌被拒绝的请求也是匿名请求，它得到带该令牌 problem 类型的 `401`。在公开端点上发送 `CoSec-Space-Id` 的客户端必须停止在那里发送它。
 
 #### root 变为 break-glass {#root-becomes-break-glass}
 
-`cosec.authorization.root-enabled` 和根主体已删除。8.0 中对应的是 break-glass 绑定：有时间上限（最多 24 小时，
-`cosec.control.break-glass.max-duration`，默认 4 小时），受每一条 DENY 约束（C2），并且只有在 REQUIRED 决策监听器记录了请求时才能放行
-（否则 `503`，规则 `OBS-2`）。需要时通过控制面申请，由两个人完成。`cosec-migrate` 不写 break-glass 绑定：`convert` 不转换 7.x 的 root，
-`--root-enabled`、`--root-id`、`--root-expires-at` 与 `publish --break-glass-max-duration` 已删除（传入时报用法错误并说明原因）。
+`cosec.authorization.root-enabled` 和根主体已删除。8.0 中对应的是 break-glass 绑定：有时间上限（最多 24 小时，`cosec.control.break-glass.max-duration`，默认 4 小时），受每一条 DENY 约束（C2），并且只有在 REQUIRED 决策监听器记录了请求时才能放行（否则 `503`）。需要时通过控制面申请，由两个人完成。`cosec-migrate` 不写 break-glass 绑定：`convert` 不转换 7.x 的 root，`--root-enabled`、`--root-id`、`--root-expires-at` 与 `publish --break-glass-max-duration` 已删除（传入时报用法错误并说明原因）。
 
 #### 所有动作即所有 HTTP 请求 {#every-action-is-every-http-request}
 
 7.x 只决策 HTTP 请求，所以它表示"所有动作"的写法指的是所有 HTTP 请求：模式 `*`、不带方法的 `all`、含 `*` 的 `path` 数组，以及含其中之一的数组或
 composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中的检查](../integration/checks.md)的动作，这些 7.x 从未授予过。所以 `convert`
-把针对所有动作的 ALLOW 写成 `"action": "http:*"`（`MIG-2`），对 HTTP 请求的决策与 7.x 相同。
+把针对所有动作的 ALLOW 写成 `"action": "http:*"`，对 HTTP 请求的决策与 7.x 相同。
 
 针对所有动作的 DENY 仍是 `"action": "*"`：它继续拒绝它拒绝过的请求，现在也经由代码中的检查和控制面拒绝，报告把它记为 C7。如果这样的 DENY
 可能匹配管理员自己的请求，它也会拒绝管理员使用控制面。
 
 `http:*` 上的语句永远不匹配[路由映射](../policies/language.md#route-maps)映射过的请求。加入路由映射之后，用单独的策略授予它命名的动作。报告把每条针对所有动作的 ALLOW 记为 C8，位置在它的动作处，这样加入路由映射那天不再被允许的路由有一行可查。
 
-反方向在运行时是无声的，所以要在报告里找。为没有被路由映射映射的请求写的 DENY 或限流规则，例如 `{"effect": "deny", "action": {"path": {"pattern": "/admin/**"}}}`（`http:` 动作加 `http:path:` 资源），或 `"action": "*"` 加对 `request.path` 或 `request.method`（现在是 `resource.id`、`action.verb`）的条件，对之后被路由映射映射的路由不再生效：请求是业务动作、作用在自己的资源上，只要存在针对被映射动作的 ALLOW，该路由就在 7.x 拒绝的地方被放行。报告把每一条记为 C9，位置在语句处。**加入路由映射之前，把每一条改写成针对被映射动作的形式**，或者按被映射的动作和资源来拒绝该路由。带路由映射的主机在安装这样的文档时也会告警（`RTE-5`）。对路径的条件读取的是收到的、经过百分号编码的路径，与 7.x 读取原始请求 URI 相同：`/%61dmin/x` 不是 `/admin/x`；针对路径模式的 DENY 会先解码。
+反方向在运行时是无声的，所以要在报告里找。为没有被路由映射映射的请求写的 DENY 或限流规则，例如 `{"effect": "deny", "action": {"path": {"pattern": "/admin/**"}}}`（`http:` 动作加 `http:path:` 资源），或 `"action": "*"` 加对 `request.path` 或 `request.method`（现在是 `resource.id`、`action.verb`）的条件，对之后被路由映射映射的路由不再生效：请求是业务动作、作用在自己的资源上，只要存在针对被映射动作的 ALLOW，该路由就在 7.x 拒绝的地方被放行。报告把每一条记为 C9，位置在语句处。**加入路由映射之前，把每一条改写成针对被映射动作的形式**，或者按被映射的动作和资源来拒绝该路由。带路由映射的主机在安装这样的文档时也会告警。对路径的条件读取的是收到的、经过百分号编码的路径，与 7.x 读取原始请求 URI 相同：`/%61dmin/x` 不是 `/admin/x`；针对路径模式的 DENY 会先解码。
 
 #### 动作中的路径模板 {#path-templates-in-actions}
 
@@ -596,7 +586,7 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 
 | 规则 | 8.0 | 7.x |
 |---|---|---|
-| **R1**（`PIP-2`） | 无法做出决策（文档不可用或未及时加载、成员关系不可用、黑名单读不到、外部属性取不到）：`503`。 | `500`。 |
+| **R1** | 无法做出决策（文档不可用或未及时加载、成员关系不可用、黑名单读不到、外部属性取不到）：`503`。 | `500`。 |
 | **R2** | 认证器自身的依赖（读不到的吊销存储或 API key 存储）失败：`503`。 | `500`。 |
 | **R3** | 带 `strictFailure` 的限流规则无法计数：`503`。 | `429`。 |
 
@@ -604,8 +594,7 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 
 #### 有歧义的 CoSec 参数返回 400 {#ambiguous-cosec-parameters-are-400}
 
-规则 `SCP-4`：当 `CoSec-Space-Id` 或 `CoSec-Device-Id` 以两个不同的非空值出现（请求头与查询字符串之间，或其中任一之内），
-请求返回 `400`。7.x 不会拒绝这样的请求。
+当 `CoSec-Space-Id` 或 `CoSec-Device-Id` 以两个不同的非空值出现（请求头与查询字符串之间，或其中任一之内），请求返回 `400`。7.x 不会拒绝这样的请求。
 
 #### Spring MVC 只从查询字符串读取查询参数 {#spring-mvc-reads-query-parameters-from-the-query-string-only}
 
@@ -623,24 +612,23 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 `cosec-cocache`（它带来 Redis 吊销存储），或者注册自己的全部三个 bean：`TokenStore`、`RevocationReader` 和 `TokenFamilyStore`。启动失败信息一次列出所有缺少的 bean。`RevocationReader.NONE` 可以启动，会记录一条 `WARN`，并接受每个已吊销的令牌直到它过期。7.x 中没有 `cosec-cocache` 时，starter
 使用一个什么都不记录的存储，登出悄无声息地不起作用。既不签发令牌也不读取令牌的服务可以改为设置 `cosec.jwt.enabled=false`
 （[登出与吊销](../integration/authentication.md#logout-and-revocation)）；只签发令牌的服务保持它开启，并配好存储（[只签发令牌的服务](../integration/authentication.md#a-service-that-only-issues-tokens)）。7.x 写下的吊销继续有效：8.0 从相同的 key（`<prefix>:token:revoked:*`）
-读取它们。吊销检查报告的错误返回 `503`，永远不会接受该令牌（`PIP-7`）。
+读取它们。吊销检查报告的错误返回 `503`，永远不会接受该令牌。
 
 #### 令牌与 API key {#tokens-and-api-keys}
 
-- 7.x 签发的令牌继续可用：8.0 读取同样的声明（`roles`、`policies`、`attributes`、`tenantId`），并按 7.x 的方式读取角色声明（`role` 在默认空间，
-  `role@space` 只在该空间，规则 `MEM-3`）。
+- 7.x 签发的令牌继续可用：8.0 读取同样的声明（`roles`、`policies`、`attributes`、`tenantId`），并按 7.x 的方式读取角色声明（`role` 在默认空间，`role@space` 只在该空间）。
 - **6.x 签发的令牌**带有 6.1 的 `JwtTokenConverter` 所写的内容：`jti`、`sub`、`iat` 和 `exp`，以及主体拥有时的 `roles`（`role` 或 `role@space`）、`policies`、`attributes` 和字符串形式的 `tenantId`。只要持有相同的 `cosec.jwt.algorithm` 和 `cosec.jwt.secret`（长度不得短于下文要求），8.0 就能校验它们，并要求有 `jti`、`sub` 和 `exp`，6.x 总会设置它们。它们缺少的东西很要紧：**没有 `aud`**，所以请求没有应用（在没有 `cosec.authorization.scope.app-id` 的宿主上，`scope.appId` 为空，不读取任何应用文档；设置了它，每个这样的令牌都是 `403` `scope-rejected`，见[应用](../integration/authentication.md#apps)）；**没有会话声明**（`sid`、`auth_time`、`cosec.generation`），所以 8.0 的服务永远不会刷新 6.x 的令牌对：用户要在 8.0 的签发方重新登录。6.x 的签发方只有在 `cosec.jwt.token-revocation.enabled=true` 时才吊销，且按令牌 id 吊销；8.0 的校验方是否读取它写下的内容没有确定：不要指望 6.x 签发方的登出能到达 8.0 的校验方，在签发方升到 8.0 之前把访问令牌的有效期保持得短（[校验另一个服务所签发令牌的服务](../scenarios/resource-server.md)）。
-- **带 `act` 声明的令牌现在会被拒绝**，结果为 `token-invalid`（`IDN-4`）。7.x 忽略这个声明，因此 RFC 8693 委托令牌被当作它的 `sub`
+- **带 `act` 声明的令牌现在会被拒绝**，结果为 `token-invalid`。7.x 忽略这个声明，因此 RFC 8693 委托令牌被当作它的 `sub`
   读取，执行方得到主体的权限。CoSec 自己从不签发这种令牌；接受其他签发方令牌的校验器在支持委托之前不得放行它们
   （[认证](../integration/authentication.md#tokens)）。拒绝时审计记录原因码 `DELEGATION_UNSUPPORTED`；放行时审计记录 `PERMIT`，
   原因只出现在决策事件的 `subject.rejected` 中。刷新或吊销这种令牌同样失败。
 - **`tenantId` 声明为空或不是字符串**，或 `attributes` 声明中有 `apiKeyId`（CoSec 只为 API key 设置），令牌为 `token-invalid`；7.x 把这样的租户读作没有租户。
   **`cosec.jwt.secret`** 对 `hmac256`、`hmac384`、`hmac512` 分别至少 32、48、64 个 UTF-8 字节，否则启动失败。
-- **break-glass（7.x 的 root）** 只作用于 CoSec 自己的 `JwtTokenVerifier` 校验过的令牌，从不作用于自定义 `TokenVerifier` 的令牌，也不作用于其他认证器认可的主体（`BRK-8`）。
+- **break-glass（7.x 的 root）** 只作用于 CoSec 自己的 `JwtTokenVerifier` 校验过的令牌，从不作用于自定义 `TokenVerifier` 的令牌，也不作用于其他认证器认可的主体。
 - **租户切换与社交登录。** 租户切换（7.x 的 `AbstractSwitchTenantAuthentication`，现为带 `TenantSwitch` 的 `SwitchTenantAuthentication`）回答用户在目标租户和应用中的 `TenantMembership`，而不是一个主体，因此新令牌不会带上先前租户的角色；它还像刷新一样出示会话的令牌对，只有访问令牌不能切换（[切换租户和应用](../integration/authentication.md#switching-tenant-and-app)）。7.x 里继承它并实现 `switchTenant(targetTenantId, previousPrincipal)` 的地方，改为把 `SwitchTenantAuthentication(tokenVerifier, families, revocation, YourCredentials::class.java) { credentials -> … }` 声明为 Bean，用 starter 的 `TokenVerifier`、`TokenFamilies` 和 `TokenRevocation` Bean。你的凭证类实现 `SwitchTenantCredentials`：`targetTenantId`、`targetAppId`（默认 null）、请求的 `context`（`SecurityContext`，取代 7.x 的 `principal`），以及会话的 `accessToken` 和 `refreshToken`。新令牌属于你的切换在 `TenantMembership` 里回答的应用，没有回答时沿用先前令牌的应用：用户不能靠说出应用名得到它。
   `DirectSocialUserPrincipalConverter` 只签名 `cosec_oauth_provider` 和 `cosec_oauth_user_id`，不签名提供方的用户信息（[认证](../integration/authentication.md#tenants)）。
-- `cosec.api-key.header` 改为 `cosec.pipeline.api-key-header`（默认 `X-API-Key`），任何文档都不能读取它指定的请求头（`CND-5`）。`cosec.api-key.store-blocking` 已删除：Redis 的 key
-  读取器从不阻塞。携带 API key 的请求只按 key 判定，即使它同时携带令牌（`PIP-8`）。
+- `cosec.api-key.header` 改为 `cosec.pipeline.api-key-header`（默认 `X-API-Key`），任何文档都不能读取它指定的请求头。`cosec.api-key.store-blocking` 已删除：Redis 的 key
+  读取器从不阻塞。携带 API key 的请求只按 key 判定，即使它同时携带令牌。
 - `cosec.authorization.allow-query-token` 改为 `cosec.pipeline.allow-query-token`（默认 `false`）。
 - 7.x 自定义的 `SecurityContextParser` bean 不再被使用。改为注册一个 `Authenticator` bean（[认证](../integration/authentication.md)）。
 - `cosec.authentication.enabled` 改为 `cosec.authentication.login.enabled`，`cosec.authentication.social.*` 改为
@@ -650,12 +638,12 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 
 #### API key 只收窄，成员关系决定 {#api-keys-narrow-and-memberships-decide}
 
-7.x 中 API key 自带角色、策略和属性的授予。8.0 中 key 不授予任何东西：它的成员关系就是它的主体的，来自 `MembershipProvider`，再按 key 的 `roles` 收窄（RFC 0009 §4，[API key](../integration/authentication.md#api-keys)）。会破坏的地方：
+7.x 中 API key 自带角色、策略和属性的授予。8.0 中 key 不授予任何东西：它的成员关系就是它的主体的，来自 `MembershipProvider`，再按 key 的 `roles` 收窄（[API key](../integration/authentication.md#api-keys)）。会破坏的地方：
 
-- **`MembershipProvider` 返回 `MembershipAnswer`**（`Known(memberships)` 或 `Unknown`），`MembershipLoader.load` 也一样。为 8.0 里程碑版本编写、返回 `Memberships` 的提供者不再能编译：为每个它不认识的主体决定答案 `Unknown`，不要再对它返回空的成员关系，否则该主体的 API key 会继续有效。`Memberships` 增加了 `active`，已停用的主体为 false。未知或已停用主体的 API key，以及它带 `cosec.membership: provider` 标记的令牌，都按 `token-invalid` 拒绝（`IDN-3`）。约定见[扩展](../architecture/extending.md#memberships)。
+- **`MembershipProvider` 返回 `MembershipAnswer`**（`Known(memberships)` 或 `Unknown`），`MembershipLoader.load` 也一样。`Memberships` 新增 `active` 字段，已停用主体为 `false`。未知或已停用主体的 API key，以及带 `cosec.membership: provider` 标记的令牌，都会按 `token-invalid` 拒绝。约定见[扩展](../architecture/extending.md#memberships)。
 - **已存储的 key。** Redis 格式改变。8.0 之前存储的 key 在读取时被拒绝：带它的请求返回 `503`，日志会提到 `cosec-migrate api-keys`。切换前先转换 key（见下文）。
-- **必须有提供者。** `cosec.api-key.enabled=true` 而没有 `MembershipProvider` Bean 时启动失败（`IDN-6`）。`cosec.api-key.enabled` 只能是 `true` 或 `false`；`on`、`yes` 或 `1` 会导致启动失败。
-- **上限同样收窄主体绑定和 break-glass。** 带 `roles` 的 key 得不到其主体的主体绑定和附加策略的任何授权，但它们的 DENY 照样作用于它；`roles: []` 只有 `Anyone` 绑定给予的，任何 API key 都得不到 break-glass（`BND-9`、`BRK-8`）。
+- **必须有提供者。** `cosec.api-key.enabled=true` 而没有 `MembershipProvider` Bean 时启动失败。`cosec.api-key.enabled` 只能是 `true` 或 `false`（`on`、`yes` 或 `1` 会导致启动失败）。
+- **上限同样收窄主体绑定和 break-glass。** 带 `roles` 的 key 得不到其主体的主体绑定和附加策略的任何授权，但它们的 DENY 照样作用于它；`roles: []` 只有 `Anyone` 绑定给予的，任何 API key 都得不到 break-glass。
 - **配置中的 key**（`cosec.api-key.keys[]`）：`tenant-id` 必填，每个 key 恰好设置 `roles`（它的上限；`[]` 表示没有角色）与 `uncapped: true` 之一。`policies` 和 `attributes` 已删除；仍设置它们的 key 会导致启动失败，`roles` 与 `uncapped` 都不设或都设的 key 也一样。7.x 的 key 只拥有它列出的角色和策略；要保留一个什么都没有的 key，给它设置 `roles: []`。
 - **`ApiKey`** 是普通类 `ApiKey(id, principalId, tenantId, roles, expiresAt, enabled)`：`policies`、`attributes` 和 `toPrincipal()` 已删除，`tenantId` 必填，`roles: Set<String>?` 是上限，且没有默认值。
 
@@ -673,7 +661,7 @@ cosec-migrate api-keys --redis redis://localhost:6379 --memberships ./membership
 | `own-principal` | 其他情况，默认 | 迁到其租户中的工作负载主体 `apikey:<key id>`，没有上限；`memberships` 列出该主体需要拥有的 key 的角色，`principalBindings` 把它附加的策略按名绑定给该主体 |
 | `granted` | 只针对 `--grant-to-principal <ids>`（或 `all`）列出的主体 | 留在其主体上，上限为它的角色加上它自己的一个角色（`--role-prefix`，默认 `api-key.`，加上 key id），`roleBindings` 把这个角色绑定到它附加的策略；主体被授予其各个可用 key 的上限之并，`memberships[].newlyGained` 指出它原来没有的 |
 
-按给出的文档、成员关系与黑名单，没有 key 会获得更多权限；除非在 `--grant-to-principal` 中列出，也没有主体会获得更多权限。只要有 DENY 或黑名单按 id 点名了 key 的主体，key 就不会迁到自己的主体（`MIG-6`），因为 `apikey:<key id>` 会逃出它：
+按给出的文档、成员关系与黑名单，没有 key 会获得更多权限；除非在 `--grant-to-principal` 中列出，也没有主体会获得更多权限。只要有 DENY 或黑名单按 id 点名了 key 的主体，key 就不会迁到自己的主体，因为 `apikey:<key id>` 会逃出它：
 - DENY 中、或 ALLOW 里取反之下的条件，把 `subject.id` 与对该主体成立的值比较（`eq`、`in`、`prefix`），或与文档无法确定的值比较（另一个属性：这时每把 key 都这样被拒绝）；
 - 策略含 DENY 的主体绑定；
 - `--memberships` 导出在该主体的 `attachments` 里列出的 DENY；
@@ -689,7 +677,7 @@ cosec-migrate api-keys --redis redis://localhost:6379 --memberships ./membership
 
 1. 带 `--dry-run` 运行并阅读报告。
 2. 在你的 `MembershipProvider` 的数据源中授予 `memberships`，并通过控制面（变更请求）添加 `principalBindings` 和 `roleBindings`。
-3. 不带 `--dry-run` 再运行一次。每个 key 只在仍然是读取时的内容时才被改写，因此期间被吊销或停用的 key 绝不会被恢复：报告在 `changedSinceRead` 中列出它，命令以 `1` 退出并要求再运行一次。已经转换的 key 保持不变，因此命令可以重复运行。8.0 预览版以其他格式（`"format":2`）存储的 key 既不会被转换，也不会被 8.0 读取：命令会拒绝这次运行，并指出它是由预览版存储的；请为它签发一个新 key 并删除旧 key，然后再运行。
+3. 不带 `--dry-run` 再运行一次。每个 key 只在仍然是读取时的内容时才被改写，因此期间被吊销或停用的 key 绝不会被恢复：报告在 `changedSinceRead` 中列出它，命令以 `1` 退出并要求再运行一次。已经转换的 key 保持不变，因此命令可以重复运行。以不支持的格式（例如 `"format":2`）存储的 key 既不会被转换，也不会被 8.0 读取：命令会拒绝这次运行；请为其签发新 key 并删除旧 key 后再运行。
 
 转换后的 key 不再保存原来的角色和策略：它们只存在于报告里。报告在第一个 key 被改写之前就写好（`status: planned`），运行结束时换成最终的（`converted`）；`--out` 中已有的报告若不是试运行或被拒绝那次运行的，命令在碰任何 key 之前就停止：重复运行会发现这些 key 已转换，而把计划替换成空的。重复运行请用自己的 `--out`，报告里的 `memberships` 和绑定都落实之后才把它移走。两次运行只有在第一次是 `--dry-run` 时才可以共用一个 `--out`。`--out` 在写任何东西之前先创建，写不了的 `--out` 会让运行先停下。`SCAN` 可能把同一个 key 返回两次；它只被读一次。
 
@@ -747,7 +735,7 @@ OAuth state 固定的 `cosec`。用默认值时，8.0 仍会读取的每个 key 
 
 把任一个 7.x 前缀设成别的值的部署，设置 `cosec.key-prefix`，并在切换之前把每条吊销和每个 API key 复制到新前缀下（`COPY`，或保留过期时间的
 `RENAME`）：**留在旧前缀下的吊销不再被读取，它吊销的令牌会重新被接受**。`cosec-migrate api-keys` 转换 `<--key-prefix>:api-key` 下的 key。
-`cosec.key-prefix` 不含 `:`（`SNP-9`），所以含 `:` 的 7.x 前缀不能沿用：选一个不含的，并把 key 复制到它下面。
+`cosec.key-prefix` 不含 `:`，所以含 `:` 的 7.x 前缀不能沿用：选一个不含的，并把 key 复制到它下面。
 
 #### 读不到 Redis 的驱逐策略时启动失败 {#startup-fails-when-redis-s-eviction-policy-cannot-be-read}
 
@@ -865,7 +853,7 @@ fun cosecIdGenerator(ids: StringIdGenerator): IdGenerator = IdGenerator { ids.ge
 | `BlacklistChecker` | 放在 `AttributeProvider` bean（`BlacklistAttributeProvider`）后面的 `BlacklistSource`。 |
 | `RequestAttributesAppender`、`GatewayRouteRequestAttributesAppender` | `AttributeProvider`。 |
 | `SimpleSecurityContext`、扩展属性 `CoSecPrincipal.tenant` | 无：请求的 `SecurityContext` 由管道创建。测试中请 mock 或自行实现该接口；租户是 `SecurityContext.tenantId`。 |
-| `cosec-core` 的主体与租户包装类：`SimplePrincipal`、`SimpleTenantPrincipal`、`TenantPrincipal`、`TokenPrincipal`、`TokenTenantPrincipal`、`SimpleTokenPrincipal`、`SimpleTokenTenantPrincipal`；`SimpleTenant`、`Tenant`、`TenantCapable` | 令牌为之签发的是 `TokenSubject`（`me.ahoo.cosec.login.token`）：主体的 `id`、令牌是谁的（`kind`，必填：用户登录为 `PERSON`，机器为 `WORKLOAD`；工作负载从不审批变更，从不是控制面的信任根，也没有 break-glass，[登录](../integration/authentication.md#logging-in)，`IDN-45`）、它所针对的 `app` 和 `tenant`、声明的 `roles` 和 `policies`，以及 `attributes`。`Authentication` 返回它，`TokenConverter` 把它变成令牌（[认证](../integration/authentication.md)）。请求读取的是 `CoSecPrincipal`（`SecurityContext.principal`），其租户在 `SecurityContext.tenantId` 中。租户 id 是 `TenantId.DEFAULT` 和 `TenantId.PLATFORM`（`me.ahoo.cosec.model`）。 |
+| `cosec-core` 的主体与租户包装类：`SimplePrincipal`、`SimpleTenantPrincipal`、`TenantPrincipal`、`TokenPrincipal`、`TokenTenantPrincipal`、`SimpleTokenPrincipal`、`SimpleTokenTenantPrincipal`；`SimpleTenant`、`Tenant`、`TenantCapable` | 令牌为之签发的是 `TokenSubject`（`me.ahoo.cosec.login.token`）：主体的 `id`、令牌是谁的（`kind`，必填：用户登录为 `PERSON`，机器为 `WORKLOAD`；工作负载从不审批变更，从不是控制面的信任根，也没有 break-glass，[登录](../integration/authentication.md#logging-in)）、它所针对的 `app` 和 `tenant`、声明的 `roles` 和 `policies`，以及 `attributes`。`Authentication` 返回它，`TokenConverter` 把它变成令牌（[认证](../integration/authentication.md)）。请求读取的是 `CoSecPrincipal`（`SecurityContext.principal`），其租户在 `SecurityContext.tenantId` 中。租户 id 是 `TenantId.DEFAULT` 和 `TenantId.PLATFORM`（`me.ahoo.cosec.model`）。 |
 | `RoleCapable`、`PolicyCapable`（主体的 `roles` 和 `policies`） | 主体的成员关系 `Memberships`（`me.ahoo.cosec.model`），来自令牌的声明或 `MembershipProvider`。对请求生效的角色是 `SecurityContext.scope.roles`：请求所在空间中的角色，用裸名称表示（`editor`，而不是 `editor@team-a`）。主体在其他空间中的角色不在上下文中，附加给它的策略也不在：令牌或成员关系提供方的附加策略 id 在 8.0 中不暴露。要根据附加策略原本的含义分支，就检查该策略放行的某个动作（[代码中的权限检查](../integration/checks.md)），或者把权限给角色。 |
 | `cosec-api` 的 `String` 别名 `RoleId`、`PolicyId` 和 `PermissionId` | `RoleId` 和 `PolicyId` 是 `me.ahoo.cosec.model` 的值类，名字相同、包不同：`RoleId("admin")`，用 `.value` 取得字符串。`PermissionId`：无。权限是一个动作，由策略或目录条目授予（[角色权限](../policies/role-permissions.md)）。 |
 | `KafkaAuditEventSink` | `KafkaAuditListener`，一个 `DecisionListener`，classpath 上有 `cosec-kafka` 时由 starter 注册（[可观测性](./observability.md)）。记录的 key 不变，value 是审计事件（[可观测性的变化](#observability-changes)）。 |
@@ -881,20 +869,20 @@ fun cosecIdGenerator(ids: StringIdGenerator): IdGenerator = IdGenerator { ids.ge
 | `Jwts.toPrincipal(String)`、`Jwts.decode`、`Jwts.verifyTimeClaims` | 无：`Jwts` 是 `cosec-jwt` 的内部类。用 `TokenVerifier.verify` 把令牌变成主体，它检查签名、过期时间和声明；然后对它的返回值调用 `TokenRevocation.check`（`me.ahoo.cosec.runtime.token`，starter 的 bean）：只做 `verify` 会接受已吊销的令牌。无法读取的吊销存储会抛出 `RevocationUnavailableException`，由你的代码决定怎么办（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。 |
 | `PrincipalConverter`、`TokenVerifier.toPrincipal` | `TokenVerifier.verify`，然后对其结果调用 `TokenRevocation.check`（starter 的 bean），如上（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。 |
 | `Authentication.authenticate`、`TokenCompositeAuthentication.authenticateAsToken`：`Mono<...>` | 直接返回值的挂起函数；登录失败时抛出异常（[登录](../integration/authentication.md#logging-in)）。 |
-| 自己的 `SocialAuthenticationProvider`，注册到 `SocialProviderManager` | 8.0 中没有：提供方接口及其注册表是 `@InternalCoSecApi`，社交登录的提供方是 JustAuth 的，由 `cosec.authentication.login.social.registration.<name>` 下每个注册的 `type` 选择（[社交登录](../integration/authentication.md#social-login)）。JustAuth 有的提供方改为它的注册。JustAuth 没有的，为你自己的凭证实现 `Authentication`，自己完成 OAuth 交换，与任何自己的登录一样（[登录](../integration/authentication.md#logging-in)）：这时由它保证 `state` 只用一次、绑定在发起登录的浏览器上，这是 CoSec 的社交登录为它的提供方做的事。自己的提供方是 8.1 外部身份提供方的候选。 |
+| 自己的 `SocialAuthenticationProvider`，注册到 `SocialProviderManager` | 8.x 中没有：提供方接口及其注册表是 `@InternalCoSecApi`，社交登录的提供方是 JustAuth 的，由 `cosec.authentication.login.social.registration.<name>` 下每个注册的 `type` 选择（[社交登录](../integration/authentication.md#social-login)）。对于 JustAuth 未提供的平台，请为你自己的凭证实现 `Authentication` 并自行完成 OAuth 交换（[登录](../integration/authentication.md#logging-in)），保证 `state` 一次性使用并绑定发起登录的浏览器。 |
 | 作为 object 的 `DefaultAuthenticationProvider` 和 `SocialProviderManager` | 应用无可替代：两者都是 `@InternalCoSecApi`，`AuthenticationProvider` 也是。声明 `Authentication` Bean，由 starter 注册，经 `TokenCompositeAuthentication` Bean 登录；用 `SocialAuthentication` Bean 发起社交登录。 |
 | `AuthorizationChecker.check(...)`：`Mono<Boolean>` | `AuthorizationChecker.check(security, action, resource)`，挂起函数；`cosec-webflux` 提供 `Mono<Boolean>` 形式，`cosec-webmvc` 提供阻塞形式（[代码中的检查](../integration/checks.md)）。 |
 | 过滤器 `ReactiveAuthorizationFilter`、`AuthorizationFilter`（servlet）、`AuthorizationGatewayFilter`，以及它们接受 `Authorization` 的构造器 | 由 starter 创建的 `PipelineWebFilter`、`PipelineServletFilter`、`PipelineGatewayFilter`。 |
 | `ReactiveInjectSecurityContextWebFilter`、`InjectSecurityContextFilter`（注入模式） | CoSec 网关之后的 `cosec.pipeline.mode=gateway`（[注入模式变为身份传递](#inject-mode-becomes-identity-propagation)）。8.0 的过滤器在每个放行的请求上放入安全上下文。 |
 | 授权之后留在调用方安全上下文中的路径变量 | 无。从你的 Web 框架读取路径变量。 |
 | `cosecPolicyGenerator`、`cosecAppPermissionGenerator` actuator 端点 | `cosecServiceGenerator/routes`（路由映射）和 `cosecServiceGenerator/app`（应用文档）。 |
-| `JwtTokenConverter`、`JustAuthProvider` 和 starter 的 bean 中的 `StringIdGenerator`、`UuidGenerator`（CosId）；在 8.0 预览版中还有 `PipelineComponents.idGenerator` 和 `IdentityGate` | `IdGenerator`（`cosec-spi`，[Id](../architecture/extending.md#ids)），默认是 `RandomIdGenerator`。`JustAuthProvider` 不接收 id 生成器：它从 `SecureRandom` 抽取 OAuth `state`。 |
+| `JwtTokenConverter`、`JustAuthProvider` 和 starter 的 bean 中的 `StringIdGenerator`、`UuidGenerator`（CosId） | `IdGenerator`（`cosec-spi`，[Id](../architecture/extending.md#ids)），默认是 `RandomIdGenerator`。`JustAuthProvider` 不接收 id 生成器：它从 `SecureRandom` 抽取 OAuth `state`。 |
 | `SocialUserConverter`（`cosec-social`） | 无：它是 `cosec-social` 的内部实现。用 `SocialUserPrincipalConverter` bean 把提供方的用户变成你的主体（[社交登录](../integration/authentication.md#social-login)）。 |
 
 仍然可用：`SecurityContext`（新增 `scope`，即校验后的应用、空间和角色；应读取它，而不是客户端声明的 `CoSec-*` 请求头）、`ServerWebExchange`、
 Reactor `ContextView` 和 `HttpServletRequest` 上的读取入口（现在名为 `requireSecurityContext()`，会抛出异常，以及 `securityContextOrNull()`，见 [Web](../integration/web.md)）、`AuditEventSink`、`TokenStore`，以及 `cosec-api` 的审计类型，其中一些换了包（[模块、制品与包](#modules-artifacts-and-packages)）。
 
-8.0 预览版中，应用可以用自己的 bean 替换执行控制面授权与审批的部分：`ControlAuthorizer`、`ChangeAuthority`、`Changes`、`ControlPlane` 和 `ControlHttp`。现在不行了：这些类型中任何一个出现第二个 bean，启动都会失败（`ControlHttp` 是在提供控制面路由时）。`ControlAuthorizer`、`DocumentConfirmation`、`PipelineControlAuthorizer`、`ChangeAuthority`、`Changes`、`DefaultControlPlane`、`ControlHttp`、`ControlHttpRequest` 和 `ControlHttpResponse` 是 `@InternalCoSecApi`，`ControlPlane` 和它每个方法都要的 `Operator` 也是：控制面不是应用可以调用的库，应用通过它的 HTTP API 写入（[外部事实源同步角色](../scenarios/external-source.md)）。控制面中，应用只实现变更监听器（[变更监听器](../architecture/extending.md#change-listeners)）：它的存储（`ControlStore` 及其记录、影子窗口端口）、`ChangeOptions` 和 `Revisions` 也是 `@InternalCoSecApi`（[控制面存储](../architecture/extending.md#control-store)）。
+控制面的授权、审批与存储组件（`ControlAuthorizer`、`DocumentConfirmation`、`PipelineControlAuthorizer`、`ChangeAuthority`、`Changes`、`DefaultControlPlane`、`ControlPlane`、`Operator`、`ControlHttp`、`ControlHttpRequest`、`ControlHttpResponse`、`ControlStore`、`ChangeOptions`、`Revisions`）均为 `@InternalCoSecApi`，不能由应用 Bean 替换（声明第二个 Bean 会导致启动失败）。应用通过控制面的 HTTP API 写入（[外部事实源同步角色](../scenarios/external-source.md)），并仅通过 `ChangeListener` 扩展控制面（[变更监听器](../architecture/extending.md#change-listeners)）。
 
 #### 策略测试套件 {#policy-test-suites}
 
@@ -946,27 +934,20 @@ Reactor `ContextView` 和 `HttpServletRequest` 上的读取入口（现在名为
 | `cosec.jwt.token-revocation.enabled` | 已删除：吊销始终开启（[令牌吊销始终开启](#token-revocation-is-always-on)）。 |
 | `cosec.authorization.cache.key-prefix` | `cosec.key-prefix`，每个 key 的前缀：先复制令牌吊销（[一个 key 前缀](#one-key-prefix)）。 |
 | `cosec.api-key.key-prefix` | `cosec.key-prefix`：先复制 API key（[一个 key 前缀](#one-key-prefix)）。 |
-| `cosec.authorization.snapshot.key-prefix`（8.0 预览版） | `cosec.key-prefix`：把它设为这个前缀。 |
-| `cosec.unknown-properties`（8.0 预览版） | 已删除：未知 key 总是让启动失败。 |
 
 `cosec.authorization.cache.token.*` 现在是 `cosec.authentication.revocation.cache.*`。
 
-新的属性组：`cosec.pipeline.*`（超时、查询和 cookie 令牌、API key 请求头、trace 级别、模式）、`cosec.gateway.identity.*`、
-`cosec.authorization.scope.app-id`、`cosec.authorization.{membership,attributes,rate-limit}.timeout`、`cosec.authorization.routes.location`、
+新的属性组：`cosec.pipeline.*`（总超时及由此派生的各阶段超时、查询和 cookie 令牌、API key 请求头、trace 级别、模式）、`cosec.gateway.identity.*`、
+`cosec.authorization.scope.app-id`、`cosec.authorization.routes.location`、
 `cosec.authorization.snapshot.*`、`cosec.authorization.shadow.*`、`cosec.authentication.revocation.*`、
 `cosec.audit.kafka.delivery`、`cosec.observability.listener.*` 和 `cosec.control.*`。
 
-升级时有两个默认值需要做出决定：
+升级时需注意的默认值与宿主变更：
 
 - `cosec.authorization.routes.location` 默认不设置，未设置的宿主不加载路由映射，此时每个请求都是 `http` 命名空间中针对其路径的动作。有映射的宿主要指明它；放在 `classpath:cosec-routes.json` 而配置项未设置时启动失败。网关不加载路由映射。
 - `cosec.authorization.scope.app-id` 默认不设置。只服务一个应用的宿主请设置它（规则 C4）。
-
-8.0 预览版期间有两项设置变化：
-
-- `cosec.control.http.base-path` 指控制 API 的位置，不含版本：路由位于 `{base-path}/v1` 之下，因此默认值 `/cosec/control` 提供
-  `/cosec/control/v1`。以 `/v1` 结尾的设置去掉这一段即可。
-- CoSec 网关服务只读取 `application.yaml`，不再启动 Spring Cloud 的 bootstrap 上下文。通过 `bootstrap.yaml` 配置它的部署（例如
-  Spring Cloud Config 或 Nacos）改为在 `application.yaml` 中用 `spring.config.import` 引入。
+- `cosec.control.http.base-path` 指明控制 API 的基础路径（不含 `/v1` 版本后缀；路由挂载在 `{base-path}/v1` 下，默认 `/cosec/control`）。
+- `cosec-gateway-server` 只读取 `application.yaml`，不再启动 Spring Cloud bootstrap 上下文：原通过 `bootstrap.yaml` 引入的配置（如 Spring Cloud Config 或 Nacos）请改为在 `application.yaml` 中使用 `spring.config.import`。
 
 ### 可观测性的变化 {#observability-changes}
 
@@ -1005,50 +986,5 @@ Reactor `ContextView` 和 `HttpServletRequest` 上的读取入口（现在名为
   `ThreadLocal`。
 
 见[可观测性](./observability.md)。
-
-### RFC 中的差异清单 {#rfc-change-lists}
-
-8.0 背后的 RFC 列出了已知差异。每一条要么在上文中说明，要么描述的是 7.x 与 8.0 之间的中间状态，没有任何发布版本有过这种状态。
-
-| 条目 | 位置 |
-|---|---|
-| RFC 0002 X1（按层读取） | 中间状态。8.0 不按请求读取策略（[每个实例依据快照决策](#each-instance-decides-from-a-snapshot)）。 |
-| RFC 0002 X2（`BlockingAware` 的线程切换） | 中间状态。`BlockingAware` 已删除（[已删除和替换的 API](#removed-and-replaced-apis)）。 |
-| RFC 0002 X3（调用方上下文不再留下路径变量） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0002 X4（自定义匹配器写路径变量） | 中间状态。自定义匹配器已删除。 |
-| RFC 0002 X5（覆写 `Statement.verify`） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0002 X6（7.x 解释器的输出） | 中间状态。7.x 解释器已删除；`explain` 是控制面的操作。 |
-| RFC 0002 X7（`SimpleAuthorization` 的 debug 日志） | [可观测性的变化](#observability-changes)。 |
-| RFC 0002 X8（引擎捕获哪些异常） | 中间状态。8.0 中没有策略会执行代码；没有建模的异常为 `500` `internal-error`。 |
-| RFC 0003 X1（Redis 故障） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0003 X2（I/O 形态） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0003 X3（全局策略的顺序） | 多条效果相同的语句同时命中时，被记为做出决策的那一条（审计的 `source`、`binding`）可能与 7.x 不同；7.x 的顺序本来就没有定义。决策相同。 |
-| RFC 0003 X4（异常类型） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0003 X5（索引项没有内容） | `GLOBAL_INDEX_WITHOUT_CONTENT`（[拒绝项](#rejections)）。 |
-| RFC 0003 X6（冷启动） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0003 X7（写 API） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0003 X8（新应用的第一个请求） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0004 C1a–C6 | [8.0 在哪些地方决策不同](#what-8-0-decides-differently)。 |
-| RFC 0004 §13 X1（审计来源） | [可观测性的变化](#observability-changes)：来源类型保留 7.x 的名称，新增 `binding`。 |
-| RFC 0004 §13 X2（每个请求三份文档） | [每个实例依据快照决策](#each-instance-decides-from-a-snapshot)。 |
-| RFC 0004 §13 X3（按绑定组织的解释） | 控制面的 `explain`（[代码中的检查](../integration/checks.md)）。 |
-| RFC 0004 §13 X4（写入需要指定文档） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0004 §13 X5（新的异常与原因） | [无法决策时用 503 取代 500](#_503-replaces-500-when-no-decision-can-be-made)；[排障](./troubleshooting.md)。 |
-| RFC 0004 §13 X6（`SecurityContext.scope`） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0005 D1–D3 | [8.0 在哪些地方决策不同](#what-8-0-decides-differently)。 |
-| RFC 0006 R1–R3 | [无法决策时用 503 取代 500](#_503-replaces-500-when-no-decision-can-be-made)。 |
-| RFC 0006 X1–X4（审计、耗时、追踪、指标） | [可观测性的变化](#observability-changes)。 |
-| RFC 0006 X5（响应体） | [错误响应体是 problem+json](#error-bodies-are-problem-json)。 |
-| RFC 0006 X6（线程） | [可观测性的变化](#observability-changes)。 |
-| RFC 0006 X7（API） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0006 X8（配置） | [已删除和改名的属性](#removed-and-renamed-properties)。监听器队列是 `cosec.observability.listener.*`（[配置](./configuration.md#decision-listeners)）。 |
-| RFC 0007 X1（写 API、策略历史） | [已删除和替换的 API](#removed-and-replaced-apis)、[回滚](#rollback)。 |
-| RFC 0007 X2（影子） | [已删除和替换的 API](#removed-and-replaced-apis)、[已删除和改名的属性](#removed-and-renamed-properties)。 |
-| RFC 0007 X3（解释） | [已删除和替换的 API](#removed-and-replaced-apis)。 |
-| RFC 0007 X4（文档格式） | 中间状态：7.x 没有文档。8.0 只读取自己的格式；8.0 没有 schema 标记。 |
-| RFC 0007 X5（配置） | [已删除和改名的属性](#removed-and-renamed-properties)。`cosec.policy.limits.*` 在 7.x 中从未存在；限制在平台文档中。 |
-| RFC 0007 X6（生成的 JSON schema） | `schema/` 文件描述 8.0 的格式（[策略语言](../policies/language.md)）。 |
-| RFC 0007 X7（控制面审计、`BOUNDARY`） | [可观测性的变化](#observability-changes)。 |
-| RFC 0007 X8（Redis 命名空间） | [Redis key](#redis-keys)。 |
 
 **下一步：**部署承载流量之前，逐项完成[加固清单](../guide/security-model.md#hardening-checklist)。
