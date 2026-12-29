@@ -134,14 +134,14 @@ tenant. The `max-count` most recent revisions stay, so a rollback to a recent on
 
 When a change or a publish fails with `The back-reference set of [<doc>] policy [<id>] is of the format before
 8.0.0-beta.5 (...). Convert the store first`, the control plane logged `The control store was
-written before 8.0.0-beta.5` at startup, or `cosecControlStoreFormat` is `DOWN`, the store still holds the
-back-references of 8.0.0-beta.4 or earlier, one value per policy, which this version refuses rather than reads as empty
+written before 8.0.0-beta.5` at startup, or `cosecControlStoreFormat` is `DOWN`, the store still holds legacy
+single-value back-references (one value per policy), which this version refuses rather than reads as empty
 (`CTL-42`). Any other failure of a set, a timeout or a failover, comes through as what it is, without that advice. Stop every control plane of an earlier version and run `cosec-migrate repair-references` once: it converts
 them into sets, never replaces a set, and removes the old document list last (`MIG-4`). Data-plane instances are not
 affected.
 
 When `GET /changes` answers `503` and the reclaim pass logs `The open-change sets are not kept` at `WARN`, revisions
-are not reclaimed: the store still holds the open-change list of 8.0.0-beta.4 or earlier, or an older control plane
+are not reclaimed: the store still holds a legacy open-change list, or an older control plane
 wrote it again, and the open-change sets are not trusted until `cosec-migrate repair-references` lists every change of
 it and removes it (`CTL-54`). Stop every older control plane and run the command; a `FAILED change [<id>] does not read`
 line names a change record to remove or fix before the next run.

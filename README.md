@@ -22,7 +22,7 @@ evaluated deny-first for every request.
   who each policy applies to. Every instance compiles them into a snapshot read from Redis and picks up published
   changes without a restart.
 - **Deny wins, everywhere.** Any matching DENY overrides every ALLOW, in any document; unmatched requests are
-  denied; a request that cannot be decided fails closed with `503`, with two documented exceptions: while the revocation store cannot be read a request's token is accepted unless `cosec.authentication.revocation.fail-closed` is `true`, and past the bounded snapshot lag only the tenants in `cosec.authorization.snapshot.fail-closed.tenants` answer `503` ([Security model](https://cosec.ahoo.me/guide/security-model#the-two-documented-exceptions)).
+  denied; a request that cannot be decided fails closed with `503`, with two documented fail-open exceptions (token revocation unreadable during request verification unless `cosec.authentication.revocation.fail-closed` is `true`, and rate-limit rules without `strictFailure`) plus bounded snapshot-reload continuity (only tenants in `cosec.authorization.snapshot.fail-closed.tenants` answer `503` past `fail-closed.max-lag`; [Security model](https://cosec.ahoo.me/guide/security-model#the-two-documented-exceptions)).
 - **Multi-tenant and role-based.** Tenants own their documents, each app publishes its permission catalog and
   grants permissions to roles per space, and platform boundaries cap what any tenant can allow.
 - **Reviewed changes.** A control plane validates, simulates and shadow-tests a change on live traffic before it

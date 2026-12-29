@@ -289,7 +289,7 @@ Redis may evict CoSec's policy snapshot: maxmemory-policy is {<node>=<policy>}, 
 
 ## 编译不结束 {#a-compilation-does-not-end}
 
-以 `ERROR` 记录 `Compiling snapshot document [<doc>] revision <n> did not end within <budget>; the load fails, and the revision is not compiled again while that compilation runs.`：编译耗时超出 2 秒（冷加载）或 30 秒（重载）。冷加载返回 `503`；重载则继续沿用已安装修订，同时滞后持续增长（6/30 个间隔触发滞后告警，`fail-closed.tenants` 超过 `fail-closed.max-lag` 后返回 `503`）。每个卡住的编译都会占住一个编译线程（默认共 2 个），占满后其他加载均会超时并失败即拒绝。
+以 `ERROR` 记录 `Compiling snapshot document [<doc>] revision <n> did not end within <budget>; the load fails, and the revision is not compiled again while that compilation runs.`：编译耗时超出 2 秒（冷加载）或 30 秒（重载）。冷加载返回 `503`；重载则继续沿用已安装修订，同时滞后持续增长（6/30 个间隔触发滞后告警，`fail-closed.tenants` 超过 `fail-closed.max-lag` 后返回 `503`）。每个卡住的编译都会占住一个编译线程（按每 2 核 1 个派生，范围 `[1, 4]`），占满后其他加载均会超时并失败即拒绝。
 
 经控制面校验的文档编译仅需亚毫秒级——请排查是否绕过控制面直接写入了 Redis，并发布修正后的修订。可通过 `cosecSnapshot`（`compileTimedOut`、`compileTimedOutFirst`）与 `cosec.snapshot.compile.duration{result="failure"}` 观测。
 
@@ -415,7 +415,7 @@ cosec.pipeline.mode=gateway: spring.mvc.hiddenmethod.filter.enabled=true. The ga
 ### 没有选定刷新时的成员关系而启动失败 {#startup-fails-because-the-memberships-on-refresh-are-not-chosen}
 
 ```text
-cosec.authentication.login.refresh.path=/auth/refresh serves the refresh route, and nothing says how a refreshed token gets its roles. Without a choice it would copy the roles of the token it replaces: a role removed from a member keeps working until that member signs in again, up to cosec.jwt.session.lifetime=30d as long as they refresh within cosec.jwt.token-validity.refresh=7d. Choose one: declare a MembershipRefresh<RefreshTokenCredentials> bean ... or state that refreshed tokens keep the roles of the token they replace ... To keep the token's roles add cosec.jwt.session.memberships-on-refresh=from-token ... It is not set (STA-8, ...).
+cosec.authentication.login.refresh.path=/auth/refresh serves the refresh route, and nothing says how a refreshed token gets its memberships. Without a choice it would copy the memberships of the token it replaces: a role removed from a member keeps working until that member signs in again, up to cosec.jwt.session.lifetime=30d as long as they refresh within cosec.jwt.token-validity.refresh=7d. Choose one: declare a MembershipRefresh<RefreshTokenCredentials> bean ... or state that refreshed tokens keep the memberships of the token they replace ... To keep the token's memberships add cosec.jwt.session.memberships-on-refresh=from-token ... It is not set (STA-8, ...).
 ```
 
 要么声明 `MembershipRefresh<RefreshTokenCredentials>` Bean 在每次刷新时重读成员关系，要么显式配置 `cosec.jwt.session.memberships-on-refresh=from-token`（`It is [<其他值>]` 表示取值非法）。泛型不是 `RefreshTokenCredentials` 的 Bean 不会被识别（[被移除的角色还能用多久](../integration/authentication.md#how-long-a-removed-role-lives)）。
@@ -664,7 +664,7 @@ CoSec's tokens are on, but TokenStore, RevocationReader, TokenFamilyStore are mi
 |---|---|---|
 | `401` | 匿名或未认证调用方（不读取请求体）。 | 发送有权访问 `cosec.control.http.base-path` 的凭证。 |
 | `403` | 缺少控制面角色/策略，或违反硬性规则（作者自审、他人变基、非作者放弃仍在生效的 break-glass 吊销）。 | 为操作者绑定对应控制策略（`cosec:platform-admin`、`cosec:tenant-admin` 等；[测试变更](../policies/testing.md)）。 |
-| `400` | JSON/字段/类型错误；请求体超 10 MB（文档路由）或超 64 KB（WebMvc 非文档路由；WebFlux 看 `spring.codec.max-in-memory-size`）；`simulate`/`explain` 租户非法或策略读取头冲突；非法 `http` 路径或超长 id；或含落单 UTF-16 代理项（`The request holds a string with an unpaired UTF-16 surrogate, which no id may hold (IDN-10).`）。 | 按 `detail`（或 `INFO` 日志 `Control API <method> <path> (request <requestId>) is 400: <reason>`）修正请求。 |
+| `400` | JSON/字段/类型错误；请求体超 10 MB（文档路由）或超 64 KB（WebFlux 与 WebMvc 的非文档路由均适用）；`simulate`/`explain` 租户非法或策略读取头冲突；非法 `http` 路径或超长 id；或含落单 UTF-16 代理项（`The request holds a string with an unpaired UTF-16 surrogate, which no id may hold (IDN-10).`）。 | 按 `detail`（或 `INFO` 日志 `Control API <method> <path> (request <requestId>) is 400: <reason>`）修正请求。 |
 | `404` | 路由/文档/变更不存在、路径带末尾 `/` 或 `//`，或操作者无权查看。 | 使用精确路由路径。 |
 | `409` | 基准修订已变（`[<doc>] is at revision <n>, not <m>`）、状态不符、暂存槽被占（[抢占被占用的暂存槽](../policies/testing.md#taking-a-busy-slot)）、影子窗口打开/受阻、`:apply` `REPLACE` 基准过期，或 break-glass 吊销未生效（`binding [<id>] still grants: change <id> is <state>`）。 | 变基、刷新头修订、等待/确认影子窗口或重试吊销。 |
 | `422`（锁死检查） | `publishing change <id>: after this change <principal>@<tenant> could not reach the control plane: …` | 调整变更，或在有意移交权限时传入 `"lockout": true`（[发布与回滚](../policies/testing.md#publishing-and-rolling-back)）。 |

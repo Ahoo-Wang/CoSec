@@ -72,7 +72,7 @@ description: "通过控制面安全地修改策略：校验与编译错误、sim
 | 检查 | 状态码 | 发现内容 |
 |---|---|---|
 | `V1` | 400 | 候选无法解码为文档。 |
-| `V2` | 400、422、503 | 文档超过 8 MB；计数抬升超过平台[条目预算](./language.md#entry-budgets)（`$.policies` 或 `$.bindings` 处 `422`；未抬升的存量超预算计数为 `WARNING`）；id 使用保留前缀（`cosec:`、`g:`、`r:`）；写入条目 id 含 `/`（`422`，`perm:<app>/<id>` 应用后的 `/` 除外）；租户策略与平台策略 id 冲突且非完全副本（忽略 `nomatch` DENY 确认；完全副本是[分区方案](../operations/upgrading.md#partition-plan)的第一步）；平台策略与租户已定义/绑定策略 id 冲突，或在租户持有副本期间修改（租户文档不可读时 `503`）；绑定使用非法应用 id（`$.bindings[i].app` 处 `400`）。 |
+| `V2` | 400、422、503 | 文档超过 8 MB；计数抬升超过平台[条目预算](./language.md#entry-budgets)（`$.policies` 或 `$.bindings` 处 `422`；未抬升的存量超预算计数为 `WARNING`）；id 使用保留前缀（`cosec:`、`g:`、`r:`、`role:`）；写入条目 id 含 `/`（`422`，`perm:<app>/<id>` 应用后的 `/` 除外）；租户策略与平台策略 id 冲突且非完全副本（忽略 `nomatch` DENY 确认；完全副本是[分区方案](../operations/upgrading.md#partition-plan)的第一步）；平台策略与租户已定义/绑定策略 id 冲突，或在租户持有副本期间修改（租户文档不可读时 `503`）；绑定使用非法应用 id（`$.bindings[i].app` 处 `400`）。 |
 | `COMPILE` | 422 | 策略、条件、模式、绑定或限流规则在平台限制/属性及控制面主机 `AttributeProvider` 下编译失败。 |
 | `REFERENCES` | 422 | 悬空策略引用或绑定了边界；平台/应用变更删除被其他文档引用的策略（含简写派生权限）或切换被引用策略的边界标志；平台/应用基准头超出角色派生上限导致无法比较删除项；租户 `boundary` 未指向平台边界。 |
 | `OPERATION` | 422 | 删除不存在条目，或写入文档种类不支持的字段。 |
@@ -459,7 +459,7 @@ src/test/resources/policies/
   documents/
     platform.json
     apps/order.json
-    tenants/acme.json             id 经过 URL 编码：acme-west 为 tenants/acme%2Dwest.json
+    tenants/acme.json             id 经过 URL 编码：(0) 为 tenants/%280%29.json，"acme west" 为 tenants/acme+west.json
   scenarios/
     a-reader-reads-an-order.json
     nobody-deletes-an-order.json

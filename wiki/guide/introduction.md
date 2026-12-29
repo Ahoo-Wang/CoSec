@@ -146,7 +146,7 @@ The starter always brings `cosec-runtime` (the coroutine request pipeline, snaps
 (the stability markers every `@OptIn(ExperimentalCoSecApi::class)` imports), `cosec-login` (login and token issuing)
 and `cosec-jwt` (JWT tokens). `cosec-bom` aligns the versions of the CoSec modules an application can depend on.
 
-`cosec-testkit` is a test dependency: it runs scenarios against your own policy documents in JUnit 5, the way
+`cosec-testkit` is a test dependency: it runs scenarios against your own policy documents in JUnit 6 (Jupiter), the way
 CoSec's conformance suite does ([Testing policies](../policies/testing.md)).
 
 Three modules are runnable tools or server applications, not library dependencies of an application:

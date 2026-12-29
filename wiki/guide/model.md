@@ -212,7 +212,7 @@ that share principals and a provider distinct ids (`wms.admin`, `pos.admin`). Sc
 | Users, passwords, profiles, organizations and departments | Your identity system. CoSec sees the principal and its memberships. |
 | Whether a tenant has an app, its trial or its expiry | Your business system. Check it when a token is issued, or revoke tokens or read an `ext.*` attribute when it must apply at once. The boundary is a static ceiling, not a subscription state. |
 | Member management, member counts, invitations | Your product. |
-| Who owns a space, a registry of spaces, a space hierarchy | Your product. CoSec accepts a space only when the token lists it. |
+| Who owns a space, a registry of spaces, a space hierarchy | Your product. CoSec accepts a space only when the principal's resolved memberships (from the token or `MembershipProvider`) list a role in it. |
 | Role inheritance, user groups, relationship-based access | Not modelled. Expand them in your `MembershipProvider`, or write a role per combination. |
 | Row-level filtering | Your queries. CoSec decides on an action and a resource id; see [Object-level rules](../integration/checks.md#object-level-rules). |
 

@@ -281,7 +281,7 @@ CoCache 会在同一 `MeterRegistry` 中注册缓存自身指标（[CoCache 文�
 | `me.ahoo.cosec.audit` | JSON 审计日志（[审计日志与 Kafka](#audit-log-and-kafka)） |
 | `me.ahoo.cosec.runtime` | 每个 `500` 的 `Request [<requestId>] failed with an unmodelled exception.`（`ERROR` 附堆栈）；`REQUIRED` 监听器失败；被丢弃事件；属性提供者失败（`<provider> failed to fetch [...]`，`WARN`，每提供者最多每 10 秒一次）；限流器故障；暂存列表不可读时的 `The staged list cannot be read since it was at <instant>: candidates are read by their keys until it can.`（`WARN`，每次故障一次；[存储](./storage.md#redis-keys)） |
 | `me.ahoo.cosec.runtime.snapshot` | 文档加载、滞后、丢失与回退（[快照健康状况](#snapshot-health)） |
-| `me.ahoo.cosec.spring.boot` | 启动检查（含 `!!!` 驱逐警告）；未声明 `BlacklistSource` 时的 `No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).`（`INFO`；[黑名单](../guide/security-model.md#blacklist)）；`ip2region databases: [<versions>].`（`INFO`，并指明缺失数据库的 IP 版本）；gateway 模式服务的 `WARN`（[网关后面的服务](./deployment.md#services-behind-the-gateway)） |
+| `me.ahoo.cosec.spring.boot` | 启动检查（含 `!!!` 驱逐警告）；未声明 `BlacklistSource` 时的 `No BlacklistSource bean: requests are not checked against a blacklist (ext.blacklist.*).`（`INFO`；[黑名单](../guide/security-model.md#blacklist)）；`ip2region databases: [<versions>].`（`INFO`，并指明缺失数据库的 IP 版本）；gateway 模式边界确认日志（`INFO`；[网关后面的服务](./deployment.md#services-behind-the-gateway)） |
 | `me.ahoo.cosec.changelog` | 每个控制面变更事件一行 `INFO`（[控制面变更日志](#control-plane-change-log)）；请按 `me.ahoo.cosec.audit` 同样方式归档 |
 | `me.ahoo.cosec.control` | 控制面 `500` 的 `Control API <method> <path> failed (request <requestId>).`；以及 `Change listener [<name>] could not record <event>.`（`WARN`） |
 

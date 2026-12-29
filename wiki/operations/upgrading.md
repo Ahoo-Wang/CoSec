@@ -848,8 +848,8 @@ templates inside `eq` conditions translate (D2).
 platform document's rate limits. A rule applies to a request the policies permit, as in 7.x: the first exhausted rule
 answers `429`, and denied requests spend nothing. A rule with `strictFailure` whose limiter fails now answers `503`
 instead of `429` (R3). The Redis limiter counts when a `ReactiveStringRedisTemplate` bean exists, otherwise each
-instance counts alone. Its keys are new, `<cosec.key-prefix>:rate-limiter:{<rule>:<bucket>}:<window>`, so that a
-bucket's two windows share a Redis Cluster slot. Each version counts apart: while 7.x and 8.0 instances both serve,
+instance counts alone. Its keys are new, `<cosec.key-prefix>:rate-limiter:<ruleId>:<bucket>` (a single hash holding both
+windows on one Redis Cluster slot). Each version counts apart: while 7.x and 8.0 instances both serve,
 and for up to two windows after the last 7.x one stops, a rule lets through up to twice its limit. See
 [Rate limiting](../policies/rate-limiting.md).
 
@@ -996,9 +996,9 @@ principal's, from the `MembershipProvider`, narrowed to the key's `roles`
   (its cap; `[]` for no roles) and `uncapped: true`. `policies` and `attributes` are gone; a key that still sets them
   stops startup, and so does one that sets neither or both of `roles` and `uncapped`. A 7.x key held only the roles
   and policies it named; to keep a key with none, give it `roles: []`.
-- **`ApiKey`** is a plain class `ApiKey(id, principalId, tenantId, roles, expiresAt, enabled)`: `policies`,
-  `attributes` and `toPrincipal()` are gone, `tenantId` is required and `roles: Set<String>?` is the cap, with no
-  default.
+- **`ApiKey`** is a plain class `ApiKey(id, principalId, tenantId, app, roles, expiresAt, enabled)`: `policies`,
+  `attributes` and `toPrincipal()` are gone, `tenantId` is required, `app: String?` names the scoped app (`null` for
+  none), and `roles: Set<String>?` is the cap, with no default.
 
 **Converting stored keys.** `cosec-migrate api-keys` reads every key under `<--key-prefix>:api-key` (default
 `cosec:api-key`), where the deployment reads them, and writes `api-keys-report.json` to `--out`. `--app <id>` says which
@@ -1408,8 +1408,7 @@ read; no property turns the check off ([Unknown properties](./configuration.md#u
 New groups: `cosec.pipeline.*` (overall timeout from which stage timeouts are computed, query and cookie tokens, API key
 header, trace level, mode), `cosec.gateway.identity.*`, `cosec.authorization.scope.app-id`,
 `cosec.authorization.routes.location`, `cosec.authorization.snapshot.*`, `cosec.authorization.shadow.*`,
-`cosec.authentication.revocation.*`, `cosec.audit.kafka.delivery`, `cosec.observability.listener.*` and
-`cosec.control.*`.
+`cosec.authentication.revocation.*`, `cosec.audit.kafka.delivery` and `cosec.control.*`.
 
 Notable defaults and host changes:
 

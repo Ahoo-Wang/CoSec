@@ -516,7 +516,7 @@ gh workflow run system-test.yml --ref main -f ref=<commit>
 ```
 
 传入 `-f image=ghcr.io/ahoo-wang/cosec-gateway:<tag>` 可测试已发布网关镜像（控制面镜像始终从 `ref` 构建）。产物
-`system-test-<run id>-<attempt>` 包含容器日志、JUnit 报告及完整请求/响应记录。
+`system-test-<leg>-<run id>-<attempt>`（以及 `system-test-kind-<run id>-<attempt>`）包含容器日志、JUnit 报告及完整请求/响应记录。
 
 测试套件针对 `noeviction` Redis 运行两套完整栈——双副本 `cosec-control-server` 位于双网关之后 + 第三台吊销失败即拒绝网关 +
 gateway 模式后端 + IAM + 自决策 Spring MVC 服务，以及第二套内嵌控制面的 IAM 栈——通过真实网络验证：

@@ -92,7 +92,7 @@ CoSec 文档格式（`schema: 2`）的字段参考。决策语义与安全保证
 策略 id 规则：
 
 - `perm:<appId>/<permission>` —— 应用权限策略，只能在 `app:<appId>` 中定义，不可附加（[角色权限](./role-permissions.md)）。
-- `cosec:blacklist`、`cosec:root`、`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer` —— 内置策略，任何文档均不得定义。控制面同时拒绝以 `cosec:`、`g:`、`r:` 开头的新 id。
+- `cosec:blacklist`、`cosec:root`、`cosec:platform-admin`、`cosec:tenant-admin`、`cosec:tenant-viewer` —— 内置策略，任何文档均不得定义。控制面同时拒绝以 `cosec:`、`g:`、`r:` 或 `role:` 开头的新 id。
 - 租户策略不得复用平台策略 id（控制面直接拒绝）。数据面上，引用冲突 id 的绑定或附加策略会导致 Indeterminate（`503`），除非有 DENY 匹配或两者内容完全一致（此时执行平台策略）。
 
 ## 语句 {#statements}

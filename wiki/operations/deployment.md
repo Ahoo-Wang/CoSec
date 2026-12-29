@@ -570,7 +570,7 @@ gh workflow run system-test.yml --ref main -f ref=<commit>
 ```
 
 Pass `-f image=ghcr.io/ahoo-wang/cosec-gateway:<tag>` to test a published gateway image (the control-plane host image
-is always built from `ref`). Artifacts (`system-test-<run id>-<attempt>`) upload container logs, JUnit results, and
+is always built from `ref`). Artifacts (`system-test-<leg>-<run id>-<attempt>`, plus `system-test-kind-<run id>-<attempt>`) upload container logs, JUnit results, and
 request/response transcripts.
 
 The suite runs two full stacks — two `cosec-control-server` replicas behind two gateways + a third fail-closed

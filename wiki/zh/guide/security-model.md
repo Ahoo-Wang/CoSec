@@ -162,8 +162,7 @@ starter 默认不注册黑名单提供者。注册一个 `BlacklistSource` Bean�
 
 break-glass 用于紧急场景，在有限时间内为指定主体授予一条平台策略：
 
-- **仅限平台文档且必须过期。** 只能写在平台文档中、仅绑定主体，且必须设置 `expiresAt`。各实例依据自身时钟判断是否过期（时钟落后的实例仍会继续生效）；该绑定会一直留在文档中，直到被吊销。
-- **`cosec:root` 仅限平台租户。** 绑定 `cosec:root` 只对 `(platform)` 租户的主体生效。
+- **仅限平台文档、`(platform)` 租户主体且必须过期。** 只能写在平台文档中、仅绑定 `(platform)` 租户的主体（适用于包括 `cosec:root` 在内的所有 break-glass 绑定），且必须设置 `expiresAt`。各实例依据自身时钟判断是否过期（时钟落后的实例仍会继续生效）；该绑定会一直留在文档中，直到被吊销。
 - **双人创建。** 只能通过控制面创建：一人提议、另一人审批，时长受 `cosec.control.break-glass.max-duration` 限制，且两步均须经 `REQUIRED` 变更监听器记录。修订记录保存 `provenance.publishedBy` 与 `approvedBy`；数据面不校验出处名称，因为拥有存储写权限的人同样可以伪造。`cosec-migrate` 绝不写入 break-glass 绑定（其写入记录执行者为 `cosec-migrate`，不进入变更日志）。
 - **排在最后且仅限 CoSec JWT。** 作为最后一个候选求值，只放行其他规则未放行的请求，所有 DENY 仍照常生效。仅对由 CoSec `JwtTokenVerifier` 校验的人类令牌生效——不适用于 API key、自定义 `TokenVerifier` 令牌或自定义认证器（凭证方式 `jwt` 保留给 CoSec 校验器，网关也仅为其转发 `jwt`）。
 - **强制审计。** 经 break-glass 放行的每个请求必须先由至少一个 `REQUIRED` `DecisionListener` 记录，缺失或失败则返回 `503`。若 `AuthorizationChecker` 仅因 break-glass 获得放行，返回 `false`，因为代码内检查不产生审计事件（[代码中的权限检查](../integration/checks.md)）。

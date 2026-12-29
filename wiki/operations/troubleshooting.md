@@ -447,8 +447,8 @@ to Spring; [Actuator on an application](../integration/web.md#actuator-on-an-app
 `Compiling snapshot document [<doc>] revision <n> did not end within <budget>; the load fails, and the revision is not
 compiled again while that compilation runs.` (`ERROR`): compilation exceeded 2 s (cold load) or 30 s (reload). Cold
 loads fail `503`; reloads keep the installed revision while lag grows (triggering lag alerts at 6/30 intervals and `503`
-for `fail-closed.tenants` past `fail-closed.max-lag`). Each stuck compile holds a compile thread (2 by default); if all
-threads are held, other loads time out fail-closed.
+for `fail-closed.tenants` past `fail-closed.max-lag`). Each stuck compile holds a compile thread (derived as 1 per 2
+cores, clamped to `[1, 4]`); if all threads are held, other loads time out fail-closed.
 
 Validated documents compile in sub-millisecond time — look for a document written directly to Redis outside the control
 plane and publish a corrected revision. Track stuck compiles via `cosecSnapshot` (`compileTimedOut`,
@@ -629,7 +629,7 @@ Remove `spring.mvc.hiddenmethod.filter.enabled`, `spring.webflux.hiddenmethod.fi
 ### Startup fails because the memberships on refresh are not chosen {#startup-fails-because-the-memberships-on-refresh-are-not-chosen}
 
 ```text
-cosec.authentication.login.refresh.path=/auth/refresh serves the refresh route, and nothing says how a refreshed token gets its memberships. Without a choice it would copy the memberships of the token it replaces: a role removed from a member keeps working until that member signs in again, up to cosec.jwt.session.lifetime=30d as long as they refresh within cosec.jwt.token-validity.refresh=7d. Choose one: declare a MembershipRefresh<RefreshTokenCredentials> bean ... or state that refreshed tokens keep the memberships of the token they replace ... To keep the token's roles add cosec.jwt.session.memberships-on-refresh=from-token ... It is not set (STA-8, ...).
+cosec.authentication.login.refresh.path=/auth/refresh serves the refresh route, and nothing says how a refreshed token gets its memberships. Without a choice it would copy the memberships of the token it replaces: a role removed from a member keeps working until that member signs in again, up to cosec.jwt.session.lifetime=30d as long as they refresh within cosec.jwt.token-validity.refresh=7d. Choose one: declare a MembershipRefresh<RefreshTokenCredentials> bean ... or state that refreshed tokens keep the memberships of the token they replace ... To keep the token's memberships add cosec.jwt.session.memberships-on-refresh=from-token ... It is not set (STA-8, ...).
 ```
 
 Either declare a `MembershipRefresh<RefreshTokenCredentials>` bean to re-read memberships on each refresh, or explicitly
@@ -946,7 +946,7 @@ and `428` include `detail`; `401`, `403`, `404`, `500`, and `503` omit `detail` 
 |---|---|---|
 | `401` | Anonymous or unauthenticated caller (body not read). | Send a credential permitted to reach `cosec.control.http.base-path`. |
 | `403` | Missing control-plane role/policy, or hard rule (author self-approving, non-author rebasing, or non-author abandoning an active break-glass revoke). | Bind the required control policy (`cosec:platform-admin`, `cosec:tenant-admin`, etc.; [Testing changes](../policies/testing.md)). |
-| `400` | Invalid JSON/fields/types; body > 10 MB (document routes) or > 64 KB (non-document routes on WebMvc; `spring.codec.max-in-memory-size` on WebFlux); invalid `simulate`/`explain` tenant or repeated policy-read headers; invalid `http` path or oversized id; or unpaired UTF-16 surrogate (`The request holds a string with an unpaired UTF-16 surrogate, which no id may hold (IDN-10).`). | Fix the request per `detail` (or `INFO` log `Control API <method> <path> (request <requestId>) is 400: <reason>`). |
+| `400` | Invalid JSON/fields/types; body > 10 MB (document routes) or > 64 KB (non-document routes on both WebFlux and WebMvc); invalid `simulate`/`explain` tenant or repeated policy-read headers; invalid `http` path or oversized id; or unpaired UTF-16 surrogate (`The request holds a string with an unpaired UTF-16 surrogate, which no id may hold (IDN-10).`). | Fix the request per `detail` (or `INFO` log `Control API <method> <path> (request <requestId>) is 400: <reason>`). |
 | `404` | Unknown route/document/change, trailing `/` or `//`, or not visible to the operator. | Use the exact route path. |
 | `409` | Base moved (`[<doc>] is at revision <n>, not <m>`), wrong state, staging slot busy ([Taking a busy slot](../policies/testing.md#taking-a-busy-slot)), shadow window open/blocked, `:apply` `REPLACE` stale base, or break-glass revoke did not take effect (`binding [<id>] still grants: change <id> is <state>`). | Rebase, refresh head revision, wait/acknowledge shadow window, or retry revoke. |
 | `422` (lockout) | `publishing change <id>: after this change <principal>@<tenant> could not reach the control plane: …` | Adjust the change, or pass `"lockout": true` for an intentional handover ([Publishing and rolling back](../policies/testing.md#publishing-and-rolling-back)). |

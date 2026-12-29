@@ -50,7 +50,7 @@ key 按 Spring binder 规则归一化：`revalidate-interval`、`revalidateInter
 | `MembershipProvider` 及缓存填充超时 | 10 %（`500ms`）；超时或失败返回 `503` | 同上 |
 | 默认 `AttributeProvider` 超时 | 未自设超时时为 6 %（`300ms`）；超时则属性不可用（语句依赖时返回 Indeterminate） | 同上 |
 | `RateLimiter` 超时 | 10 %（`500ms`）；超时由规则的 `strictFailure` 决定（`503` 或跳过） | 同上 |
-| CoSec 吊销读取器每次读取（先令牌后主体） | 认证超时的 30 %（`300ms`），两次读取合计不超认证预算。超时视作 Redis 不可读（除非开启 `fail-closed` 否则放行；刷新始终失败）。自定义 `RevocationReader` 自行限流超时（[扩展](../architecture/extending.md)） | 同上 |
+| CoSec 吊销读取器每次读取（先令牌后主体） | 认证超时的 30 %（`300ms`），两次读取合计不超认证预算。超时视作 Redis 不可读（除非开启 `fail-closed` 否则放行；刷新始终失败）。自定义 `RevocationReader` 自行限定超时（[扩展](../architecture/extending.md)） | 同上 |
 | 单个 `REQUIRED` 决策监听器超时 | 20 %（`1s`）；超时或失败将 Permit 转为 `503` | 同上 |
 | 全部 `REQUIRED` 变更监听器总超时（发布、break-glass） | 管道超时的 100 %（`5s`）；超时返回 `503` | 同上 |
 | 控制 API 请求总期限 | 由调用方经取消传播控制；内部等待受各阶段预算与 CoCache 命令超时约束（[从代码中修改策略](../integration/checks.md#changing-policies-from-your-code)） | 调用方 |

@@ -71,8 +71,8 @@ fun membershipProvider(directory: Directory): MembershipProvider = MembershipPro
   principal: that is a known principal with no roles whose keys keep working.
 - Answer the principal's full memberships, never a key's: the pipeline applies the API key's `roles` cap itself.
 - With `cosec-cocache`, declare a `MembershipLoader` bean following the same contract and the starter wires
-  `CoCacheMembershipProvider` (cached in each instance's memory, never in Redis, `MEM-5`; `Unknown` is not cached;
-  call `invalidate` when roles change).
+  `CoCacheMembershipProvider` (cached in each instance's memory, never in Redis, `MEM-5`; `Unknown` is cached locally
+  for 5s and cleared by `invalidate`; failed or timed-out loads are never cached; call `invalidate` when roles change).
 - A thrown exception, timeout (10% of `cosec.pipeline.timeout`, 500ms default), or source other than `PROVIDER` answers
   503 (never "no memberships"). The default space key is `SpaceId.DEFAULT` (`""`). Use `InMemoryMembershipProvider` in
   tests.

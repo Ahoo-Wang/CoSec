@@ -64,7 +64,7 @@ flowchart BT
 - **`cosec-control`**（`core/control/`）：修订、变更、影子窗口、审批、break-glass、模拟、授出分析与进程内 `LocalControlService`。`ControlBoundaryTest` 禁止 Spring、`reactor.*`、Redis 客户端、`runBlocking`、`Dispatchers.IO` 与 `GlobalScope`。
 - **单一技术适配器与扩展**：Web 栈（`cosec-webflux`、`cosec-webmvc`、`cosec-gateway`）、CoCache Redis（`cosec-cocache`）、Kafka（`cosec-kafka`）、登录（`cosec-login`）、JWT（`cosec-jwt`）、OAuth（`cosec-social`）、OpenAPI（`cosec-openapi`）、CosId 5（`cosec-cosid`）与观察者（`cosec-opentelemetry`、`cosec-micrometer`、`cosec-ip2region`）。适配器只做翻译，不做决策。
 - **`cosec-spring-boot`**（`host/spring-boot/`）：默认引入 `cosec-runtime`、`cosec-login` 与 `cosec-jwt`，其余模块通过 `@ConditionalOnClass` 按需激活。启动检查（`STA-1`，[`CoSecModuleCheckAutoConfiguration`](https://github.com/Ahoo-Wang/CoSec/blob/main/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/CoSecModuleCheckAutoConfiguration.kt)）在已开启功能缺少模块时快速失败（[模块](../guide/introduction.md#modules)）。
-- **`cosec-testkit`**（`test/testkit/`）：基于 JUnit 5 的场景测试工具（`cosec-runtime` + `junit-jupiter-api`），与 `conformance` 共用引擎场景格式。
+- **`cosec-testkit`**（`test/testkit/`）：基于 JUnit 6（Jupiter）的场景测试工具（`cosec-runtime` + `junit-jupiter-api`），与 `conformance` 共用引擎场景格式。
 - **工具、服务端应用与测试模块（不作为库发布）**：`cosec-migrate`（命令行工具）、`cosec-gateway-server` 与 `cosec-control-server`（服务端镜像），以及测试模块 `conformance`、`architecture`、`compat`（跨版本测试装置：在独立类加载器中与当前构建并行运行 `cosec-previous` 并共享同一 Redis 验证 `MIX-*` 规则）、`e2e`、`client-host`（供 TypeScript `pnpm test:host` 运行的真实 WebFlux 宿主）、`system-test` / `system-behind` / `system-auth` / `system-enforcer`（由 `system-test.yml` 通过 Docker Compose 驱动的系统测试）与 `code-coverage-report`。
 
 `architecture`（`test/architecture/`）守卫跨模块结构规则（RFC 0011 §5）：
@@ -219,7 +219,7 @@ sequenceDiagram
 | 不变量 | 原因 | 守卫 |
 |---|---|---|
 | **拒绝优先。** 无论来源与顺序，ALLOW 绝不胜过已匹配的 DENY。 | 防止新增策略意外放大权限。 | `EnginePropertyTest`（`P1'`、伪代码对照）、`ALG-1` 场景 |
-| **失败即拒绝。** 缺失或不可读数据绝不放行，错误返回 `503` 或 `500`（例外见[安全模型](../guide/security-model.md#the-two-documented-exceptions)）。 | 依赖故障不得打开闸门。 | `EnginePropertyTest`（`P9`）、`PipelineTest`、`CoCacheRevocationReaderTest`、`SafeDefaultsTest` |
+| **失败即拒绝。** 缺失或不可读数据绝不放行，错误返回 `503` 或 `500`，绝不返回 `200`（例外见[安全模型](../guide/security-model.md#the-two-documented-exceptions)）。 | 依赖故障不得打开闸门。 | `EnginePropertyTest`（`P9`）、`PipelineTest`、`CoCacheRevocationReaderTest`、`SafeDefaultsTest` |
 | **唯一决策路径。** 状态码与 problem 响应体仅由 `StatusMapping` 生成，适配器不接触 `Decision`。 | 保证三种适配器应答逐字节一致。 | `OneDecisionPathTest`、`WebAdapterParityTest` |
 | **不阻塞事件循环。** 数据面 SPI 均挂起，存储读写与摘要计算离开调用线程，`peek` 零 I/O。 | 阻塞 Netty 线程会卡死同线程所有请求。 | `SnapshotStoreBlockHoundTest`、`RedisSnapshotDocumentStoreTest`、`PipelineBlockHoundTest`、`SuspendingRedisRateLimitingTest`、`RuntimeBoundaryTest` |
 | **纯粹引擎与 Permit 后义务。** 引擎无 I/O 无状态；被拒绝请求绝不消耗限流许可。 | 保证高性能、可预测、可解释，并防止被拒流量耗尽配额。 | `EnginePurityTest`、`RateLimitObligationTest` |

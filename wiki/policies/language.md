@@ -107,7 +107,7 @@ Policy id rules:
 - `perm:<appId>/<permission>` — app permission policy; defined only in `app:<appId>` and never attachable
   ([Role permissions](./role-permissions.md)).
 - `cosec:blacklist`, `cosec:root`, `cosec:platform-admin`, `cosec:tenant-admin`, `cosec:tenant-viewer` — built-in
-  policies; no document may define them. The control plane also refuses new ids starting with `cosec:`, `g:`, or `r:`.
+  policies; no document may define them. The control plane also refuses new ids starting with `cosec:`, `g:`, `r:`, or `role:`.
 - Tenant policies must not reuse a platform policy id (refused by the control plane). On the data plane, a binding or
   attachment referencing a colliding id yields Indeterminate (`503`) unless a DENY matches or both policies have
   identical content (in which case the platform policy runs).

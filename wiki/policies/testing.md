@@ -106,7 +106,7 @@ with `check`, JSON `path`, `message`, HTTP `status`, and `severity`:
 | Check | Status | What it catches |
 |---|---|---|
 | `V1` | 400 | Candidate fails to decode as a document. |
-| `V2` | 400, 422, 503 | Document exceeds 8 MB; count raises above a platform [entry budget](./language.md#entry-budgets) (`422` at `$.policies` or `$.bindings`; pre-existing over-budget counts not raised emit a `WARNING`); reserved id prefix (`cosec:`, `g:`, `r:`); put entry id contains `/` (`422`, except the `/` after app in `perm:<app>/<id>`); tenant policy collides with a platform policy id without being an exact copy (ignoring `nomatch` DENY confirmations; exact copy is step 1 of the [partition plan](../operations/upgrading.md#partition-plan)); platform policy collides with a tenant's defined/bound policy or changes while a tenant holds a copy (`503` if that tenant document is unreadable); binding uses an invalid app id (`400` at `$.bindings[i].app`). |
+| `V2` | 400, 422, 503 | Document exceeds 8 MB; count raises above a platform [entry budget](./language.md#entry-budgets) (`422` at `$.policies` or `$.bindings`; pre-existing over-budget counts not raised emit a `WARNING`); reserved id prefix (`cosec:`, `g:`, `r:`, `role:`); put entry id contains `/` (`422`, except the `/` after app in `perm:<app>/<id>`); tenant policy collides with a platform policy id without being an exact copy (ignoring `nomatch` DENY confirmations; exact copy is step 1 of the [partition plan](../operations/upgrading.md#partition-plan)); platform policy collides with a tenant's defined/bound policy or changes while a tenant holds a copy (`503` if that tenant document is unreadable); binding uses an invalid app id (`400` at `$.bindings[i].app`). |
 | `COMPILE` | 422 | Policy, condition, pattern, binding, or rate limit fails compilation under platform limits/attributes and the control host's `AttributeProvider`s. |
 | `REFERENCES` | 422 | Dangling policy reference or bound boundary; platform/app change removes a referenced policy (including derived short-form permissions) or flips a referenced policy/boundary flag; platform/app base head exceeds the role grant limit so removals cannot be compared; tenant `boundary` does not name a platform boundary. |
 | `OPERATION` | 422 | Operation removes a non-existent entry or writes a section invalid for the document kind. |
@@ -677,7 +677,7 @@ src/test/resources/policies/
   documents/
     platform.json
     apps/order.json
-    tenants/acme.json             ids URL-encoded: tenants/acme%2Dwest.json for acme-west
+    tenants/acme.json             ids URL-encoded: tenants/%280%29.json for (0), tenants/acme+west.json for "acme west"
   scenarios/
     a-reader-reads-an-order.json
     nobody-deletes-an-order.json

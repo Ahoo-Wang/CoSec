@@ -129,7 +129,7 @@ CoSec 授权的是应用内相对路径：
 | `200`（继续处理） | 无（由处理器应答） | 决策为 `Permit`，且所有匹配的限流义务均有剩余许可。 |
 | `400` | `invalid-request` | 路径存在歧义（[请求路径](#the-request-path)）、HTTP 方法含小写字母、`CoSec-*` 头存在冲突值（[应用与空间](#app-and-space)）、路由捕获值非法（[路由映射](#route-maps)），或请求携带了多值且互异的请求头并被生效文档读取（无论语句效果为何，见[请求头](../policies/language.md#headers)）。引擎不会运行。网关之后：无法解析的 `CoSec-Identity`（[网关之后的服务](#services-behind-the-gateway)）。 |
 | `401` | `unauthorized` | 匿名调用方（无凭证）收到 `Deny`，包括匿名请求声明 `CoSec-Space-Id` 导致的作用域拒绝。 |
-| `401` | `token-invalid` | 凭证被拒时的 `Deny`：无效或尚未生效的令牌、不支持的委派令牌，或未知/已停用/已过期的 API key。网关之后：`CoSec-Identity` 版本未知、`iat` 在未来或缺少凭证过期时间。 |
+| `401` | `token-invalid` | 凭证被拒时的 `Deny`：无效或尚未生效的令牌、不支持的委托令牌，或未知/已停用/已过期的 API key。网关之后：`CoSec-Identity` 版本未知、`iat` 在未来或缺少凭证过期时间。 |
 | `401` | `token-expired` | 令牌已过期时的 `Deny`。网关之后：`CoSec-Identity` 或其底层凭证已过期。 |
 | `401` | `token-revoked` | 令牌或其主体全部令牌已被吊销时的 `Deny`。 |
 | `403` | `forbidden` | 已认证调用方收到 `Deny`：显式 `DENY`、默认拒绝或平台边界。 |

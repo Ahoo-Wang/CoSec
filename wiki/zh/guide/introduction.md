@@ -94,9 +94,9 @@ CoSec 以过滤器的形式运行在你的处理器之前：WebFlux 中是 `WebF
 
 已开启的功能所需的模块会在启动时检查：缺少模块时应用会快速失败并指明所需制品——例如 Spring MVC 宿主缺少 `cosec-webmvc`、WebFlux 宿主缺少 `cosec-webflux`、Spring Cloud Gateway 宿主缺少 `cosec-gateway`（即使 `cosec.enabled=false`）、`cosec.api-key.store=redis` 缺少 `cosec-cocache`、`cosec.audit.kafka.delivery=required` 缺少 `cosec-kafka`、`cosec.metrics.enabled=true` 缺少 `cosec-micrometer`、`cosec.control.enabled=true` 缺少 `cosec-control` 或 `cosec-cocache`、`cosec.control.service-url` 缺少 `cosec-control-http`、社交登录既无 `cosec-cocache` 又无 `SocialStateStore` Bean，或 `cosec.cosid.generator` 缺少 `cosec-cosid`（[故障排查](../operations/troubleshooting.md#startup-fails-on-a-missing-module)）。
 
-starter 始终引入 `cosec-runtime`（协程请求 Pipeline、快照与令牌校验）、`cosec-document`（策略文档、路由映射及其格式）、`cosec-spi`（扩展点）、`cosec-engine` 和 `cosec-model`（纯函数决策引擎）、`cosec-api`（公共契约）、`cosec-annotations`（每个 `@OptIn(ExperimentalCoSecApi::class)` 导入的稳定性标记）、`cosec-login`（登录与签发令牌）以及 `cosec-jwt`（JWT 令牌）。`cosec-bom` 用于对齐应用可以依赖的 CoSec 模块的版本。
+starter 始终引入 `cosec-runtime`（协程请求管道、快照与令牌校验）、`cosec-document`（策略文档、路由映射及其格式）、`cosec-spi`（扩展点）、`cosec-engine` 和 `cosec-model`（纯函数决策引擎）、`cosec-api`（公共契约）、`cosec-annotations`（每个 `@OptIn(ExperimentalCoSecApi::class)` 导入的稳定性标记）、`cosec-login`（登录与签发令牌）以及 `cosec-jwt`（JWT 令牌）。`cosec-bom` 用于对齐应用可以依赖的 CoSec 模块的版本。
 
-`cosec-testkit` 是测试依赖：它用 JUnit 5 针对你自己的策略文档运行场景，方式与 CoSec 的一致性测试套件相同（[策略测试](../policies/testing.md)）。
+`cosec-testkit` 是测试依赖：它用 JUnit 6（Jupiter）针对你自己的策略文档运行场景，方式与 CoSec 的一致性测试套件相同（[策略测试](../policies/testing.md)）。
 
 有三个模块是可运行的工具或服务端应用，而非应用的库依赖：
 

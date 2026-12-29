@@ -25,7 +25,7 @@ with the host stopped. Its probes are on the management port 8081, never on 8080
   JSON paths. Usually a document a newer CoSec wrote during a rolling upgrade, or a direct write to the store. Compile the stored
   document yourself (see "Reproduce narrowly" in [SKILL.md](../SKILL.md)) to see the errors. Documents compile against the platform's `limits` and
   `attributes`, so a platform change can make an app or tenant document stop compiling.
-- A compilation does not end (R2D-11): `Compiling snapshot document [<doc>] revision <n> did not end within <budget>`
+- A compilation does not end: `Compiling snapshot document [<doc>] revision <n> did not end within <budget>`
   at `ERROR`. The load fails at the next revalidation tick (cold: 503; reload: the previous revision is kept); the
   revision is not compiled again while that compilation runs, each such revision holding one compile thread. Usually
   a revision written to Redis outside the control plane: publish a corrected one.

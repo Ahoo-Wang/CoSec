@@ -81,10 +81,10 @@ CoCache 定制器或 `cocache.*` 配置项之上锁定并约束三条不变量�
 | `<s>:shadow:status:<instance>` | 每个带 `cosec-cocache` 的 CoSec 进程 | 轻量存活与版本记录（`release`、可选的已编译影子窗口 `windows`，非影子进程带 `shadows: false`）；每个窗口约增 20 字节。最后一次写入整 1 小时后过期（无抖动）：最近 1 小时有状态即为存储读方（`GET /instances`），影子窗口与 `propagation` 仅将最近 1 分钟有状态的实例视为存活。无法解码的状态不会阻断读取：按剩余 TTL 在 1 分钟内视为存活（不确认任何窗口），在键过期前计为读方 |
 | `<s>:shadow:resident:<instance>` | 仅数据面 `<instance>` | 该实例常驻的文档与修订，供 `propagation` 读取（持有 16,384 个租户时约 0.4–0.9 MB）。常驻集合变化时或至少每 30 分钟先于状态写入；最后一次写入整 1 小时后过期（无抖动）；写入失败每上报间隔重试 |
 | `<s>:shadow:instances:all` | 每个数据面实例 | 活跃实例索引及登记时间；启动时和每小时刷新，顺带清理超过 3 小时的条目；TTL 8 天 |
-| `<s>:token:revoked:<tokenId>` | `TokenRevoker`（登出）经 `TokenStore.revoke` | 已吊销 `jti` 对应 `true`；在刷新令牌有效期后 1 秒过期。始终通过 `TokenRevoker` 执行吊销，不要直接操作存储 |
+| `<s>:token:revoked:<tokenId>` | `TokenRevoker`（登出）经 `TokenStore.revoke` | 已吊销 `jti` 对应 `true`；在 `max(access, refresh) + cosec.authentication.revocation.skew + 1s` 后过期。始终通过 `TokenRevoker` 执行吊销，不要直接操作存储 |
 | `<s>:token:family:<sid>` | 登录、刷新、登出 | 会话令牌族（主体、登录/结束时间、当前代数与吊销标记），每个活跃会话几百字节。TTL 取会话剩余寿命（`cosec.jwt.session.lifetime`）与刷新令牌有效期（`cosec.jwt.token-validity.refresh`，7 天）的较小值；已吊销会话保留同样时长。每个主体在单个租户内最多保留 64 个会话（第 65 个删除最早者）。正常 API 请求从不读取 |
 | `<s>:token:sessions:<n>:<tenant>:<principal>` | 登录、租户切换 | 按开始时间排序的会话 id 有序集合（`<n>` 为租户 id 长度），用于强制 64 会话上限（每成员约 30 字节）；先于令牌族写入，随最长会话过期 |
-| `<s>:token:subject:revoked:<n>:<tenantId>:<principalId>` | `TokenStore.revokeSubject` | 以纪元毫秒表示的 `issuedBefore`（`<n>` 为租户 id 长度）；在 `issuedBefore` 加上刷新令牌有效期后 1 秒过期 |
+| `<s>:token:subject:revoked:<n>:<tenantId>:<principalId>` | `TokenStore.revokeSubject` | 以纪元毫秒表示的 `issuedBefore`（`<n>` 为租户 id 长度）；在 `issuedBefore` 加上 `max(access, refresh) + cosec.authentication.revocation.skew + 1s` 后过期 |
 | `<s>:inv:membership`（仅通道） | `CoCacheMembershipProvider.invalidate` | 广播进程内成员关系发生变更的主体帧；Redis 中不存储成员关系记录 |
 | `<s>:api-key:<sha256>` | `RedisApiKeyStore` | 按 key 的 SHA-256 存放的 API key JSON（`"format": 3`）；7.x 格式的 key 在 `cosec-migrate api-keys` 转换前一律被拒绝 |
 | `<s>:rate-limiter:<ruleId>:<bucket>` | Redis 限流器 | 当前与上一窗口计数的哈希；2 个窗口后过期。以客户端可控字段为键且窗口较长的规则允许客户端消耗内存（[限流](../policies/rate-limiting.md#counting-and-backends)） |

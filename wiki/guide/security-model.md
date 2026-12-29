@@ -220,10 +220,10 @@ override it.
 
 Break-glass grants a named principal a platform policy for a bounded emergency window:
 
-- **Platform-only and expiring.** Exists only in the platform document, binds a principal, and requires `expiresAt`.
-  Each instance checks expiry against its own clock (a lagging clock keeps applying it), and the binding remains in the
-  document until revoked.
-- **Root restricted to platform operators.** Binding `cosec:root` applies only to principals in `(platform)`.
+- **Platform-only, `(platform)` principals, and expiring.** Exists only in the platform document, binds a principal in
+  `(platform)` (applies to every break-glass binding, including `cosec:root`), and requires `expiresAt`. Each instance
+  checks expiry against its own clock (a lagging clock keeps applying it), and the binding remains in the document until
+  revoked.
 - **Two-person creation.** Created only through the control plane: one person proposes, a second approves, lifetime
   capped by `cosec.control.break-glass.max-duration`, and both steps require a `REQUIRED` change listener. Revisions
   record `provenance.publishedBy` and `approvedBy`; the data plane does not verify provenance names because anyone with

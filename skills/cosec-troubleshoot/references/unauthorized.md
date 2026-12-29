@@ -32,7 +32,7 @@
   trimmed: `" alice "` is its own id, and a binding of `alice` does not match it.
 - `token-invalid` for a token whose `tenantId` or `aud` holds `/` (`acme/west`, SCP-13): a tenant or app id is one path
   segment, so it names neither `acme/west` nor `acme`. Behind a gateway, such a forwarded identity is `400
-  invalid-request`; a preview's document of such a tenant is left out of `GET /documents` with a warning. Rename the
+  invalid-request`; a stored document record under such a tenant or app id is left out of `GET /documents` with a warning. Rename the
   tenant or app; `cosec-migrate convert` lists 7.x ones as `SLASH_IN_ID`.
 - Anonymous callers belong to tenant `(0)` and have no roles: a `subject: "*"` ALLOW must not require
   `subject.authenticated`.

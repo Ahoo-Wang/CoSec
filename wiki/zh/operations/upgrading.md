@@ -549,7 +549,7 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 7.x 的限流规则文件（`cosec.limiter.*`）已删除。`convert --rate-limit-rules` 把规则翻译成平台文档的限流规则。与 7.x 一样，规则作用于策略
 放行的请求：第一条耗尽的规则返回 `429`，被拒绝的请求不消耗许可。带 `strictFailure` 的规则在限流器失败时，现在返回 `503` 而不是 `429`（R3）。
 存在 `ReactiveStringRedisTemplate` bean 时由 Redis 限流器计数，否则每个实例各自计数。它的 key 是新的，
-`<cosec.key-prefix>:rate-limiter:{<rule>:<bucket>}:<window>`，让一个桶的两个窗口在 Redis Cluster 的同一个 slot 上：7.x 与 8.0
+`<cosec.key-prefix>:rate-limiter:<ruleId>:<bucket>`（单个 hash 同时保存两个窗口，天然落在 Redis Cluster 的同一个 slot 上）：7.x 与 8.0
 的实例同时服务期间，以及最后一个 7.x 实例停止后的至多两个窗口内，两个版本各自计数，一条规则至多放行两倍的上限。见[限流](../policies/rate-limiting.md)。
 
 ### 响应与状态码 {#responses-and-status-codes}
@@ -645,7 +645,7 @@ composite。8.0 中 `*` 还匹配控制面的动作（`cosec:*`）和[代码中�
 - **必须有提供者。** `cosec.api-key.enabled=true` 而没有 `MembershipProvider` Bean 时启动失败。`cosec.api-key.enabled` 只能是 `true` 或 `false`（`on`、`yes` 或 `1` 会导致启动失败）。
 - **上限同样收窄主体绑定和 break-glass。** 带 `roles` 的 key 得不到其主体的主体绑定和附加策略的任何授权，但它们的 DENY 照样作用于它；`roles: []` 只有 `Anyone` 绑定给予的，任何 API key 都得不到 break-glass。
 - **配置中的 key**（`cosec.api-key.keys[]`）：`tenant-id` 必填，每个 key 恰好设置 `roles`（它的上限；`[]` 表示没有角色）与 `uncapped: true` 之一。`policies` 和 `attributes` 已删除；仍设置它们的 key 会导致启动失败，`roles` 与 `uncapped` 都不设或都设的 key 也一样。7.x 的 key 只拥有它列出的角色和策略；要保留一个什么都没有的 key，给它设置 `roles: []`。
-- **`ApiKey`** 是普通类 `ApiKey(id, principalId, tenantId, roles, expiresAt, enabled)`：`policies`、`attributes` 和 `toPrincipal()` 已删除，`tenantId` 必填，`roles: Set<String>?` 是上限，且没有默认值。
+- **`ApiKey`** 是普通类 `ApiKey(id, principalId, tenantId, app, roles, expiresAt, enabled)`：`policies`、`attributes` 和 `toPrincipal()` 已删除，`tenantId` 必填，`app: String?` 指明所属应用（无则为 `null`），`roles: Set<String>?` 是上限且没有默认值。
 
 **转换已存储的 key。** `--app <id>` 指明转换后的 key 属于哪个应用（[应用](../integration/authentication.md#apps)）；7.x 的 key 没有声明应用，不指定时配置了应用的服务会拒绝它们。`cosec-migrate api-keys` 读取部署读取 API key 的 `<--key-prefix>:api-key`（默认 `cosec:api-key`）下的每个 key，并把 `api-keys-report.json` 写入 `--out`。导出每个主体当前拥有的角色，格式为 JSON 数组 `{"tenant", "principal", "roles": ["role", "role@space", ...]}`；你的成员关系提供者给它附加了策略时，再加上 `"attachments": ["policy", ...]`。作为 `--memberships` 传入。再导出你的应用黑名单拉黑的主体，格式为其 `BlacklistSource` 为它们保存的值组成的 JSON 数组（`["acme:mallory", ...]`，即 `<tenant>:<principal id>`），作为 `--blacklist` 传入：
 
@@ -671,7 +671,7 @@ cosec-migrate api-keys --redis redis://localhost:6379 --memberships ./membership
 
 没有 `--blacklist` 时，工具看不到你的黑名单，并在输出里说明这一点。主体被拉黑的 key 会像其他 key 一样迁走，从此不再被拦：这样的 key 请原地保留，或在使用之前把报告为每把迁走的 key 写出的值（`blockIfPrincipalBlocked`，即 `<tenant>:apikey:<key id>`）也拉黑。
 
-以下情况 key 被拒绝，此时命令以 `1` 退出，不写入任何 key：有 DENY 点名其主体而它要迁走（见上）、存储的记录里有成员类型与格式不符（`policies` 不是数组：读成空会丢掉附加的 DENY）、带属性（条件可能读取它们）、角色格式错误、id 含 `@`、`*` 或空白、某个角色以角色前缀开头、某个文档已经绑定了按 key 生成的角色，或附加的策略不能精确解析：不存在、不可附加，或租户和平台都定义了它但内容不同。这样的附加在 8.0 中让该 key 的每个请求都不确定，丢掉它又可能丢掉一个 DENY：先修正文档或 key。7.x 不保证 key id 唯一，所以以下情况 key 也会被拒绝：同一租户中另一个 key 的 id 相同（两者会变成同一个主体，或共用一个按 key 生成的角色）；`own-principal` 的 key 要迁往的主体 `apikey:<key id>` 已经存在，即某个文档按名绑定了它，或 `--memberships` 列出了它，这时 key 会获得该主体拥有的权限。`--memberships` 文件中同一主体出现两次，或 `tenant`、`principal`、`roles` 的类型不对（`roles` 是字符串数组，只有 `[]` 表示没有角色）时被拒绝。没有租户的 key 归入默认租户（`defaultTenant`）。
+以下情况 key 被拒绝，此时命令以 `1` 退出，不写入任何 key：有 DENY 点名其主体而它要迁走（见上）、存储的记录里有成员类型与格式不符（`policies` 不是数组：读成空会丢掉附加的 DENY）、带属性（条件可能读取它们）、角色格式错误、id 含 `@`、`*` 或空白、某个角色以角色前缀开头、某个文档已经绑定了按 key 生成的角色，或附加的策略不能精确解析：不存在、不可附加，或租户和平台都定义了它但内容不同。这样的附加在 8.0 中让该 key 的每个请求都返回 `Indeterminate`，丢掉它又可能丢掉一个 DENY：先修正文档或 key。7.x 不保证 key id 唯一，所以以下情况 key 也会被拒绝：同一租户中另一个 key 的 id 相同（两者会变成同一个主体，或共用一个按 key 生成的角色）；`own-principal` 的 key 要迁往的主体 `apikey:<key id>` 已经存在，即某个文档按名绑定了它，或 `--memberships` 列出了它，这时 key 会获得该主体拥有的权限。`--memberships` 文件中同一主体出现两次，或 `tenant`、`principal`、`roles` 的类型不对（`roles` 是字符串数组，只有 `[]` 表示没有角色）时被拒绝。没有租户的 key 归入默认租户（`defaultTenant`）。
 
 没有角色的 `own-principal` key 也会列在 `memberships` 中，`roles: []`。它的主体同样必须在你的 `MembershipProvider` 中存在，只是没有角色：提供者不认识的主体会被拒绝，带该 key 的每个请求都会得到 `401`。
 
@@ -940,7 +940,7 @@ Reactor `ContextView` 和 `HttpServletRequest` 上的读取入口（现在名为
 新的属性组：`cosec.pipeline.*`（总超时及由此派生的各阶段超时、查询和 cookie 令牌、API key 请求头、trace 级别、模式）、`cosec.gateway.identity.*`、
 `cosec.authorization.scope.app-id`、`cosec.authorization.routes.location`、
 `cosec.authorization.snapshot.*`、`cosec.authorization.shadow.*`、`cosec.authentication.revocation.*`、
-`cosec.audit.kafka.delivery`、`cosec.observability.listener.*` 和 `cosec.control.*`。
+`cosec.audit.kafka.delivery` 和 `cosec.control.*`。
 
 升级时需注意的默认值与宿主变更：
 

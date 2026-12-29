@@ -36,9 +36,9 @@ description: "将自定义认证器、成员关系来源、属性提供者、决
 | `SocialUserPrincipalConverter` | `cosec-social`，`social` | 将社交登录提供方的用户转换为你的主体。 | 单个 Bean，替换 `DirectSocialUserPrincipalConverter` |
 | `BlacklistSource` | `cosec-runtime`，`runtime.attribute` | 报告被拦截的主体、客户端 IP 与设备。 | 单个 Bean，包装为 `BlacklistAttributeProvider` |
 | `DecisionListener` | `cosec-runtime`，`runtime.event` | 观察每一次决策（审计、告警、分析）。 | 全部 Bean |
-| `BridgeContextContributor` | `cosec-runtime`，`runtime.event` | 将线程本地上下文（日志、追踪）传入协程 Pipeline。 | 全部 Bean |
+| `BridgeContextContributor` | `cosec-runtime`，`runtime.event` | 将线程本地上下文（日志、追踪）传入协程管道。 | 全部 Bean |
 | `ProblemRenderer` | `cosec-runtime`，`runtime.http` | 使用宿主框架的 problem 目录渲染拒绝响应体（[Problem 渲染器](#problem-renderer)）。 | 单个 Bean，替换 CoSec 默认响应体（声明两个则启动失败） |
-| `Headers`、`Cookies` | `cosec-runtime`，`runtime.http` | 从自定义传输层向 Pipeline 提供请求头与 Cookie（[管道在适配器之外](#pipeline-outside-the-adapters)）。 | 无：通过 `HttpFacts` 传给 `Pipeline.evaluate` |
+| `Headers`、`Cookies` | `cosec-runtime`，`runtime.http` | 从自定义传输层向管道提供请求头与 Cookie（[管道在适配器之外](#pipeline-outside-the-adapters)）。 | 无：通过 `HttpFacts` 传给 `Pipeline.evaluate` |
 | `ChangeListener` | `cosec-control`，`control.audit` | 观察或把关控制面变更。 | 全部 Bean（引入 `cosec-control` 时） |
 | 路由映射 | `cosec-document`，`document.route` | 将 HTTP 路由映射为 `service:verb` 动作与类型化资源。 | `cosec.authorization.routes.location` |
 
@@ -72,7 +72,7 @@ val outcome = pipeline.evaluate(facts)
 connection.onClose { outcome.close() } // 完成、失败与取消均触发
 ```
 
-关闭被拒绝的 `Outcome` 或重复关闭均无副作用；CoSec 内置 Web 适配器会自动关闭其绑定的请求。`Pipeline.evaluate`、`Outcome`、`HttpFacts`、`Headers`、`Cookies`、`ProblemEncoder` 与 `RequestSecurity` 均为稳定 API；不使用 Spring 构建 `Pipeline` 为实验性 API（[稳定性等级](#stability-levels)）。在自定义端口上运行 Pipeline 是校验令牌的正确方式——直接调用 `TokenVerifier` 会跳过吊销检查（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。
+关闭被拒绝的 `Outcome` 或重复关闭均无副作用；CoSec 内置 Web 适配器会自动关闭其绑定的请求。`Pipeline.evaluate`、`Outcome`、`HttpFacts`、`Headers`、`Cookies`、`ProblemEncoder` 与 `RequestSecurity` 均为稳定 API；不使用 Spring 构建 `Pipeline` 为实验性 API（[稳定性等级](#stability-levels)）。在自定义端口上运行管道是校验令牌的正确方式——直接调用 `TokenVerifier` 会跳过吊销检查（[在管道之外验证令牌](../integration/authentication.md#verifying-a-token-outside-the-pipeline)）。
 
 ## 稳定性等级 {#stability-levels}
 

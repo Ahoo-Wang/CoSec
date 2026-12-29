@@ -110,7 +110,7 @@ Arrows point to dependencies; dotted arrows are modules wired conditionally by `
   optional modules via `@ConditionalOnClass`. Startup checks (`STA-1`,
   [`CoSecModuleCheckAutoConfiguration`](https://github.com/Ahoo-Wang/CoSec/blob/main/host/spring-boot/src/main/kotlin/me/ahoo/cosec/spring/boot/CoSecModuleCheckAutoConfiguration.kt))
   fail fast when an enabled feature's module is missing ([Modules](../guide/introduction.md#modules)).
-- **`cosec-testkit`** (`test/testkit/`): JUnit 5 scenario runner (`cosec-runtime` + `junit-jupiter-api`), sharing the
+- **`cosec-testkit`** (`test/testkit/`): JUnit 6 (Jupiter) scenario runner (`cosec-runtime` + `junit-jupiter-api`), sharing the
   engine scenario format with `conformance`.
 - **Tools, applications and test modules (unpublished)**: `cosec-migrate` (CLI), `cosec-gateway-server` and
   `cosec-control-server` (server images), plus test modules `conformance`, `architecture`, `compat` (cross-version
