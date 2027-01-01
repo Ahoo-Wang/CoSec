@@ -185,7 +185,7 @@ overrides:
   vite: ^6.4.6
   vue: ^3.5.48
   '@vue/server-renderer': ^3.5.48
-  katex: ^0.19.4
+  katex: ^0.19.6
   source-map-js: ^1.2.4
 
 importers:
@@ -1196,8 +1196,8 @@ packages:
     resolution: {integrity: sha512-oG7cgbmg5kLYae2N5IVd3jm2s+vldjxJzK1pcu9LfpGuQ93MQSzo0okvRna+7y5ifrD+20FE8FvjusyGaz14fw==}
     engines: {node: '>=18'}
 
-  katex@0.19.4:
-    resolution: {integrity: sha512-A6BFAST8DIJsneMOcyX59AYfUi7CMul1Mr37YVBLGtXNaSvhY0LBLZPffzlrLtWz2eAtV2DYrR6RkK1rvq2aXw==}
+  katex@0.19.6:
+    resolution: {integrity: sha512-qGzJuAhb7s45cptNaUWwvDN2gPbsYpCcC5TfJDQGtPPCu4JJAAu15ajiBQUGbSODpgu1ZjDDPJoUEVtAONPdCw==}
     hasBin: true
 
   khroma@2.1.0:
@@ -2460,7 +2460,7 @@ snapshots:
 
   is-what@5.5.0: {}
 
-  katex@0.19.4:
+  katex@0.19.6:
     dependencies:
       commander: 15.0.0
 
@@ -2510,7 +2510,7 @@ snapshots:
       dompurify: 3.5.1
       elkjs: 0.12.2
       es-toolkit: 1.54.0
-      katex: 0.19.4
+      katex: 0.19.6
       khroma: 2.1.0
       marked: 16.4.2
       roughjs: 4.6.6
